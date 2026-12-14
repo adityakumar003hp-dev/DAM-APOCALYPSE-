@@ -22,6 +22,7 @@ export interface CompositeSpillwayGateVisual {
   jetGroup: THREE.Group;
   jetUniforms: TurbineJetUniforms[];
   plungeFoam: THREE.Mesh;
+  wakeMesh: THREE.Mesh;
   damageCrack: THREE.Mesh;
   baseX: number;
 }
@@ -356,14 +357,14 @@ export function buildCompositeDamFeatures(
 
   const auxJetCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(0, 61.5, -58.5),
-    new THREE.Vector3(0, 34.0, -18.0),
+    new THREE.Vector3(0, 44.5, -14.0),
     new THREE.Vector3(0, 0.35, 29.0)
   );
   const auxOuterGeo = buildTaperedWaterEjectionGeo(auxJetCurve, 2.2, 2.8, 26, 14, 2.2);
   const auxInnerGeo = buildTaperedWaterEjectionGeo(auxJetCurve, 1.35, 1.7, 26, 12, 2.0);
-  const auxOuterMat = createTurbineEjectionMaterial(0.12);
-  const auxInnerMat = createTurbineEjectionMaterial(0.68);
-  const auxBoilMat = createTurbineBoilRingMaterial();
+  const auxOuterMat = createTurbineEjectionMaterial(0.12, 'secondary', tex.secondaryWaterCascadeTex);
+  const auxInnerMat = createTurbineEjectionMaterial(0.68, 'secondary', tex.secondaryWaterCascadeTex);
+  const auxBoilMat = createTurbineBoilRingMaterial('secondary');
   const auxJetGroup = new THREE.Group();
   auxJetGroup.position.set(-142.0, 0, 0);
   const auxOuterMesh = new THREE.Mesh(auxOuterGeo, auxOuterMat.material);
@@ -582,8 +583,8 @@ export function buildCompositeDamFeatures(
   });
 
   const sdSpillCurve = new THREE.QuadraticBezierCurve3(
-    new THREE.Vector3(0, 57.6, -37.2),
-    new THREE.Vector3(0, 32.0, -14.0),
+    new THREE.Vector3(0, 57.6, -34.0),
+    new THREE.Vector3(0, 41.5, -5.0),
     new THREE.Vector3(0, 0.25, 11.5)
   );
   const sdOuterGeo = buildTaperedWaterEjectionGeo(sdSpillCurve, 1.55, 1.38, 28, 16, 1.48);
@@ -646,11 +647,11 @@ export function buildCompositeDamFeatures(
     spillwayGroup.add(nappeMesh);
     dynamicObjects.push(nappeMesh);
 
-    const sdOuter = createTurbineEjectionMaterial(0.14);
-    const sdInner = createTurbineEjectionMaterial(0.72);
-    const sdSpray = createTurbineEjectionMaterial(-0.18);
-    const sdWakeMat = createTurbineEjectionMaterial(0.28);
-    const sdBoil = createTurbineBoilRingMaterial();
+    const sdOuter = createTurbineEjectionMaterial(0.14, 'secondary', tex.secondaryWaterCascadeTex);
+    const sdInner = createTurbineEjectionMaterial(0.72, 'secondary', tex.secondaryWaterCascadeTex);
+    const sdSpray = createTurbineEjectionMaterial(-0.18, 'secondary', tex.secondaryWaterCascadeTex);
+    const sdWakeMat = createTurbineEjectionMaterial(0.28, 'secondary', tex.secondaryWaterCascadeTex);
+    const sdBoil = createTurbineBoilRingMaterial('secondary');
 
     const jetGroup = new THREE.Group();
     jetGroup.position.set(gx, 0, 0);
@@ -661,7 +662,7 @@ export function buildCompositeDamFeatures(
     const sdSprayMesh = new THREE.Mesh(sdSprayGeo, sdSpray.material);
     sdSprayMesh.renderOrder = 5;
     const sdWakeMesh = new THREE.Mesh(sdWakeGeo, sdWakeMat.material);
-    sdWakeMesh.position.set(0, 0.24, 19.5);
+    sdWakeMesh.position.set(0, 0.26, 19.5);
     sdWakeMesh.renderOrder = 2;
     jetGroup.add(sdOuterMesh, sdInnerMesh, sdSprayMesh, sdWakeMesh);
     jetGroup.visible = false;
@@ -669,7 +670,7 @@ export function buildCompositeDamFeatures(
     dynamicObjects.push(jetGroup);
 
     const plungeFoam = new THREE.Mesh(sdBoilGeo, sdBoil.material);
-    plungeFoam.position.set(gx, 0.24, 11.5);
+    plungeFoam.position.set(gx, 0.28, 11.5);
     plungeFoam.visible = false;
     plungeFoam.renderOrder = 3;
     spillwayGroup.add(plungeFoam);
@@ -707,6 +708,7 @@ export function buildCompositeDamFeatures(
       jetGroup,
       jetUniforms: [sdOuter.uniforms, sdInner.uniforms, sdSpray.uniforms, sdWakeMat.uniforms, sdBoil.uniforms],
       plungeFoam,
+      wakeMesh: sdWakeMesh,
       damageCrack,
       baseX: gx,
     });
@@ -996,13 +998,13 @@ export function buildCompositeDamFeatures(
   // Pressurized Conduit Nozzle Parabolic Cyan Ejection Arc + Impact & Toe Radial Boil Rings
   const condJetCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(0, 16.0, -9.2),
-    new THREE.Vector3(0, 15.6, -1.5),
+    new THREE.Vector3(0, 15.85, -1.0),
     new THREE.Vector3(0, 12.1, 4.5)
   );
-  const condOuterMat = createTurbineEjectionMaterial(0.14);
-  const condInnerMat = createTurbineEjectionMaterial(0.72);
-  const condSprayMat = createTurbineEjectionMaterial(-0.2);
-  const condBoilMat = createTurbineBoilRingMaterial();
+  const condOuterMat = createTurbineEjectionMaterial(0.14, 'secondary', tex.secondaryWaterCascadeTex);
+  const condInnerMat = createTurbineEjectionMaterial(0.72, 'secondary', tex.secondaryWaterCascadeTex);
+  const condSprayMat = createTurbineEjectionMaterial(-0.2, 'secondary', tex.secondaryWaterCascadeTex);
+  const condBoilMat = createTurbineBoilRingMaterial('secondary');
 
   const conduitJetGroup = new THREE.Group();
   conduitJetGroup.position.set(192.0, 0, 0);
@@ -1253,7 +1255,7 @@ export function updateCompositeDamFeatures(
   if (auxActive) {
     refs.auxFlowMesh.scale.set(0.65 + auxNorm * 0.35, 1, 1);
     refs.auxJetGroup.scale.set(0.85 + auxNorm * 0.25, 1, 1);
-    refs.auxPlungeFoam.position.y = waterLowerY + 0.22;
+    refs.auxPlungeFoam.position.y = waterLowerY + 0.28;
     refs.auxPlungeFoam.scale.setScalar(0.82 + auxNorm * 0.42 + Math.sin(elapsed * 8.0) * 0.05);
   }
   refs.auxDamageMarker.visible =
@@ -1294,7 +1296,8 @@ export function updateCompositeDamFeatures(
     if (flowing) {
       vis.nappeMesh.scale.set(0.72 + fNorm * 0.28, 1, 1);
       vis.jetGroup.scale.set(0.86 + fNorm * 0.22 + Math.sin(elapsed * 16 + i) * 0.025, 1, 1);
-      vis.plungeFoam.position.y = waterLowerY + 0.22;
+      vis.plungeFoam.position.y = waterLowerY + 0.28;
+      vis.wakeMesh.position.y = waterLowerY + 0.26;
       vis.plungeFoam.scale.setScalar(0.84 + fNorm * 0.44 + Math.sin(elapsed * 9 + i) * 0.05);
     }
   }

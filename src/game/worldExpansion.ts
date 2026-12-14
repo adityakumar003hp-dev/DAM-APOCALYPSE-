@@ -1047,10 +1047,11 @@ export function buildWorldExpansion(
 
   const PRIM_JET_MID_Z = -377.9;
   const buildPrimaryTaperedJetGeo = (radiusStart: number, radiusEnd: number, tubularSegs = 24, radialSegs = 16) => {
+    // Eject horizontally outward from the turbine outlet face (Z_w=-382.0) and curve smoothly downward over the catwalk into the tailrace (Z_w=-373.3).
     const curve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(0, 87.6, -3.8),
-      new THREE.Vector3(0, 86.95, 0.45),
-      new THREE.Vector3(0, 79.65, 3.8)
+      new THREE.Vector3(0, 87.6, -4.1),
+      new THREE.Vector3(0, 87.55, 2.6),
+      new THREE.Vector3(0, 79.65, 4.6)
     );
     const geo = new THREE.TubeGeometry(curve, tubularSegs, radiusStart, radialSegs, false);
     const pos = geo.attributes.position;
@@ -1075,7 +1076,7 @@ export function buildWorldExpansion(
   const primOuterJetGeo = buildPrimaryTaperedJetGeo(1.50, 1.18, 24, 18);
   const primInnerJetGeo = buildPrimaryTaperedJetGeo(0.90, 0.56, 24, 14);
   const primSpraySheathGeo = buildPrimaryTaperedJetGeo(1.56, 2.18, 24, 16);
-  const primNozzleCollarGeo = new THREE.CylinderGeometry(2.05, 1.44, 1.5, 18, 1, true);
+  const primNozzleCollarGeo = new THREE.CylinderGeometry(1.48, 2.02, 1.5, 18, 1, true);
   primNozzleCollarGeo.rotateX(Math.PI / 2);
   const primBoilRingGeo = new THREE.PlaneGeometry(10.2, 10.2);
   primBoilRingGeo.rotateX(-Math.PI / 2);
@@ -1236,12 +1237,12 @@ export function buildWorldExpansion(
     // 5. Multi-Layer Animated GPU Ejection Stream arching over Iron Net Catwalk into Tailrace Basin Water (Y=80.0)
     const jetGroup = new THREE.Group();
     jetGroup.position.set(ptx, 0, PRIM_JET_MID_Z);
-    const outer = createTurbineEjectionMaterial(0.18);
-    const inner = createTurbineEjectionMaterial(0.75);
-    const spraySheath = createTurbineEjectionMaterial(-0.2);
-    const nozzleCollar = createTurbineEjectionMaterial(0.38);
-    const wakeFanMat = createTurbineEjectionMaterial(0.28);
-    const boil = createTurbineBoilRingMaterial();
+    const outer = createTurbineEjectionMaterial(0.18, 'primary', tex.primaryWaterVortexTex);
+    const inner = createTurbineEjectionMaterial(0.75, 'primary', tex.primaryWaterVortexTex);
+    const spraySheath = createTurbineEjectionMaterial(-0.2, 'primary', tex.primaryWaterVortexTex);
+    const nozzleCollar = createTurbineEjectionMaterial(0.38, 'primary', tex.primaryWaterVortexTex);
+    const wakeFanMat = createTurbineEjectionMaterial(0.28, 'primary', tex.primaryWaterVortexTex);
+    const boil = createTurbineBoilRingMaterial('primary');
 
     const outerJet = new THREE.Mesh(primOuterJetGeo, outer.material);
     outerJet.renderOrder = 2;
@@ -1250,13 +1251,13 @@ export function buildWorldExpansion(
     const sprayJet = new THREE.Mesh(primSpraySheathGeo, spraySheath.material);
     sprayJet.renderOrder = 4;
     const collarMesh = new THREE.Mesh(primNozzleCollarGeo, nozzleCollar.material);
-    collarMesh.position.set(0, 87.55, -3.25);
+    collarMesh.position.set(0, 87.55, -3.5);
     collarMesh.renderOrder = 3;
     const boilRing = new THREE.Mesh(primBoilRingGeo, boil.material);
-    boilRing.position.set(0, 80.09, 3.8);
+    boilRing.position.set(0, 80.28, 4.6);
     boilRing.renderOrder = 2;
     const wakeFan = new THREE.Mesh(primWakeFanGeo, wakeFanMat.material);
-    wakeFan.position.set(0, 80.1, 12.2);
+    wakeFan.position.set(0, 80.26, 12.8);
     wakeFan.renderOrder = 2;
 
     jetGroup.add(outerJet, innerJet, sprayJet, collarMesh, boilRing, wakeFan);
@@ -1290,14 +1291,14 @@ export function buildWorldExpansion(
   });
   for (const ptx of primaryTurbineXs) {
     const sp = new THREE.Sprite(primMistMat.clone());
-    sp.position.set(ptx, 82.0, -374.1);
+    sp.position.set(ptx, 82.0, -373.3);
     sp.scale.set(14.5 * 1.4, 14.5 * 0.78, 1);
     scene.add(sp);
     primaryMistSprites.push(sp);
     dynamicObjects.push(sp);
 
     const nsp = new THREE.Sprite(primMistMat.clone());
-    nsp.position.set(ptx, 86.2, -379.2);
+    nsp.position.set(ptx, 86.4, -378.4);
     nsp.scale.set(6.8, 4.6, 1);
     scene.add(nsp);
     primaryNozzleMistSprites.push(nsp);
@@ -2164,7 +2165,7 @@ export function buildWorldExpansion(
 
   // Primary Reservoir Submerged Surge Diffuser Headwall, Jet Plume & Animated Boil Ring at Z=-243.5
   addStaticBox(8.6, 5.4, 3.6, -39.4, 57.5, -244.0, damConcreteMat, true);
-  const gorgeDiffuserBoil = createTurbineBoilRingMaterial();
+  const gorgeDiffuserBoil = createTurbineBoilRingMaterial('primary');
   const gorgeDiffuserFoamGeo = new THREE.PlaneGeometry(16.0, 16.0);
   gorgeDiffuserFoamGeo.rotateX(-Math.PI / 2);
   const gorgeDiffuserFoam = new THREE.Mesh(gorgeDiffuserFoamGeo, gorgeDiffuserBoil.material);
@@ -2196,7 +2197,7 @@ export function buildWorldExpansion(
     gdUv.setXY(v, origV, origU);
   }
   gorgeDiffJetGeo.computeVertexNormals();
-  const gorgeDiffJetMat = createTurbineEjectionMaterial(0.32);
+  const gorgeDiffJetMat = createTurbineEjectionMaterial(0.32, 'primary', tex.primaryWaterVortexTex);
   const gorgeDiffuserJetMesh = new THREE.Mesh(gorgeDiffJetGeo, gorgeDiffJetMat.material);
   gorgeDiffuserJetMesh.position.set(-39.4, 58.2, -239.2);
   gorgeDiffuserJetMesh.renderOrder = 3;

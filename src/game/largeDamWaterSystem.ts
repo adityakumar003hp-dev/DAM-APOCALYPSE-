@@ -472,7 +472,7 @@ export function buildLargeDamWaterSystem(
 
   const slJetCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(0, 4.1, 7.8),
-    new THREE.Vector3(0, 3.6, 14.5),
+    new THREE.Vector3(0, 3.9, 15.8),
     new THREE.Vector3(0, 0.25, 20.5)
   );
   const slOuterGeo = buildTaperedWaterEjectionGeo(slJetCurve, 1.32, 1.12, 22, 16, 1.0);
@@ -530,10 +530,10 @@ export function buildLargeDamWaterSystem(
     sluiceGroup.add(waterJetMesh);
     dynamicObjects.push(waterJetMesh);
 
-    const slOuter = createTurbineEjectionMaterial(0.12);
-    const slInner = createTurbineEjectionMaterial(0.72);
-    const slSpray = createTurbineEjectionMaterial(-0.2);
-    const slBoil = createTurbineBoilRingMaterial();
+    const slOuter = createTurbineEjectionMaterial(0.12, 'secondary', tex.secondaryWaterCascadeTex);
+    const slInner = createTurbineEjectionMaterial(0.72, 'secondary', tex.secondaryWaterCascadeTex);
+    const slSpray = createTurbineEjectionMaterial(-0.2, 'secondary', tex.secondaryWaterCascadeTex);
+    const slBoil = createTurbineBoilRingMaterial('secondary');
     const jetGroup = new THREE.Group();
     jetGroup.position.set(sx, 0, 0);
     const slOuterMesh = new THREE.Mesh(slOuterGeo, slOuter.material);
@@ -688,8 +688,8 @@ export function buildLargeDamWaterSystem(
   });
 
   const vlgJetCurve = new THREE.QuadraticBezierCurve3(
-    new THREE.Vector3(0, 56.4, -36.5),
-    new THREE.Vector3(0, 30.0, -9.0),
+    new THREE.Vector3(0, 56.4, -35.0),
+    new THREE.Vector3(0, 42.0, -2.0),
     new THREE.Vector3(0, 0.45, 20.0)
   );
   const vlgOuterGeo = buildTaperedWaterEjectionGeo(vlgJetCurve, 1.72, 1.50, 28, 16, 1.56);
@@ -737,10 +737,10 @@ export function buildLargeDamWaterSystem(
     eastSpillwayGroup.add(nappeMesh);
     dynamicObjects.push(nappeMesh);
 
-    const vlgOuter = createTurbineEjectionMaterial(0.14);
-    const vlgInner = createTurbineEjectionMaterial(0.72);
-    const vlgSpray = createTurbineEjectionMaterial(-0.18);
-    const vlgBoil = createTurbineBoilRingMaterial();
+    const vlgOuter = createTurbineEjectionMaterial(0.14, 'secondary', tex.secondaryWaterCascadeTex);
+    const vlgInner = createTurbineEjectionMaterial(0.72, 'secondary', tex.secondaryWaterCascadeTex);
+    const vlgSpray = createTurbineEjectionMaterial(-0.18, 'secondary', tex.secondaryWaterCascadeTex);
+    const vlgBoil = createTurbineBoilRingMaterial('secondary');
     const jetGroup = new THREE.Group();
     jetGroup.position.set(gx, 0, 0);
     const vlgOuterMesh = new THREE.Mesh(vlgOuterGeo, vlgOuter.material);
@@ -1028,13 +1028,13 @@ export function buildLargeDamWaterSystem(
 
   const secFeedCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(0, 3.6, 1.0),
-    new THREE.Vector3(0, 3.1, 11.5),
+    new THREE.Vector3(0, 3.45, 13.0),
     new THREE.Vector3(0, 0.25, 22.0)
   );
-  const secOuterMat = createTurbineEjectionMaterial(0.12);
-  const secInnerMat = createTurbineEjectionMaterial(0.72);
-  const secSprayMat = createTurbineEjectionMaterial(-0.2);
-  const secBoilMat = createTurbineBoilRingMaterial();
+  const secOuterMat = createTurbineEjectionMaterial(0.12, 'secondary', tex.secondaryWaterCascadeTex);
+  const secInnerMat = createTurbineEjectionMaterial(0.72, 'secondary', tex.secondaryWaterCascadeTex);
+  const secSprayMat = createTurbineEjectionMaterial(-0.2, 'secondary', tex.secondaryWaterCascadeTex);
+  const secBoilMat = createTurbineBoilRingMaterial('secondary');
   const secondaryFeedJetGroup = new THREE.Group();
   secondaryFeedJetGroup.position.set(172.0, 0, 0);
   const sfOuterMesh = new THREE.Mesh(buildTaperedWaterEjectionGeo(secFeedCurve, 1.15, 0.96, 22, 16, 1.0), secOuterMat.material);
@@ -1258,7 +1258,7 @@ export function updateLargeDamWaterSystem(
     vis.waterJetMesh.visible = active;
     vis.jetGroup.visible = active;
     vis.boilRing.visible = active;
-    vis.boilRing.position.y = Math.max(0.32, downstreamWaterY + 0.25);
+    vis.boilRing.position.y = Math.max(0.34, downstreamWaterY + 0.28);
 
     const sNorm = active ? THREE.MathUtils.clamp(st.flowM3s / 3.0, 0.62, 1.25) : 0.0;
     for (let u = 0; u < vis.jetUniforms.length; u++) {
@@ -1324,7 +1324,7 @@ export function updateLargeDamWaterSystem(
   refs.secondaryFeedJetMesh.visible = secActive;
   refs.secondaryFeedJetGroup.visible = secActive;
   refs.secondaryFeedBoilMesh.visible = secActive;
-  refs.secondaryFeedBoilMesh.position.y = Math.max(0.28, secondaryWaterY + 0.18);
+  refs.secondaryFeedBoilMesh.position.y = Math.max(0.32, secondaryWaterY + 0.26);
   const sfNorm = secActive ? THREE.MathUtils.clamp(state.outletWorks.secondaryFeedFlowM3s / 2.8, 0.58, 1.25) : 0.0;
   for (let u = 0; u < refs.secondaryFeedJetUniforms.length; u++) {
     refs.secondaryFeedJetUniforms[u].uTime.value = elapsed;

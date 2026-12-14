@@ -379,5 +379,16 @@ describe('Dual-Dam 23 Facilities, 5+5 Spillway Gates, Internal Galleries & Build
     assert.equal(world.largeDamWater.secondaryFeedJetGroup.visible, true);
     assert.equal(world.largeDamWater.overflowPlungeFoam.visible, true);
     assert.ok(world.largeDamWater.sluiceOutlets[0].jetUniforms[0].uFlowIntensity.value > 0.5);
+
+    // Verify smooth outward-then-downward parabolic curves (no upward hump above turbine nozzles) & wave-clear boil rings
+    const secOuterMesh = world.turbineJets[0].children[0] as THREE.Mesh;
+    secOuterMesh.geometry.computeBoundingBox();
+    assert.ok((secOuterMesh.geometry.boundingBox?.max.y ?? 99) <= 9.5, 'Secondary turbine jet must exit horizontally and curve downward without an upward hump');
+    assert.ok(world.secondaryBoilRings[0].position.y >= 0.25 && world.secondaryBoilRings[0].position.z >= 4.8);
+
+    const primOuterMesh = world.expansion.primaryTurbineJets[0].children[0] as THREE.Mesh;
+    primOuterMesh.geometry.computeBoundingBox();
+    assert.ok((primOuterMesh.geometry.boundingBox?.max.y ?? 999) <= 89.5, 'Primary turbine jet must exit horizontally and curve downward without an upward hump');
+    assert.ok(world.expansion.primaryBoilRings[0].position.y >= 80.25 && world.expansion.primaryBoilRings[0].position.z >= 4.4);
   });
 });

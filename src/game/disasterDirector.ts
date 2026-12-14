@@ -204,23 +204,8 @@ export class DisasterDirector {
   public update(dt: number, isPlaying: boolean, cb: DisasterCallbacks): void {
     if (!isPlaying) return;
 
-    // Auto-dispatch disasters according to difficulty
-    if (this.difficulty !== 'free') {
-      this.nextEventTimer -= dt;
-      if (this.nextEventTimer <= 0) {
-        const base = DIFFICULTY_INTERVALS[this.difficulty];
-        this.nextEventTimer = base * (0.8 + Math.random() * 0.45);
-        const pool: DisasterType[] = Array.from(DISASTER_CATALOG_BY_ID.keys());
-        const chosen = pool[Math.floor(Math.random() * pool.length)];
-        const sev =
-          this.difficulty === 'survival' || this.difficulty === 'extreme'
-            ? 2 + Math.floor(Math.random() * 3)
-            : this.difficulty === 'hard'
-            ? 2 + Math.floor(Math.random() * 2)
-            : 1 + Math.floor(Math.random() * 2);
-        this.triggerDisaster(chosen, sev, cb);
-      }
-    }
+    // Natural / automatic random disasters disabled: destruction is strictly manual-only.
+    void this.nextEventTimer;
 
     // Reset continuous multipliers before aggregating active disasters
     let inflowMult = 1.0;

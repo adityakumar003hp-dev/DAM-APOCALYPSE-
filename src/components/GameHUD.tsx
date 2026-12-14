@@ -68,6 +68,7 @@ interface GameHUDProps {
   onSetSpillwayInspection: (mode: SpillwayInspectionMode) => void;
   onVerticalControl: (dir: 'up' | 'down', active: boolean) => void;
   onToggleVisionMode: () => void;
+  onTriggerManualDestruction: () => void;
 }
 
 const TOOL_LABELS: Record<ToolId, string> = {
@@ -154,6 +155,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSetSpillwayInspection,
   onVerticalControl,
   onToggleVisionMode,
+  onTriggerManualDestruction,
 }) => {
   const showTouch =
     graphics.touchControlsMode === 'on' ||
@@ -169,6 +171,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [stickOffset, setStickOffset] = useState({ x: 0, y: 0 });
   const [roomDraft, setRoomDraft] = useState(telemetry.multiplayer.roomId);
   const [showRoomJoin, setShowRoomJoin] = useState(false);
+  const [confirmManualTrigger, setConfirmManualTrigger] = useState(false);
   const stickOrigin = useRef<{ x: number; y: number } | null>(null);
   const lookOrigin = useRef<{ x: number; y: number } | null>(null);
 
@@ -181,8 +184,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const waterCrit = telemetry.waterLevel >= telemetry.criticalLevel - 30;
   const hpPct = Math.max(0, Math.min(100, (telemetry.health / telemetry.maxHealth) * 100));
   const showRedEvac =
-    telemetry.evacuationActive &&
-    (telemetry.disasterStage === 'evacuating' || telemetry.disasterStage === 'breaking');
+    telemetry.manualDestruction.active ||
+    (telemetry.evacuationActive &&
+      (telemetry.disasterStage === 'evacuating' || telemetry.disasterStage === 'breaking'));
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
@@ -848,49 +852,88 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           )}
 
-          {telemetry.evacuationActive && telemetry.disasterStage === 'evacuating' && (
-            <div className="mt-2 flex flex-col items-center gap-1.5">
-              <div className="px-5 py-2 rounded bg-red-600/95 border-2 border-red-200 font-display font-black text-base sm:text-xl text-white tracking-wider shadow-xl animate-pulse">
-                EVACUATE! WATER PASSED SAFETY LEVEL ({telemetry.safetyLevel})
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
-                {telemetry.evacBoats.map((b) => (
-                  <div
-                    key={b.id}
-                    className={`px-2 py-1 rounded border text-[11px] font-mono-num font-bold flex items-center gap-1 ${
-                      telemetry.boardedBoatId === b.id
-                        ? 'bg-emerald-700/95 border-emerald-300 text-white'
-                        : b.state === 'waiting'
-                        ? 'bg-amber-950/90 border-amber-400 text-amber-200'
-                        : 'bg-slate-900/90 border-sky-400/50 text-sky-200'
-                    }`}
-                  >
-                    <Anchor className="w-3 h-3" />
-                    <span>
-                      B{b.id}:{' '}
-                      {b.state === 'arriving'
-                        ? 'INBOUND'
-                        : b.state === 'waiting'
-                        ? `${Math.ceil(b.timer)}s`
-                        : b.state === 'at_tower'
-                        ? 'TOWER'
-                        : 'TUNNEL'}
-                    </span>
+          {telemetry.manualDestruction.active && (
+            <div className="mt-2 w-[92vw] max-w-xl bg-red-950/95 border-2 border-red-400 rounded-sm px-4 py-2.5 shadow-2xl">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0" />
+                  <div className="text-left min-w-0">
+                    <div className="text-[10px] font-mono tabular-nums font-bold text-amber-300 tracking-widest uppercase">
+                      EMERGENCY LOCKDOWN · MANUAL DESTRUCTION SEQUENCE
+                    </div>
+                    <div className="font-display font-black text-base sm:text-xl text-white tracking-wider truncate">
+                      {telemetry.manualDestruction.warningFlash ?? 'EVACUATE DAM'}
+                    </div>
                   </div>
-                ))}
+                </div>
+                <div className="text-right shrink-0 border-l border-red-400/40 pl-3">
+                  <div className="text-[10px] font-mono uppercase text-red-200">COLLAPSE IN</div>
+                  <div className="font-mono tabular-nums text-2xl sm:text-3xl font-black text-amber-300 leading-none">
+                    {telemetry.manualDestruction.countdownSec.toFixed(1)}s
+                  </div>
+                </div>
               </div>
+
+              <div className="mt-2 pt-1.5 border-t border-red-400/35 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums font-bold">
+                <span className="text-red-200">
+                  {telemetry.manualDestruction.primaryTurbinesJammed ? 'PRIMARY TURBINES JAMMED (RAIDERS)' : 'TURBINES OFFLINE'}
+                </span>
+                <span className="text-sky-200">
+                  WATER RISING · WALL HOLES: {telemetry.manualDestruction.holesCount}
+                </span>
+                <span className="text-amber-200">
+                  {telemetry.manualDestruction.boatsAtCenter
+                    ? '4 EVAC BOATS DOCKED AT 3F CENTER'
+                    : telemetry.manualDestruction.boatsEvacuating
+                    ? '4 BOATS IN TUNNEL -> EVAC CENTER'
+                    : telemetry.manualDestruction.boatsWaiting
+                    ? `4 BOATS AT DOCK — LEAVE IN ${Math.ceil(telemetry.manualDestruction.boatWindowRemainingSec)}s`
+                    : telemetry.manualDestruction.boatsSpawned
+                    ? '4 EVAC BOATS ARRIVING'
+                    : '4 BOATS DEPLOY AT 26s'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {telemetry.evacuationActive && telemetry.disasterStage === 'evacuating' && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+              {telemetry.evacBoats.map((b) => (
+                <div
+                  key={b.id}
+                  className={`px-2 py-1 rounded-sm border text-[11px] font-mono tabular-nums font-bold flex items-center gap-1 ${
+                    telemetry.boardedBoatId === b.id
+                      ? 'bg-emerald-700/95 border-emerald-300 text-white'
+                      : b.state === 'waiting'
+                      ? 'bg-amber-950/90 border-amber-400 text-amber-200'
+                      : 'bg-slate-900/90 border-sky-400/50 text-sky-200'
+                  }`}
+                >
+                  <Anchor className="w-3 h-3" />
+                  <span>
+                    BOAT #{b.id}:{' '}
+                    {b.state === 'arriving'
+                      ? 'INBOUND'
+                      : b.state === 'waiting'
+                      ? `BOARD (${Math.ceil(b.timer)}s)`
+                      : b.state === 'at_tower'
+                      ? '3F CENTER'
+                      : 'TUNNEL'}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
 
           {telemetry.disasterStage === 'breaking' && (
-            <div className="mt-2 px-5 py-2 rounded bg-red-700/95 border-2 border-yellow-300 font-display font-black text-base sm:text-xl text-white shadow-xl animate-pulse">
-              DAM SHATTERED! COLOSSAL WATER TIDE INCOMING!
+            <div className="mt-2 px-5 py-2 rounded-sm bg-red-700/95 border-2 border-yellow-300 font-display font-black text-base sm:text-xl text-white shadow-xl">
+              DAM BREAK! HUGE WAVE WASHING OUT DAM — SAFE BEYOND IMPACT RADIUS!
             </div>
           )}
 
           {telemetry.boardedBoatId !== null && (
-            <div className="mt-1.5 px-3 py-1 rounded bg-emerald-800/90 border border-emerald-300 text-xs font-bold text-white">
-              ABOARD RESCUE BOAT #{telemetry.boardedBoatId} · Heading through Tunnel to Giant Watchtower
+            <div className="mt-1.5 px-3 py-1 rounded-sm bg-emerald-800/90 border border-emerald-300 text-xs font-bold text-white">
+              ABOARD EVAC BOAT #{telemetry.boardedBoatId} · Transiting Tunnel to 3-Floor Emergency Evacuation Center
             </div>
           )}
 
@@ -1034,6 +1077,52 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {telemetry.visionMode.enabled ? 'SONAR ON' : 'VISION'}
             </span>
           </button>
+
+          {confirmManualTrigger && !telemetry.manualDestruction.active ? (
+            <div className="flex flex-col gap-1 w-24 p-1.5 rounded-sm bg-red-950/95 border border-red-400 text-center">
+              <span className="text-[9px] font-mono font-bold text-amber-200 leading-tight">
+                START 30s SEQUENCE?
+              </span>
+              <button
+                onClick={() => {
+                  setConfirmManualTrigger(false);
+                  onTriggerManualDestruction();
+                }}
+                className="py-1 rounded-sm bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white cursor-pointer"
+              >
+                CONFIRM
+              </button>
+              <button
+                onClick={() => setConfirmManualTrigger(false)}
+                className="py-0.5 rounded-sm bg-zinc-800 hover:bg-zinc-700 text-[9px] font-bold text-zinc-200 cursor-pointer"
+              >
+                CANCEL
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => {
+                if (!telemetry.manualDestruction.active && telemetry.disasterStage === 'normal') {
+                  setConfirmManualTrigger(true);
+                }
+              }}
+              disabled={telemetry.manualDestruction.active || telemetry.disasterStage !== 'normal'}
+              className={`w-14 py-1.5 flex flex-col items-center justify-center rounded-sm border text-white cursor-pointer ${
+                telemetry.manualDestruction.active
+                  ? 'bg-red-700 border-amber-300 opacity-95'
+                  : 'bg-red-950/90 hover:bg-red-800 border-red-400/75'
+              }`}
+              title="Trigger Manual 30s Dam Destruction & 4-Boat Evacuation Sequence"
+              aria-label="Manual Destruction Sequence"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-300" />
+              <span className="text-[8px] font-mono-num font-bold uppercase mt-0.5 leading-tight text-center">
+                {telemetry.manualDestruction.active
+                  ? `${Math.ceil(telemetry.manualDestruction.countdownSec)}s`
+                  : 'BREACH'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

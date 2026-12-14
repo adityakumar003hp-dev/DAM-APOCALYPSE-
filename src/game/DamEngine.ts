@@ -58,6 +58,7 @@ import { BotManager } from './BotManager';
 import { MultiplayerClient, RemotePlayerPacket } from './multiplayerClient';
 import { loadCareerProfile, resetCareerProfile, saveCareerProfile } from './careerStorage';
 import { CinematicDirector, CINEMATIC_EVENT_CATALOG } from './CinematicDirector';
+import { ManualDestructionController } from './manualDestruction';
 import {
   animateCharacterRig,
   CharacterRig,
@@ -529,6 +530,7 @@ export class DamEngine {
   private structural = new StructuralHealthManager();
   private impactManager = new ImpactDamageManager();
   private reconstructionManager = new DamReconstructionManager({
+    autoActivateOnDamage: false,
     crackAutoActivateDelaySec: 4.5,
     crackRepairDurationSec: 3.5,
     partialBreakDurationSec: 4.5,
@@ -684,6 +686,7 @@ export class DamEngine {
   private previewStage: 'intro' | 'menu' | 'mode_select' | 'playing' = 'intro';
   private introElapsed = 0;
   private evacuationActive = false;
+  private manualDestruction = new ManualDestructionController();
   private disasterStage: DamTelemetry['disasterStage'] = 'normal';
   private disasterTimer = 0;
   private breakElapsed = 0;
@@ -697,13 +700,13 @@ export class DamEngine {
   private breakEventSeq = 0;
   private impactStatusText: string | null = null;
   private boardedBoatId: number | null = null;
-  private evacBoatStates: EvacBoatRuntime[] = [-65, -56, -47, -38, -29].map((berthX, idx) => ({
+  private evacBoatStates: EvacBoatRuntime[] = [-60, -48, -36, -24].map((berthX, idx) => ({
     id: idx + 1,
     state: 'hidden',
-    pos: new THREE.Vector3(berthX, 0.15, 76),
+    pos: new THREE.Vector3(berthX, 0.15, 48),
     berthX,
-    arriveDelay: idx * 2.2,
-    timer: 60,
+    arriveDelay: 0,
+    timer: 6.0,
     lastDrawnSec: -1,
     yaw: Math.PI,
     passengers: 0,
@@ -2087,16 +2090,13 @@ export class DamEngine {
       this.hydro.difficulty = 'hard';
       this.disasterDirector.setDifficulty('hard');
       this.applyTimeOfDay('storm');
-      this.disasterDirector.triggerDisaster('earthquake', 3, this.getDisasterCallbacks());
-      this.disasterDirector.triggerDisaster('pipe_rupture', 2, this.getDisasterCallbacks());
+      this.showAlert('DISASTER SURVIVAL: Natural disasters disabled — trigger Manual Destruction Sequence when ready!');
     } else if (mode === 'underwater_exploration') {
       this.hydro.difficulty = 'normal';
       this.disasterDirector.setDifficulty('normal');
       this.applyTimeOfDay('daylight');
       if (!this.inventory.includes('scuba')) this.inventory.push('scuba');
       this.equippedTool = 'scuba';
-      this.disasterDirector.triggerDisaster('underwater_leak', 2, this.getDisasterCallbacks());
-      this.disasterDirector.triggerDisaster('underwater_leak', 3, this.getDisasterCallbacks());
       this.boardVehicle('submarine');
     } else if (mode === 'realistic_engineer') {
       this.selectTeam('engineer');
@@ -2112,22 +2112,17 @@ export class DamEngine {
       this.sirenActive = true;
       this.lockdownGatesClosed = true;
       this.applyLockdownGatePhysics(true);
-      this.disasterDirector.triggerDisaster('transformer_fire', 3, this.getDisasterCallbacks());
-      this.disasterDirector.triggerDisaster('aircraft_crash', 3, this.getDisasterCallbacks());
       this.playerPos.set(42, 8.2, 18);
     } else if (mode === 'dam_failure_survival') {
       this.hydro.difficulty = 'survival';
       this.disasterDirector.setDifficulty('survival');
-      this.waterLevel = 328;
       this.applyTimeOfDay('storm');
-      this.showAlert('DAM FAILURE SURVIVAL: Level-330 critical! Evacuate or open EMVs immediately!');
+      this.triggerManualDestructionSequence();
     } else if (mode === 'extreme_weather') {
       this.hydro.difficulty = 'extreme';
       this.disasterDirector.setDifficulty('extreme');
       this.graphics.rainEnabled = true;
       this.applyTimeOfDay('storm');
-      this.disasterDirector.triggerDisaster('extreme_inflow', 3, this.getDisasterCallbacks());
-      this.disasterDirector.triggerDisaster('lightning_storm', 3, this.getDisasterCallbacks());
     }
     this.structural.logEvent('HYDRO', 'warn', `Switched Scenario Mode -> ${mode.replace(/_/g, ' ').toUpperCase()}.`);
     this.pushRadio('PA', 'COMMAND', `Scenario Mode active: ${mode.replace(/_/g, ' ').toUpperCase()}.`);
@@ -2249,7 +2244,7 @@ export class DamEngine {
         if (boat.state === 'waiting') {
           boat.state = 'to_tunnel';
           boat.timer = 0;
-          this.showAlert(`Evac Boat #${boat.id} departing immediately for Tunnel & Watchtower!`);
+          this.showAlert(`Evac Boat #${boat.id} departing immediately through Tunnel to Emergency Evacuation Center!`);
         }
       } else if (boat.state === 'waiting' || boat.state === 'arriving') {
         this.boardedBoatId = boat.id;
@@ -2258,7 +2253,7 @@ export class DamEngine {
         this.playerVel.set(0, 0, 0);
         this.sound.playPointChime();
         this.showAlert(
-          `Boarded Rescue Boat #${boat.id}! Wait (${Math.ceil(boat.timer)}s) or press [E] to Depart Now!`
+          `Boarded Evac Boat #${boat.id}! Tunnel departure at 20s (${Math.ceil(boat.timer)}s) or press [E] to Depart Now!`
         );
       }
     } else if (prompt.type === 'turbine' && prompt.targetIndex !== undefined) {
@@ -2383,32 +2378,10 @@ export class DamEngine {
         }
       }
     } else if (prompt.type === 'self_destruct') {
-      if (this.selfDestructUsed) {
-        this.showAlert('SELF DESTRUCTION override already triggered this cycle!');
+      if (this.manualDestruction.active || this.selfDestructUsed) {
+        this.showAlert('MANUAL DESTRUCTION SEQUENCE ALREADY IN PROGRESS!');
       } else {
-        this.selfDestructUsed = true;
-        this.damIntegrity = Math.min(this.damIntegrity, 35);
-        this.breachActive = true;
-        this.waterLevel = Math.max(this.waterLevel, 312);
-        this.lightningFlash = 1.2;
-        this.sound.playExplosion();
-        const sdRes = this.impactManager.evaluatePlayerImpact(this.getLocalPlayerSnapshot(), {
-          id: `self_destruct_${++this.breakEventSeq}`,
-          kind: 'explosion',
-          epicenter: { x: -12, y: 18, z: -32 },
-          lethalRadius: 16,
-          maxRadius: 38,
-          severity: 1.15,
-        });
-        if (sdRes.killed) {
-          this.health = 0;
-          this.triggerPlayerDeathIntoWater(sdRes.reason, 24);
-        } else if (sdRes.damageApplied > 0) {
-          this.health = sdRes.remainingHealth;
-          this.showAlert(`SELF DESTRUCTION SHOCKWAVE (-${sdRes.damageApplied} HP)! Breach active!`);
-        } else {
-          this.showAlert('SELF DESTRUCTION TRIGGERED! Outside blast radius — Breach active & evacuating!');
-        }
+        this.triggerManualDestructionSequence();
       }
     } else if (prompt.type === 'spawner') {
       this.ammo = this.equippedTool === 'minigun' ? 120 : 30;
@@ -3055,16 +3028,65 @@ export class DamEngine {
     this.showAlert('CRITICAL: RAIDER SCADA BREACH COMPLETE! Use Mechanical Handwheels in Gallery!');
   }
 
+  public triggerManualDestructionSequence(): boolean {
+    if (this.manualDestruction.active || this.disasterStage !== 'normal') {
+      this.showAlert('Destruction sequence already active!');
+      return false;
+    }
+    const started = this.manualDestruction.start();
+    if (!started) return false;
+
+    this.selfDestructUsed = true;
+    this.sirenActive = true;
+    this.lockdownGatesClosed = true;
+    this.applyLockdownGatePhysics(true);
+
+    // Raiders jam all 5 Primary Dam turbines immediately!
+    this.hydro.primaryDam.turbines.forEach((pt) => {
+      pt.active = false;
+      pt.health = 15;
+      pt.rpm = 0;
+      pt.flowM3s = 0;
+      pt.powerOutput = 0;
+    });
+    this.hydro.primaryDam.alarmActive = true;
+    this.waterLevel = Math.max(this.waterLevel, 252);
+    this.hydro.primaryDam.upperReservoirLevel = Math.max(this.hydro.primaryDam.upperReservoirLevel, 102);
+
+    this.sound.playExplosion();
+    this.sound.playSirenWail();
+    this.lastAnnouncement =
+      'RAIDERS JAMMED PRIMARY DAM TURBINES! EVACUATE DAM · EVACUATE FACILITY · EMERGENCY LOCKDOWN · REACH EVACUATE BOATS!';
+    this.pushRadio('PA', 'EMERGENCY COMMAND', this.lastAnnouncement);
+    this.structural.logEvent(
+      'SECURITY',
+      'critical',
+      'MANUAL DESTRUCTION SEQUENCE: Raiders jammed Primary Dam turbines! Water rising, holes forming, 30s countdown active.'
+    );
+    this.showAlert('RAIDERS JAMMED PRIMARY DAM TURBINES! 30s COUNTDOWN — REACH EVACUATION BOATS!');
+    this.emitTelemetry();
+    return true;
+  }
+
   public triggerEmergencyDamSeal(): void {
+    this.manualDestruction.reset();
+    this.selfDestructUsed = false;
     this.breachActive = false;
     this.evacuationActive = false;
     this.sirenActive = false;
+    this.lockdownGatesClosed = false;
+    this.applyLockdownGatePhysics(false);
     this.disasterStage = 'normal';
     this.waterLevel = Math.min(this.waterLevel, 248);
     this.damIntegrity = Math.max(this.damIntegrity, 92);
     this.hydro.primaryDam.gates.forEach((g) => {
       g.jammed = false;
       g.targetOpening = 20;
+    });
+    this.hydro.primaryDam.turbines.forEach((pt) => {
+      pt.active = true;
+      pt.health = 100;
+      pt.rpm = 300;
     });
     this.clearAllFractures();
     this.hydro.grid.blackoutActive = false;
@@ -3226,12 +3248,16 @@ export class DamEngine {
       }
       this.sound.playPointChime();
     } else if (action === 'admin_repair_all' && isDamAdmin) {
+      this.manualDestruction.reset();
       this.damIntegrity = 100;
       this.breachActive = false;
       this.disasterStage = 'normal';
       this.evacuationActive = false;
       this.selfDestructUsed = false;
       this.nukeUsed = false;
+      this.sirenActive = false;
+      this.lockdownGatesClosed = false;
+      this.applyLockdownGatePhysics(false);
       this.reconstructionProgress = 0;
       this.reconstructionPhaseLabel = 'IDLE';
       this.impactStatusText = null;
@@ -3357,8 +3383,14 @@ export class DamEngine {
       this.disasterDirector.setDifficulty(diff);
       this.sound.playPointChime();
       this.showAlert(`Operations Difficulty set to ${diff.toUpperCase()}.`);
+    } else if (action === 'trigger_manual_destruction') {
+      this.triggerManualDestructionSequence();
     } else if (action === 'trigger_disaster' && typeof extraValue === 'string') {
-      this.disasterDirector.triggerDisaster(extraValue as DisasterType, targetIdx || 2, this.getDisasterCallbacks());
+      if (extraValue === 'structural_collapse') {
+        this.triggerManualDestructionSequence();
+      } else {
+        this.disasterDirector.triggerDisaster(extraValue as DisasterType, targetIdx || 2, this.getDisasterCallbacks());
+      }
     } else if (action === 'rov_toggle') {
       this.rovDeployed = true;
       this.rovPiloting = !this.rovPiloting;
@@ -4359,7 +4391,7 @@ export class DamEngine {
         return {
           id: `evac_boat_${b.id}`,
           label: `Evacuation Boat #${b.id}`,
-          actionText: `Depart Early for Watchtower (${Math.ceil(b.timer)}s left)`,
+          actionText: `Depart Early to Evac Center (${Math.ceil(b.timer)}s left)`,
           type: 'evac_boat',
           targetIndex: b.id - 1,
         };
@@ -4371,10 +4403,10 @@ export class DamEngine {
       for (let i = 0; i < this.evacBoatStates.length; i++) {
         const b = this.evacBoatStates[i];
         if (b.state !== 'waiting' && b.state !== 'arriving') continue;
-        if (this.playerPos.distanceTo(b.pos) < 12.8) {
+        if (this.playerPos.distanceTo(b.pos) < 14.5) {
           return {
             id: `evac_boat_${b.id}`,
-            label: `Rescue Boat #${b.id}`,
+            label: `Evacuation Boat #${b.id}`,
             actionText: `Board Evac Boat #${b.id} (${Math.ceil(b.timer)}s)`,
             type: 'evac_boat',
             targetIndex: i,
@@ -5901,7 +5933,7 @@ export class DamEngine {
     ctx.clearRect(0, 0, 256, 96);
     ctx.fillStyle = 'rgba(2, 6, 23, 0.86)';
     ctx.fillRect(6, 6, 244, 84);
-    ctx.strokeStyle = boat.state === 'waiting' && boat.timer <= 12 ? '#ef4444' : '#facc15';
+    ctx.strokeStyle = boat.state === 'waiting' && boat.timer <= 3 ? '#ef4444' : '#facc15';
     ctx.lineWidth = 4;
     ctx.strokeRect(6, 6, 244, 84);
 
@@ -5915,14 +5947,14 @@ export class DamEngine {
       ctx.fillStyle = '#38bdf8';
       ctx.fillText('ARRIVING...', 128, 72);
     } else if (boat.state === 'waiting') {
-      ctx.fillStyle = boat.timer <= 12 ? '#f87171' : '#fde047';
+      ctx.fillStyle = boat.timer <= 3 ? '#f87171' : '#fde047';
       ctx.fillText(`${Math.max(0, Math.ceil(boat.timer))}s · [E] BOARD`, 128, 72);
     } else if (boat.state === 'to_tunnel' || boat.state === 'in_tunnel') {
       ctx.fillStyle = '#38bdf8';
       ctx.fillText('IN TUNNEL →', 128, 72);
     } else {
       ctx.fillStyle = '#4ade80';
-      ctx.fillText('AT WATCHTOWER', 128, 72);
+      ctx.fillText('AT EVAC CENTER', 128, 72);
     }
     view.timerTex.needsUpdate = true;
   }
@@ -5945,25 +5977,31 @@ export class DamEngine {
           continue;
         }
         view.group.visible = true;
-        // Cruise north from outer lake (Z=76) toward Rescue Dock Berth (Z=15.5)
-        b.pos.x = THREE.MathUtils.damp(b.pos.x, b.berthX, 2.5, dt);
-        b.pos.z = THREE.MathUtils.damp(b.pos.z, 15.5, 1.4, dt);
+        // Cruise quickly north into Rescue Dock Berth (Z=15.5) so players can board before 20s departure
+        b.pos.x = THREE.MathUtils.damp(b.pos.x, b.berthX, 4.5, dt);
+        b.pos.z = THREE.MathUtils.damp(b.pos.z, 15.5, 4.2, dt);
         b.yaw = Math.PI;
         if (Math.abs(b.pos.z - 15.5) < 1.2) {
           b.pos.z = 15.5;
           b.state = 'waiting';
-          b.timer = 60.0; // Independent 1-minute countdown per boat!
+          b.timer = this.manualDestruction.active
+            ? Math.max(0, this.manualDestruction.countdownSec - 20.0)
+            : 6.0;
           b.lastDrawnSec = -1;
         }
       } else if (b.state === 'waiting') {
         view.group.visible = true;
-        b.timer -= dt;
+        if (this.manualDestruction.active && this.manualDestruction.phase === 'countdown') {
+          b.timer = Math.max(0, this.manualDestruction.countdownSec - 20.0);
+        } else {
+          b.timer -= dt;
+        }
         if (b.timer <= 0) {
           b.timer = 0;
           b.state = 'to_tunnel';
           b.lastDrawnSec = -1;
           if (this.boardedBoatId === b.id) {
-            this.showAlert(`Evac Boat #${b.id} departing through Mountain Tunnel to Watchtower!`);
+            this.showAlert(`Evac Boat #${b.id} departing through Mountain Tunnel to Emergency Evacuation Center!`);
           }
         }
       } else if (b.state === 'to_tunnel') {
@@ -5974,8 +6012,8 @@ export class DamEngine {
         const dz = tz - b.pos.z;
         const dist = Math.hypot(dx, dz);
         if (dist > 2.2) {
-          b.pos.x += (dx / dist) * 26 * dt;
-          b.pos.z += (dz / dist) * 26 * dt;
+          b.pos.x += (dx / dist) * 32 * dt;
+          b.pos.z += (dz / dist) * 32 * dt;
           b.yaw = Math.atan2(dx, dz);
         } else {
           b.state = 'in_tunnel';
@@ -5989,24 +6027,24 @@ export class DamEngine {
         const dz = tz - b.pos.z;
         const dist = Math.hypot(dx, dz);
         if (dist > 2.0) {
-          b.pos.x += (dx / dist) * 28 * dt;
-          b.pos.z += (dz / dist) * 28 * dt;
+          b.pos.x += (dx / dist) * 34 * dt;
+          b.pos.z += (dz / dist) * 34 * dt;
           b.yaw = Math.atan2(dx, dz);
         } else {
           b.state = 'at_tower';
-          b.pos.set(56 - (b.id - 3) * 3.6, 0.15, 221);
+          b.pos.set(50 + (b.id - 1) * 4.0, 0.15, 220);
           b.yaw = Math.PI;
           b.lastDrawnSec = -1;
-          // Safely disembark boarded player onto Giant Watchtower Observation Deck facing Dam!
+          // Safely disembark boarded player onto 3rd Floor Observation Deck overlooking the dams!
           if (this.boardedBoatId === b.id) {
             this.boardedBoatId = null;
-            this.playerPos.set(56, 34.4, 236);
+            this.playerPos.set(56, 34.4, 234);
             this.playerVel.set(0, 0, 0);
             this.playerYaw = Math.PI;
             this.cameraYaw = Math.PI;
-            this.cameraPitch = 0.08;
+            this.cameraPitch = 0.06;
             this.sound.playPointChime();
-            this.showAlert('Arrived safely at Giant Watchtower Observation Deck! Brace for Dam Break!');
+            this.showAlert('Arrived safely at 3-Floor Emergency Evacuation Center! Watch the dam collapse from 3F Deck!');
           }
         }
       } else if (b.state === 'at_tower') {
@@ -6017,7 +6055,7 @@ export class DamEngine {
       view.group.position.set(b.pos.x, 0.12 + Math.sin(elapsed * 2.8 + i) * 0.1, b.pos.z);
       view.group.rotation.y = b.yaw;
       (view.beacon.material as THREE.MeshBasicMaterial).color.setHex(
-        b.state === 'waiting' && b.timer <= 12 && Math.sin(elapsed * 14) > 0 ? 0xef4444 : 0xfacc15
+        b.state === 'waiting' && b.timer <= 3 && Math.sin(elapsed * 14) > 0 ? 0xef4444 : 0xfacc15
       );
 
       if ((b.state === 'to_tunnel' || b.state === 'in_tunnel' || b.state === 'arriving') && this.frameCount % 4 === 0) {
@@ -6214,27 +6252,79 @@ export class DamEngine {
         }
       }
 
-      // Procedural Stress Fracture Spawning (triggered by pressure head, storms, or fatigue)
-      if (this.disasterStage === 'normal' || this.disasterStage === 'evacuating') {
-        this.fractureSpawnTimer -= dt;
-        if (this.fractureSpawnTimer <= 0) {
-          const pressureNorm = THREE.MathUtils.clamp((this.waterLevel - 205) / 145, 0, 1);
-          const stormBoost = this.graphics.rainEnabled ? (this.graphics.timeOfDay === 'storm' ? 0.45 : 0.72) : 1.0;
-          this.fractureSpawnTimer = Math.max(3.8, (13.5 - pressureNorm * 7.8) * stormBoost);
-          if (this.waterLevel > 215 || this.graphics.timeOfDay === 'storm' || this.damIntegrity < 95) {
-            this.spawnProceduralFracture(0.38 + pressureNorm * 0.35);
-          }
+      // Manual Destruction Sequence Choreography (Zero natural/random auto-destruction!)
+      const mdEvents = this.manualDestruction.step(
+        dt,
+        this.waterLevel,
+        this.hydro.primaryDam.upperReservoirLevel
+      );
+
+      if (this.manualDestruction.active && this.manualDestruction.phase === 'countdown') {
+        // Keep Primary Dam turbines jammed by raiders throughout the countdown
+        this.hydro.primaryDam.turbines.forEach((pt) => {
+          pt.active = false;
+          pt.health = 15;
+          pt.rpm = 0;
+          pt.flowM3s = 0;
+          pt.powerOutput = 0;
+        });
+
+        this.waterLevel = Math.max(this.waterLevel, mdEvents.targetWaterLevel);
+        this.hydro.primaryDam.upperReservoirLevel = Math.max(
+          this.hydro.primaryDam.upperReservoirLevel,
+          mdEvents.targetPrimaryReservoirLevel
+        );
+        this.damIntegrity = Math.max(12, 100 - (1 - this.manualDestruction.countdownSec / 30.0) * 78);
+        this.seismicShake = Math.max(this.seismicShake, 0.15 + (1 - this.manualDestruction.countdownSec / 30.0) * 0.45);
+
+        if (mdEvents.spawnHoleAtIndex !== null) {
+          this.spawnProceduralFracture(0.74 + Math.random() * 0.24);
+          this.sound.playExplosion();
+          this.showAlert('DAM WALLS CRACKING! Holes opening under extreme reservoir pressure!');
+        }
+
+        if (mdEvents.spawnBoatsNow) {
+          this.evacuationActive = true;
+          this.disasterStage = 'evacuating';
+          this.sound.playSirenWail();
+          this.cinematicDirector.trigger('breach_imminent', 'pip');
+          this.showAlert('4 EVACUATION BOATS ARRIVING AT DOCK! BOARD NOW — DEPARTING AT 20s!');
+          this.evacBoatStates.forEach((b, idx) => {
+            b.state = 'arriving';
+            b.pos.set(b.berthX, 0.15, 48);
+            b.arriveDelay = idx * 0.18;
+            b.timer = 6.0;
+            b.lastDrawnSec = -1;
+            b.passengers = 0;
+          });
+        }
+
+        if (mdEvents.departBoatsNow) {
+          this.evacBoatStates.forEach((b) => {
+            if (b.state === 'arriving' || b.state === 'waiting') {
+              b.state = 'to_tunnel';
+              b.timer = 0;
+              b.lastDrawnSec = -1;
+            }
+          });
+          this.showAlert('20s MARK: 4 EVACUATION BOATS ENTERING TUNNEL TO EMERGENCY EVACUATION CENTER!');
         }
       }
 
-      if (integrityDrain > 0 && (this.disasterStage === 'normal' || this.disasterStage === 'evacuating')) {
-        this.damIntegrity = Math.max(0, this.damIntegrity - integrityDrain * dt);
+      if (integrityDrain > 0 && this.manualDestruction.active && (this.disasterStage === 'normal' || this.disasterStage === 'evacuating')) {
+        this.damIntegrity = Math.max(8, this.damIntegrity - integrityDrain * dt);
       }
       this.structural.applyOverallIntegritySync(
-        Math.min(this.damIntegrity, structRes.overallIntegrityPct * 0.35 + this.damIntegrity * 0.65)
+        this.manualDestruction.active
+          ? Math.min(this.damIntegrity, structRes.overallIntegrityPct * 0.35 + this.damIntegrity * 0.65)
+          : 100
       );
 
-      if (this.disasterStage === 'normal' || this.disasterStage === 'evacuating') {
+      if (!this.manualDestruction.active && this.disasterStage === 'normal') {
+        // Natural destruction disabled: normal operations safely hold water below safety crest
+        this.waterLevel = Math.min(294, hydroRes.waterLevel);
+        this.damIntegrity = Math.max(this.damIntegrity, 96);
+      } else if (!this.manualDestruction.active && (this.disasterStage === 'normal' || this.disasterStage === 'evacuating')) {
         this.waterLevel = hydroRes.waterLevel;
       }
 
@@ -6243,12 +6333,6 @@ export class DamEngine {
         this.floodSurgeY = THREE.MathUtils.damp(this.floodSurgeY, Math.min(3.5, hydroRes.downstreamRiverHeightM), 1.8, dt);
         this.world.waterMesh.position.y = this.floodSurgeY;
         this.world.secondaryWaterMesh.position.y = this.floodSurgeY;
-      }
-
-      // Hydrostatic wall stress fatigue above safety head when turbine/EMV relief is restricted
-      if (this.waterLevel > this.safetyLevel && activeCount < 5 && !this.hydro.level330.autoTriggered && this.disasterStage === 'evacuating') {
-        const excessRatio = (this.waterLevel - this.safetyLevel) / Math.max(1, this.criticalLevel - this.safetyLevel);
-        this.damIntegrity = Math.max(0, this.damIntegrity - excessRatio * 1.35 * dt);
       }
 
       // Energy Quota progression proportional to real generated Megawatts (+30 Points when 100%)
@@ -6269,26 +6353,9 @@ export class DamEngine {
         }
       }
 
-      // 1. SAFETY LEVEL EXCEEDED -> EVACUATE! + 5 Independent Evacuation Boats (60s each) + Breach Imminent Flyover
-      if ((this.waterLevel >= this.safetyLevel || (this.damIntegrity <= 25 && activeLeakCount >= 3)) && this.disasterStage === 'normal') {
-        this.evacuationActive = true;
-        this.disasterStage = 'evacuating';
-        this.sound.playExplosion();
-        this.cinematicDirector.trigger('breach_imminent');
-        this.showAlert('EVACUATE IMMEDIATELY! DAM UNDER CRITICAL STRUCTURAL STRESS — BOARD 5 RESCUE BOATS!');
-        this.evacBoatStates.forEach((b, idx) => {
-          b.state = 'arriving';
-          b.pos.set(b.berthX, 0.15, 76);
-          b.arriveDelay = idx * 2.0;
-          b.timer = 60.0;
-          b.lastDrawnSec = -1;
-          b.passengers = 0;
-        });
-      }
-
-      // 2. CRITICAL LEVEL OR STRUCTURAL COLLAPSE -> MULTI-STAGE WALL BREAK, IMPACT RADIUS EVALUATION & TSUNAMI BORE
+      // Trigger catastrophic collapse strictly when Manual Destruction Countdown reaches 0s!
       if (
-        (this.waterLevel >= this.criticalLevel || this.damIntegrity <= 0) &&
+        mdEvents.triggerCollapseNow &&
         (this.disasterStage === 'normal' || this.disasterStage === 'evacuating')
       ) {
         this.disasterStage = 'breaking';
@@ -6542,20 +6609,21 @@ export class DamEngine {
         }
         if (this.disasterTimer <= 0) {
           this.disasterStage = 'reconstructing';
+          this.manualDestruction.setPhase('reconstructing');
           this.reconstructionProgress = 0;
           this.reconstructionManager.startReconstruction('complete_collapse', this.damIntegrity);
         }
       }
 
-      // AUTOMATIC DAM RECONSTRUCTION MANAGER (Cracks, Partial Breaks & Complete Collapse)
-      // Strictly never calls PlayerRespawnManager or moves/teleports surviving players.
+      // POST-SEQUENCE DAM RECONSTRUCTION (runs ONLY after the destruction sequence completes)
+      // Strictly never auto-constructs during normal operation, countdown, or active collapse wave.
       const recon = this.reconstructionManager.step({
         dt,
         damIntegrity: this.damIntegrity,
         breachActive: this.breachActive,
         collapsed: this.disasterStage === 'reconstructing' || this.damIntegrity <= 0,
         activeCollapseInProgress:
-          this.disasterStage === 'breaking' || this.disasterStage === 'survived',
+          this.disasterStage !== 'reconstructing' && !this.reconstructionManager.isReconstructing(),
         fractures: this.fractures,
         structuralSections: this.structural.sections,
         turbines: this.turbines,
@@ -6679,7 +6747,11 @@ export class DamEngine {
         }
 
         if (wasCollapseCycle) {
+          this.manualDestruction.reset();
           this.evacuationActive = false;
+          this.sirenActive = false;
+          this.lockdownGatesClosed = false;
+          this.applyLockdownGatePhysics(false);
           this.quotaTimeLeft = 60;
           this.waterLevel = 215;
           this.survivedDisaster = false;
@@ -6777,20 +6849,20 @@ export class DamEngine {
           jet.scale.set(jRad, 1, 1 + 0.06 * flowMag);
           const boilRing = this.world.secondaryBoilRings[idx] ?? jet.children[2];
           if (boilRing) {
-            boilRing.position.y = this.floodSurgeY + 0.09;
+            boilRing.position.y = this.floodSurgeY + 0.28;
             const bScale = 0.85 + 0.32 * flowMag + Math.sin(elapsed * 9.5 + idx * 1.1) * 0.05;
             boilRing.scale.set(bScale, bScale, 1);
           }
           const wakeFan = this.world.secondaryWakeFans[idx];
           if (wakeFan) {
-            wakeFan.position.y = this.floodSurgeY + 0.1;
+            wakeFan.position.y = this.floodSurgeY + 0.26;
             wakeFan.scale.set(0.85 + 0.25 * flowMag, 1, 0.78 + 0.34 * flowMag);
           }
           if (this.frameCount % 4 === idx % 4) {
             this.emitSplash(
               this.world.turbineXs[idx],
-              4.4,
-              1.6,
+              7.2,
+              -1.6,
               this.graphics.realisticMode ? 2 : 1,
               2.4,
               1.9,
@@ -6801,7 +6873,7 @@ export class DamEngine {
             this.emitSplash(
               this.world.turbineXs[idx],
               this.floodSurgeY + 0.24,
-              4.4,
+              5.0,
               this.graphics.realisticMode ? 3 : 2,
               3.6,
               4.2 * (0.75 + 0.35 * flowMag),
@@ -7571,7 +7643,7 @@ export class DamEngine {
       if (hm.uniforms?.uTime) hm.uniforms.uTime.value = elapsed;
     }
 
-    // Emit realistic 3D water splashes strictly centered on each active turbine's plunge point (x = tx, z = +2.3)
+    // Emit realistic 3D water splashes strictly centered on each active turbine's plunge point (x = tx, z = +5.0)
     const splashStep = this.graphics.realisticMode ? 2 : 5;
     if (this.frameCount % splashStep === 0) {
       const dropBatch = this.graphics.realisticMode ? 4 : 1;
@@ -7581,7 +7653,7 @@ export class DamEngine {
           this.emitSplash(
             this.world.turbineXs[i],
             this.floodSurgeY + 0.28,
-            2.25,
+            5.0,
             dropBatch,
             2.6,
             (this.graphics.realisticMode ? 6.2 : 4.4) * (0.75 + 0.3 * this.headFactor),
@@ -7616,7 +7688,7 @@ export class DamEngine {
         if (nsp) {
           nsp.visible = isRunning;
           if (isRunning) {
-            nsp.position.y = 5.8 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24;
+            nsp.position.y = 6.4 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24;
             const ns = 5.6 + flowMag * 2.4 + Math.sin(elapsed * 3.5 + i) * 0.35;
             nsp.scale.set(ns * 1.25, ns * 0.85, 1);
             (nsp.material as THREE.SpriteMaterial).opacity =
@@ -7730,9 +7802,26 @@ export class DamEngine {
       boat.rotation.z = Math.sin(elapsed * 1.8 + idx) * 0.03;
     }
 
-    // Crane hook subtle wind sway & Watchtower Radar Dish Sweep
+    // Crane hook subtle wind sway & Evacuation Center Radar / 2F Dance Floor Animation (Zero-GC)
     this.world.craneHook.rotation.z = Math.sin(elapsed * 0.9) * 0.06;
     this.world.radarDish.rotation.y = elapsed * 0.85;
+    const ec = this.world.evacCenter;
+    ec.discoBall.rotation.y = elapsed * 1.4;
+    ec.watchBeacon.scale.setScalar(1.0 + Math.sin(elapsed * 5.0) * 0.14);
+    const tileMats = ec.danceFloorMats;
+    for (let t = 0; t < tileMats.length; t++) {
+      const gx = Math.floor(t / 6);
+      const gz = t % 6;
+      const hue = ((elapsed * 0.24 + (gx + gz) * 0.12) % 1 + 1) % 1;
+      const pulse = 0.85 + Math.sin(elapsed * 5.2 + gx * 0.9 + gz * 1.1) * 0.55;
+      tileMats[t].emissive.setHSL(hue, 0.92, 0.52);
+      tileMats[t].emissiveIntensity = pulse;
+    }
+    const spotMats = ec.partySpotLights;
+    for (let s = 0; s < spotMats.length; s++) {
+      const hue = ((elapsed * 0.31 + s * 0.25) % 1 + 1) % 1;
+      spotMats[s].color.setHSL(hue, 0.95, 0.58);
+    }
 
     // ---------------------------------------------------------
     // TWO-DAM EXPANSION VISUALS & ANIMATIONS (Zero-GC)
@@ -7919,19 +8008,19 @@ export class DamEngine {
           jet.scale.set(jRad, 1, 1 + 0.08 * flowMag);
           const boilRing = exp.primaryBoilRings[i];
           if (boilRing) {
-            boilRing.position.y = primTailraceY + 0.09;
+            boilRing.position.y = primTailraceY + 0.28;
             const bScale = 0.85 + 0.32 * flowMag + Math.sin(elapsed * 9.5 + i * 1.1) * 0.05;
             boilRing.scale.set(bScale, bScale, 1);
           }
           const wakeFan = exp.primaryWakeFans[i];
           if (wakeFan) {
-            wakeFan.position.y = primTailraceY + 0.1;
+            wakeFan.position.y = primTailraceY + 0.26;
             wakeFan.scale.set(0.85 + 0.25 * flowMag, 1, 0.78 + 0.34 * flowMag);
           }
           if (this.frameCount % splashStep === 0) {
             this.emitSplash(
               primaryXs[i],
-              84.4,
+              86.4,
               -376.4,
               this.graphics.realisticMode ? 2 : 1,
               2.4,
@@ -7943,7 +8032,7 @@ export class DamEngine {
             this.emitSplash(
               primaryXs[i],
               primTailraceY + 0.28,
-              -374.1,
+              -373.3,
               primDropBatch,
               3.4,
               (this.graphics.realisticMode ? 6.8 : 4.8) * (0.75 + 0.35 * flowMag),
@@ -7955,7 +8044,7 @@ export class DamEngine {
             this.emitSplash(
               primaryXs[i],
               primTailraceY + 0.18,
-              -369.5,
+              -368.5,
               2,
               3.8,
               3.4,
@@ -8030,7 +8119,7 @@ export class DamEngine {
         if (nsp) {
           nsp.visible = isRunning;
           if (isRunning) {
-            nsp.position.y = 85.8 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24;
+            nsp.position.y = 86.4 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24;
             const ns = 5.6 + flowMag * 2.4 + Math.sin(elapsed * 3.5 + i) * 0.35;
             nsp.scale.set(ns * 1.25, ns * 0.85, 1);
             (nsp.material as THREE.SpriteMaterial).opacity =
@@ -8637,6 +8726,11 @@ export class DamEngine {
         passengers: b.passengers,
       })),
       boardedBoatId: this.boardedBoatId,
+      manualDestruction: this.manualDestruction.getTelemetry(
+        this.evacBoatStates.some((b) => b.state === 'waiting'),
+        this.evacBoatStates.some((b) => b.state === 'to_tunnel' || b.state === 'in_tunnel'),
+        this.evacBoatStates.some((b) => b.state === 'at_tower')
+      ),
       disasterStage: this.disasterStage,
       reconstructionProgress: this.reconstructionProgress,
       reconstructionPhase: this.reconstructionPhaseLabel,

@@ -38,7 +38,6 @@ import {
   CinematicPreference,
   DamTelemetry,
   DifficultyMode,
-  DisasterType,
   GameModeId,
   StructuralSectionId,
   TimeOfDay,
@@ -46,7 +45,6 @@ import {
   VisualizationMode,
 } from '../game/types';
 import { CINEMATIC_EVENT_CATALOG } from '../game/CinematicDirector';
-import { DISASTER_CATALOG } from '../game/disasterCatalog';
 import {
   OCEAN_HABITATS,
   OCEAN_SPECIES_CATALOG,
@@ -123,7 +121,8 @@ export type TabletAction =
   | 'relocate_building'
   | 'rotate_building'
   | 'scale_building'
-  | 'reset_building';
+  | 'reset_building'
+  | 'trigger_manual_destruction';
 
 interface DamTabletModalProps {
   open: boolean;
@@ -181,10 +180,6 @@ const SCREENS: Array<{ id: CommandScreenId; code: string; label: string }> = [
   { id: 'facilities', code: '22', label: 'FACILITIES & RELOCATION' },
 ];
 
-const DISASTER_OPTIONS: Array<{ type: DisasterType; label: string; sev: number; dangerous?: boolean }> = DISASTER_CATALOG.map((event) => ({
-  type: event.id, label: `${event.category}: ${event.title}`, sev: 2, dangerous: event.collapseEligible,
-}));
-
 const DIFFICULTIES: DifficultyMode[] = ['free', 'easy', 'normal', 'hard', 'extreme', 'survival'];
 
 const VIZ_MODES: Array<{ id: VisualizationMode; label: string; desc: string }> = [
@@ -222,7 +217,7 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
 }) => {
   const [screen, setScreen] = useState<CommandScreenId>('dam_map');
   const [paDraft, setPaDraft] = useState('ATTENTION ALL PERSONNEL: REPORT TO ASSIGNED HYDRO STATIONS.');
-  const [confirmDisaster, setConfirmDisaster] = useState<{ type: DisasterType; label: string; sev: number } | null>(null);
+  const [confirmManualDestruct, setConfirmManualDestruct] = useState(false);
   const [replayIdx, setReplayIdx] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [roomDraft, setRoomDraft] = useState(telemetry.multiplayer.roomId);
@@ -266,14 +261,6 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
 
   const integrityColor = (val: number) =>
     val >= 75 ? 'text-emerald-400' : val >= 45 ? 'text-amber-300' : 'text-red-400';
-
-  const triggerDisasterWithGuard = (opt: { type: DisasterType; label: string; sev: number; dangerous?: boolean }) => {
-    if (opt.dangerous) {
-      setConfirmDisaster({ type: opt.type, label: opt.label, sev: opt.sev });
-    } else {
-      onAction('trigger_disaster', opt.sev, opt.type);
-    }
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2 sm:p-4">
@@ -1726,12 +1713,12 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
               </div>
             )}
 
-            {/* SCREEN 10: DISASTER CONTROL */}
+            {/* SCREEN 10: MANUAL DESTRUCTION CONTROL */}
             {screen === 'disaster_control' && (
               <div className="space-y-4">
                 <div className="p-3 rounded-lg bg-zinc-900 border border-white/10">
                   <div className="text-xs font-display font-bold text-zinc-300 uppercase mb-2">
-                    SCREEN 10 · SIMULATION DIFFICULTY &amp; DISASTER SCENARIOS
+                    SCREEN 10 · SIMULATION DIFFICULTY &amp; MANUAL DESTRUCTION CONTROL
                   </div>
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                     {DIFFICULTIES.map((d) => (
@@ -1750,75 +1737,65 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                   </div>
                 </div>
 
-                {confirmDisaster && (
-                  <div className="p-3 rounded-lg bg-red-950 border-2 border-red-400 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-white font-semibold">
-                      Confirm High-Impact Trigger: <span className="font-bold text-amber-300">{confirmDisaster.label}</span>? This causes real physical structural damage across both dams.
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => {
-                          onAction('trigger_disaster', confirmDisaster.sev, confirmDisaster.type);
-                          setConfirmDisaster(null);
-                        }}
-                        className="px-3 py-1 rounded bg-red-600 text-xs font-bold text-white cursor-pointer"
-                      >
-                        CONFIRM TRIGGER
-                      </button>
-                      <button
-                        onClick={() => setConfirmDisaster(null)}
-                        className="px-3 py-1 rounded bg-zinc-800 text-xs font-bold text-zinc-200 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {telemetry.activeDisasters.length > 0 && (
-                  <div className="p-3 rounded-lg bg-red-950/40 border border-red-500/40 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-display font-bold text-red-300 uppercase">
-                        Active Emergencies ({telemetry.activeDisasters.length})
-                      </span>
-                      <button
-                        onClick={() => onAction('clear_all_disasters')}
-                        className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-[11px] font-bold text-white cursor-pointer"
-                      >
-                        Clear All Disasters
-                      </button>
-                    </div>
-                    {telemetry.activeDisasters.map((dis) => (
-                      <div key={dis.id} className="p-2 rounded bg-zinc-950 border border-white/10 flex justify-between text-xs">
-                        <div>
-                          <span className="font-bold text-white">{dis.title}</span>{' '}
-                          <span className="text-red-300 text-[10px] uppercase">({dis.locationHint})</span>
-                          <div className="text-[11px] text-zinc-400">{dis.description}</div>
-                          <div className="mt-1 grid grid-cols-1 gap-0.5 text-[10px] text-zinc-500">
-                            {dis.cause && <div><b className="text-zinc-400">CAUSE</b> · {dis.cause}</div>}
-                            {dis.mechanism && <div><b className="text-zinc-400">MECHANISM</b> · {dis.mechanism}</div>}
-                            {dis.function && <div><b className="text-zinc-400">FUNCTION</b> · {dis.function}</div>}
-                            {dis.damage && <div><b className="text-zinc-400">DAMAGE</b> · {dis.damage}</div>}
-                            {dis.aftermath && <div><b className="text-zinc-400">AFTERMATH</b> · {dis.aftermath}</div>}
-                          </div>
-                          <div className="text-[10px] text-cyan-300">Progress: {Math.round(dis.progressPct ?? 0)}% · Collapse risk: {Math.round(dis.collapseRiskPct ?? 0)}%</div>
-                        </div>
-                        <span className="font-mono-num text-amber-300 font-bold">{Math.floor(dis.timeRemaining / 60)}:{String(dis.timeRemaining % 60).padStart(2, '0')}</span>
+                <div className="p-4 rounded-lg bg-red-950/50 border-2 border-red-500/70 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-display font-black text-red-200 uppercase">
+                        SINGLE MANUAL DESTRUCTION SEQUENCE (30s)
                       </div>
-                    ))}
+                      <p className="text-xs text-zinc-300 mt-0.5">
+                        All natural and random disasters are disabled. Dam break occurs only when triggered manually.
+                      </p>
+                    </div>
+                    <div className="font-mono-num text-lg font-black text-amber-300">
+                      {telemetry.manualDestruction.active
+                        ? `${telemetry.manualDestruction.countdownSec.toFixed(1)}s`
+                        : 'READY'}
+                    </div>
                   </div>
-                )}
 
-                <div className="max-h-[420px] overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {DISASTER_OPTIONS.map((opt) => (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-zinc-200 bg-zinc-950/80 p-3 rounded border border-white/10">
+                    <div>1. <b>30s Trigger</b>: Raiders jam Primary Dam turbines, water levels rise, wall holes &amp; cracks appear.</div>
+                    <div>2. <b>Warning Flashes</b>: EVACUATE DAM · EVACUATE FACILITY · EMERGENCY LOCKDOWN · REACH EVACUATE BOATS.</div>
+                    <div>3. <b>26s -&gt; 20s</b>: 4 Evacuation Boats arrive at dock, wait until 20s, then transit Tunnel to 3F Evac Center.</div>
+                    <div>4. <b>0s Collapse</b>: Dam breaks with huge wave; Secondary Dam perimeter &amp; 3F Evac Center remain safe.</div>
+                  </div>
+
+                  {confirmManualDestruct ? (
+                    <div className="p-3 rounded bg-red-950 border border-red-400 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white">
+                        Confirm launching the 30s Manual Destruction &amp; Evacuation Sequence?
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => {
+                            onAction('trigger_manual_destruction');
+                            setConfirmManualDestruct(false);
+                            onClose();
+                          }}
+                          className="px-3 py-1.5 rounded bg-red-600 hover:bg-red-500 text-xs font-bold text-white cursor-pointer"
+                        >
+                          CONFIRM LAUNCH (30s)
+                        </button>
+                        <button
+                          onClick={() => setConfirmManualDestruct(false)}
+                          className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-zinc-200 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
                     <button
-                      key={opt.type}
-                      onClick={() => triggerDisasterWithGuard(opt)}
-                      className="px-2.5 py-2 rounded bg-zinc-900 hover:bg-red-950/70 border border-white/15 hover:border-red-400 text-left text-xs font-semibold text-white cursor-pointer"
+                      onClick={() => setConfirmManualDestruct(true)}
+                      disabled={telemetry.manualDestruction.active || telemetry.disasterStage !== 'normal'}
+                      className="w-full py-2.5 rounded bg-red-700 hover:bg-red-600 disabled:bg-zinc-800 disabled:text-zinc-500 text-xs font-display font-black tracking-wider text-white uppercase cursor-pointer"
                     >
-                      {opt.label}
+                      {telemetry.manualDestruction.active
+                        ? `SEQUENCE ACTIVE (${telemetry.manualDestruction.countdownSec.toFixed(1)}s)`
+                        : 'TRIGGER MANUAL 30s DESTRUCTION SEQUENCE'}
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
             )}

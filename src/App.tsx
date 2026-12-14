@@ -44,13 +44,34 @@ const INITIAL_TELEMETRY: DamTelemetry = {
   breachActive: false,
   breachCountdown: 0,
   evacuationActive: false,
-  evacBoats: [1, 2, 3, 4, 5].map((id) => ({
+  evacBoats: [1, 2, 3, 4].map((id) => ({
     id,
-    timer: 60,
+    timer: 6,
     state: 'hidden',
     passengers: 0,
   })),
   boardedBoatId: null,
+  manualDestruction: {
+    active: false,
+    phase: 'idle',
+    countdownSec: 0,
+    totalCountdownSec: 30,
+    warningFlash: null,
+    warningFlashes: [
+      'EVACUATE DAM',
+      'EVACUATE FACILITY',
+      'EMERGENCY LOCKDOWN',
+      'REACH EVACUATE BOATS',
+    ],
+    primaryTurbinesJammed: false,
+    waterRising: false,
+    holesCount: 0,
+    boatsSpawned: false,
+    boatsWaiting: false,
+    boatsEvacuating: false,
+    boatsAtCenter: false,
+    boatWindowRemainingSec: 0,
+  },
   disasterStage: 'normal',
   reconstructionProgress: 0,
   reconstructionPhase: 'IDLE',
@@ -600,6 +621,7 @@ export default function App() {
           onDismissCinematic={() => engineRef.current?.dismissCinematic()}
           onSetSpillwayInspection={(mode) => engineRef.current?.setSpillwayInspectionMode(mode)}
           onToggleVisionMode={() => engineRef.current?.toggleAquaticVisionMode()}
+          onTriggerManualDestruction={() => engineRef.current?.triggerManualDestructionSequence()}
         />
       )}
 

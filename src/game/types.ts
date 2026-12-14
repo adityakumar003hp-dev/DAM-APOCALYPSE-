@@ -965,6 +965,23 @@ export interface EvacBoatTelemetry {
   passengers: number;
 }
 
+export interface ManualDestructionSequenceTelemetry {
+  active: boolean;
+  phase: 'idle' | 'countdown' | 'dam_break' | 'reconstructing';
+  countdownSec: number;
+  totalCountdownSec: number;
+  warningFlash: string | null;
+  warningFlashes: string[];
+  primaryTurbinesJammed: boolean;
+  waterRising: boolean;
+  holesCount: number;
+  boatsSpawned: boolean;
+  boatsWaiting: boolean;
+  boatsEvacuating: boolean;
+  boatsAtCenter: boolean;
+  boatWindowRemainingSec: number;
+}
+
 export type OceanHabitatId =
   | 'shallow_coastal'
   | 'tropical_coral_reef'
@@ -1072,6 +1089,7 @@ export interface DamTelemetry {
   evacuationActive: boolean;
   evacBoats: EvacBoatTelemetry[];
   boardedBoatId: number | null;
+  manualDestruction: ManualDestructionSequenceTelemetry;
   disasterStage: 'normal' | 'evacuating' | 'breaking' | 'survived' | 'reconstructing';
   reconstructionProgress: number; // 0..100
   reconstructionPhase: string;

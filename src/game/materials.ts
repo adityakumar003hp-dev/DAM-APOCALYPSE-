@@ -277,7 +277,7 @@ export function createReservoirWaterMaterial(): {
           waterBody += vec3(0.16, 0.68, 0.92) * caust * 0.46;
         }
 
-        // 5 CENTERED Turbine Draft-Tube Arch Glows & Plunge Boil Wakes (Secondary Dam @ Z=4.4 AND Primary Dam @ Z=-374.1)
+        // 5 CENTERED Turbine Draft-Tube Arch Glows & Plunge Boil Wakes (Secondary Dam @ Z=4.8 AND Primary Dam @ Z=-373.5)
         float turbineGlowMask = 0.0;
         float turbineWakeFoam = 0.0;
         if (isUpstream < 0.5 && vWorldPos.z > -12.0 && vWorldPos.z < 26.0 && abs(vWorldPos.x + 15.0) < 28.0) {
@@ -286,13 +286,13 @@ export function createReservoirWaterMaterial(): {
             if (tFlow > 0.02) {
               float tx = -35.0 + float(i) * 10.0;
               float dx = abs(vWorldPos.x - tx);
-              float gMask = (1.0 - smoothstep(0.5, 3.8, dx)) * (1.0 - smoothstep(0.0, 9.5, abs(vWorldPos.z - 4.4)));
+              float gMask = (1.0 - smoothstep(0.5, 3.8, dx)) * (1.0 - smoothstep(0.0, 10.5, abs(vWorldPos.z - 4.8)));
               turbineGlowMask += gMask * clamp(tFlow, 0.0, 1.25);
 
-              float forwardZ = vWorldPos.z - 4.4;
+              float forwardZ = vWorldPos.z - 4.8;
               float spread = 1.65 + max(0.0, forwardZ) * 0.14;
               float centerLine = 1.0 - smoothstep(0.15, spread, dx);
-              float zSpan = smoothstep(1.2, 4.4, vWorldPos.z) * (1.0 - smoothstep(4.8, 24.0, vWorldPos.z));
+              float zSpan = smoothstep(1.6, 4.8, vWorldPos.z) * (1.0 - smoothstep(5.2, 24.5, vWorldPos.z));
               float wakePulse = 0.62 + 0.38 * sin(vWorldPos.z * 1.65 - uTime * (6.5 + tFlow * 2.5));
               turbineWakeFoam += centerLine * zSpan * wakePulse * tFlow;
             }
@@ -303,13 +303,13 @@ export function createReservoirWaterMaterial(): {
             if (pFlow > 0.02) {
               float ptx = -29.0 + float(i) * 10.0;
               float dx = abs(vWorldPos.x - ptx);
-              float gMask = (1.0 - smoothstep(0.4, 4.4, dx)) * (1.0 - smoothstep(0.0, 11.5, abs(vWorldPos.z + 374.1)));
+              float gMask = (1.0 - smoothstep(0.4, 4.4, dx)) * (1.0 - smoothstep(0.0, 11.5, abs(vWorldPos.z + 373.5)));
               turbineGlowMask += gMask * clamp(pFlow, 0.0, 1.35) * 1.15;
 
-              float forwardZ = vWorldPos.z + 374.1;
+              float forwardZ = vWorldPos.z + 373.5;
               float spread = 1.9 + max(0.0, forwardZ) * 0.16;
               float centerLine = 1.0 - smoothstep(0.15, spread, dx);
-              float zSpan = smoothstep(-378.2, -374.1, vWorldPos.z) * (1.0 - smoothstep(-373.0, -345.0, vWorldPos.z));
+              float zSpan = smoothstep(-377.6, -373.5, vWorldPos.z) * (1.0 - smoothstep(-372.4, -344.5, vWorldPos.z));
               float wakePulse = 0.56 + 0.44 * sin(vWorldPos.z * 1.85 - uTime * (7.5 + pFlow * 3.0));
               float frothRipple = 0.65 + 0.35 * cos(dx * 2.8 - uTime * 6.0 + vWorldPos.z * 0.9);
               turbineWakeFoam += centerLine * zSpan * wakePulse * frothRipple * pFlow * 1.25;
@@ -396,6 +396,9 @@ export interface TurbineJetUniforms {
   uSkyColor: THREE.IUniform<THREE.Color>;
   uLightningFlash: THREE.IUniform<number>;
   uCoreBoost: THREE.IUniform<number>;
+  uVariant: THREE.IUniform<number>;
+  uJetTex: THREE.IUniform<THREE.Texture | null>;
+  uHasJetTex: THREE.IUniform<number>;
 }
 
 export function buildTaperedWaterEjectionGeo(
@@ -428,10 +431,15 @@ export function buildTaperedWaterEjectionGeo(
   return geo;
 }
 
-export function createTurbineEjectionMaterial(coreBoost = 0.0): {
+export function createTurbineEjectionMaterial(
+  coreBoost = 0.0,
+  variant: 'primary' | 'secondary' = 'secondary',
+  jetTex: THREE.Texture | null = null
+): {
   material: THREE.ShaderMaterial;
   uniforms: TurbineJetUniforms;
 } {
+  const isPrimary = variant === 'primary';
   const uniforms: TurbineJetUniforms = {
     uTime: { value: 0 },
     uFlowIntensity: { value: 1.0 },
@@ -439,6 +447,9 @@ export function createTurbineEjectionMaterial(coreBoost = 0.0): {
     uSkyColor: { value: new THREE.Color('#4982bd') },
     uLightningFlash: { value: 0.0 },
     uCoreBoost: { value: coreBoost },
+    uVariant: { value: isPrimary ? 1.0 : 0.0 },
+    uJetTex: { value: jetTex },
+    uHasJetTex: { value: jetTex ? 1.0 : 0.0 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -449,19 +460,31 @@ export function createTurbineEjectionMaterial(coreBoost = 0.0): {
     vertexShader: /* glsl */ `
       uniform float uTime;
       uniform float uFlowIntensity;
+      uniform float uCoreBoost;
+      uniform float uVariant;
       varying vec2 vUv;
       varying vec3 vWorldNormal;
       varying vec3 vWorldPos;
 
       void main() {
         vUv = uv;
-        // True surface-normal radial hydraulic expansion pulse + helical runner swirl wave
-        // (avoids pos.xz origin-offset distortion regardless of world Z anchor)
         vec3 pos = position;
-        float pulse = sin(uv.y * 13.0 - uTime * (13.0 + uFlowIntensity * 6.0)) * 0.065 * uFlowIntensity;
-        float helix = sin(uv.x * 18.84955 - uv.y * 10.0 - uTime * (15.0 + uFlowIntensity * 5.0)) * 0.045 * uFlowIntensity;
-        float radialAmp = (pulse * (0.45 + 0.75 * uv.y) + helix * (0.3 + 0.7 * uv.y)) * (1.0 + max(0.0, 0.4 - uCoreBoost));
-        pos += normal * radialAmp;
+        float spread = 1.0 + max(0.0, 0.4 - uCoreBoost);
+
+        if (uVariant > 0.5) {
+          // PRIMARY DAM: High-velocity helical corkscrew vortex + crisp Mach shock-diamond pressure swell
+          float shock = sin(uv.y * 28.0 - uTime * (22.0 + uFlowIntensity * 8.0)) * 0.055 * uFlowIntensity;
+          float corkscrew = sin(uv.x * 25.1327 - uv.y * 16.0 - uTime * (20.0 + uFlowIntensity * 6.0)) * 0.068 * uFlowIntensity;
+          float radialAmp = (shock * (0.35 + 0.65 * uv.y) + corkscrew * (0.4 + 0.75 * uv.y)) * spread;
+          pos += normal * radialAmp;
+        } else {
+          // SECONDARY DAM: Broad surging braided whitewater waterfall cascade & undulating hydraulic surge
+          float surge = sin(uv.y * 9.5 - uTime * (10.5 + uFlowIntensity * 4.8)) * 0.085 * uFlowIntensity;
+          float braid = cos(uv.x * 12.56637 + uv.y * 7.5 - uTime * (9.0 + uFlowIntensity * 4.0)) * 0.062 * uFlowIntensity;
+          float flare = smoothstep(0.35, 1.0, uv.y) * 0.075 * sin(uv.x * 18.849 + uTime * 8.0) * uFlowIntensity;
+          float radialAmp = (surge * (0.4 + 0.75 * uv.y) + braid * (0.35 + 0.7 * uv.y) + flare) * spread;
+          pos += normal * radialAmp;
+        }
 
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
@@ -476,6 +499,9 @@ export function createTurbineEjectionMaterial(coreBoost = 0.0): {
       uniform vec3 uSkyColor;
       uniform float uLightningFlash;
       uniform float uCoreBoost;
+      uniform float uVariant;
+      uniform sampler2D uJetTex;
+      uniform float uHasJetTex;
 
       varying vec2 vUv;
       varying vec3 vWorldNormal;
@@ -496,35 +522,69 @@ export function createTurbineEjectionMaterial(coreBoost = 0.0): {
       }
 
       void main() {
-        // vUv.y = 0 at penstock exit inside arch, vUv.y = 1 at downstream water plunge
-        float speed = 4.6 + uFlowIntensity * 4.0 + vUv.y * 1.8;
-        float twistU = vUv.x + vUv.y * 0.42 - uTime * (0.55 + uFlowIntensity * 0.35);
-        float angleU = sin(twistU * 6.2831853);
-        vec2 flowCoord = vec2(twistU * 8.0 + angleU * 0.45, vUv.y * 4.6 - uTime * speed);
-        float streak1 = noise(flowCoord);
-        float streak2 = noise(flowCoord * 2.4 - vec2(0.0, uTime * speed * 1.5));
-        float mistCells = noise(vec2(twistU * 18.0, vUv.y * 14.0 - uTime * speed * 1.85));
-        float froth = clamp(streak1 * 0.52 + streak2 * 0.42 + mistCells * 0.28, 0.0, 1.0);
-
         vec3 N = normalize(vWorldNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
         float NdotV = abs(dot(N, V));
-        float fresnel = pow(1.0 - clamp(NdotV, 0.0, 1.0), 2.2);
+        float fresnel = pow(1.0 - clamp(NdotV, 0.0, 1.0), 2.1);
 
-        // High-pressure aerated whitewater core blending into vibrant bioluminescent turquoise spray
-        vec3 deepJet = mix(vec3(0.04, 0.78, 0.98), uSkyColor * 0.95, 0.14);
-        vec3 whiteFoam = mix(vec3(0.90, 0.99, 1.0), vec3(1.0), 0.45 + max(0.0, uCoreBoost) * 0.45);
-        float aeration = clamp(froth * 0.85 + smoothstep(0.30, 0.95, vUv.y) * 0.38 + uCoreBoost * 0.36 + fresnel * 0.40, 0.0, 1.0);
-        vec3 jetColor = mix(deepJet, whiteFoam, aeration);
+        vec3 jetColor;
+        float froth;
 
-        float pressureRibbons = smoothstep(0.0, 0.40, 1.0 - vUv.y) * (0.5 + 0.5 * sin(vUv.y * 34.0 - uTime * 19.0 + angleU * 2.0));
-        jetColor += vec3(0.08, 0.88, 1.0) * (pressureRibbons * 0.42 + fresnel * 0.22);
-        jetColor += uSunColor * (0.14 + fresnel * 0.26 + mistCells * 0.14) + vec3(0.75, 0.88, 1.0) * uLightningFlash * 0.35;
+        if (uVariant > 0.5) {
+          // PRIMARY DAM: Sapphire-Cobalt Helical Vortex + Pulsing Mach Shock Diamonds + Electric Cyan Mist
+          float speed = 6.2 + uFlowIntensity * 5.2 + vUv.y * 2.2;
+          float twistU = vUv.x * 2.0 + vUv.y * 0.95 - uTime * (1.2 + uFlowIntensity * 0.65);
+          vec2 texUv1 = fract(vec2(twistU, vUv.y * 2.4 - uTime * speed * 0.42));
+          vec2 texUv2 = fract(vec2(twistU * 1.45 + 0.35, vUv.y * 3.8 - uTime * speed * 0.68));
+          vec3 texCol = uHasJetTex > 0.5
+            ? mix(texture2D(uJetTex, texUv1).rgb, texture2D(uJetTex, texUv2).rgb, 0.44)
+            : vec3(0.08, 0.62, 0.96);
 
-        // Smooth feather at penstock nozzle mouth (vUv.y near 0) and tailrace plunge splash (vUv.y near 1)
-        float nozzleFade = smoothstep(0.0, 0.09, vUv.y);
+          float angleU = sin(twistU * 6.2831853);
+          float streak1 = noise(vec2(twistU * 11.0 + angleU * 0.6, vUv.y * 6.2 - uTime * speed));
+          float microCav = noise(vec2(twistU * 26.0, vUv.y * 19.0 - uTime * speed * 1.85));
+          float shockDiamond = pow(0.5 + 0.5 * sin(vUv.y * 44.0 - uTime * 28.0 + angleU * 1.4), 3.0);
+          float pulseCore = shockDiamond * (1.0 - vUv.y * 0.45);
+
+          froth = clamp(streak1 * 0.48 + microCav * 0.34 + pulseCore * 0.48, 0.0, 1.0);
+          vec3 deepSapphire = mix(vec3(0.02, 0.32, 0.88), texCol, 0.62);
+          vec3 neonCyan = vec3(0.16, 0.92, 1.0);
+          vec3 iceWhite = vec3(0.95, 0.995, 1.0);
+
+          jetColor = mix(deepSapphire, neonCyan, clamp(froth * 0.85 + fresnel * 0.5, 0.0, 1.0));
+          jetColor = mix(jetColor, iceWhite, clamp(pulseCore * 0.72 + uCoreBoost * 0.48 + smoothstep(0.52, 0.98, vUv.y) * 0.4, 0.0, 1.0));
+          jetColor += vec3(0.0, 0.75, 1.0) * (fresnel * 0.42 + shockDiamond * 0.25);
+          jetColor += uSunColor * (0.12 + fresnel * 0.26) + vec3(0.75, 0.9, 1.0) * uLightningFlash * 0.35;
+        } else {
+          // SECONDARY DAM: Braided Emerald-Aqua Cellular Whitewater Cascade
+          float speed = 4.2 + uFlowIntensity * 3.4 + vUv.y * 1.5;
+          float braidU = vUv.x * 2.0 + sin(vUv.y * 10.0 - uTime * 7.2) * 0.28;
+          vec2 texUv1 = fract(vec2(braidU, vUv.y * 2.1 - uTime * speed * 0.38));
+          vec2 texUv2 = fract(vec2(braidU * 1.6 - uTime * 0.14, vUv.y * 3.2 - uTime * speed * 0.56));
+          vec3 texCol = uHasJetTex > 0.5
+            ? mix(texture2D(uJetTex, texUv1).rgb, texture2D(uJetTex, texUv2).rgb, 0.48)
+            : vec3(0.05, 0.72, 0.65);
+
+          float ribbon1 = noise(vec2(braidU * 7.5, vUv.y * 4.4 - uTime * speed));
+          float cellular = noise(vec2(braidU * 14.0, vUv.y * 11.5 - uTime * speed * 1.45));
+          float sprayBeads = smoothstep(0.64, 0.92, noise(vec2(braidU * 24.0, vUv.y * 18.0 - uTime * speed * 1.7)));
+          float braidRib = 0.5 + 0.5 * sin(braidU * 18.849 + ribbon1 * 3.2);
+
+          froth = clamp(ribbon1 * 0.42 + cellular * 0.40 + braidRib * 0.24 + sprayBeads * 0.30, 0.0, 1.0);
+          vec3 deepEmerald = mix(vec3(0.02, 0.56, 0.58), texCol, 0.65);
+          vec3 jadeAqua = vec3(0.18, 0.90, 0.84);
+          vec3 surfWhite = mix(vec3(0.92, 1.0, 0.98), vec3(1.0), 0.45 + max(0.0, uCoreBoost) * 0.45);
+
+          float aeration = clamp(froth * 0.76 + smoothstep(0.22, 0.92, vUv.y) * 0.46 + uCoreBoost * 0.34 + fresnel * 0.32, 0.0, 1.0);
+          jetColor = mix(deepEmerald, jadeAqua, clamp(braidRib * 0.6 + froth * 0.4, 0.0, 1.0));
+          jetColor = mix(jetColor, surfWhite, aeration);
+          jetColor += vec3(0.10, 0.82, 0.74) * fresnel * 0.26;
+          jetColor += uSunColor * (0.16 + fresnel * 0.28 + sprayBeads * 0.22) + vec3(0.75, 0.92, 1.0) * uLightningFlash * 0.35;
+        }
+
+        float nozzleFade = smoothstep(0.0, 0.085, vUv.y);
         float splashFade = 1.0 - smoothstep(0.82, 1.0, vUv.y);
-        float baseOpacity = uCoreBoost < 0.0 ? (0.24 + froth * 0.36 + fresnel * 0.24) : (0.42 + froth * 0.46 + uCoreBoost * 0.26);
+        float baseOpacity = uCoreBoost < 0.0 ? (0.26 + froth * 0.38 + fresnel * 0.26) : (0.46 + froth * 0.46 + uCoreBoost * 0.24);
         float density = baseOpacity * nozzleFade * splashFade * clamp(uFlowIntensity, 0.0, 1.25);
 
         if (density < 0.02) discard;
@@ -536,10 +596,11 @@ export function createTurbineEjectionMaterial(coreBoost = 0.0): {
   return { material, uniforms };
 }
 
-export function createTurbineBoilRingMaterial(): {
+export function createTurbineBoilRingMaterial(variant: 'primary' | 'secondary' = 'secondary'): {
   material: THREE.ShaderMaterial;
   uniforms: TurbineJetUniforms;
 } {
+  const isPrimary = variant === 'primary';
   const uniforms: TurbineJetUniforms = {
     uTime: { value: 0 },
     uFlowIntensity: { value: 1.0 },
@@ -547,6 +608,9 @@ export function createTurbineBoilRingMaterial(): {
     uSkyColor: { value: new THREE.Color('#4982bd') },
     uLightningFlash: { value: 0.0 },
     uCoreBoost: { value: 0.0 },
+    uVariant: { value: isPrimary ? 1.0 : 0.0 },
+    uJetTex: { value: null },
+    uHasJetTex: { value: 0.0 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -567,6 +631,7 @@ export function createTurbineBoilRingMaterial(): {
       uniform float uFlowIntensity;
       uniform vec3 uSunColor;
       uniform float uLightningFlash;
+      uniform float uVariant;
       varying vec2 vUv;
 
       float hash(vec2 p) {
@@ -584,24 +649,43 @@ export function createTurbineBoilRingMaterial(): {
       }
 
       void main() {
-        // Strictly radial-symmetric around (0.5, 0.5) center of each turbine plunge zone!
         vec2 p = vUv * 2.0 - 1.0;
         float r = length(p);
         if (r > 1.0) discard;
 
         float ang = atan(p.y, p.x);
-        float turb = noise(vec2(ang * 4.0 + uTime * 0.8, r * 7.5 - uTime * (4.2 + uFlowIntensity * 2.4)));
-        float rings = 0.5 + 0.5 * sin(r * 22.0 - uTime * (8.5 + uFlowIntensity * 4.2) + turb * 2.6);
-        float spraySpokes = 0.5 + 0.5 * cos(ang * 10.0 + turb * 4.0 - uTime * 3.0);
-        float coreBoil = smoothstep(0.62, 0.04, r);
-        float outerMask = 1.0 - smoothstep(0.30, 0.98, r);
 
-        float alpha = clamp((coreBoil * 0.82 + rings * outerMask * (0.52 + spraySpokes * 0.28) * (0.48 + turb * 0.65)) * clamp(uFlowIntensity, 0.0, 1.25), 0.0, 0.94);
-        vec3 col = mix(vec3(0.16, 0.88, 1.0), vec3(0.97, 0.995, 1.0), clamp(coreBoil * 0.72 + rings * 0.36, 0.0, 1.0));
-        col += vec3(0.04, 0.42, 0.56) * (1.0 - coreBoil) * outerMask + uSunColor * 0.10 + vec3(0.7, 0.85, 1.0) * uLightningFlash * 0.3;
+        if (uVariant > 0.5) {
+          // PRIMARY DAM BOIL: Counter-rotating sapphire-cyan turbine vortex whirlpool rings
+          float swirlAng = ang + (1.0 - r) * 3.8 - uTime * (2.6 + uFlowIntensity * 1.4);
+          float turb = noise(vec2(swirlAng * 3.5, r * 9.0 - uTime * (5.2 + uFlowIntensity * 2.5)));
+          float shockRings = pow(0.5 + 0.5 * sin(r * 28.0 - uTime * (12.0 + uFlowIntensity * 5.0)), 2.2);
+          float vortexArms = 0.5 + 0.5 * cos(swirlAng * 8.0 + turb * 2.5);
+          float coreBoil = smoothstep(0.54, 0.04, r);
+          float outerMask = 1.0 - smoothstep(0.28, 0.98, r);
 
-        if (alpha < 0.02) discard;
-        gl_FragColor = vec4(col, alpha);
+          float alpha = clamp((coreBoil * 0.84 + shockRings * outerMask * (0.48 + vortexArms * 0.42) * (0.5 + turb * 0.6)) * clamp(uFlowIntensity, 0.0, 1.25), 0.0, 0.94);
+          vec3 col = mix(vec3(0.04, 0.52, 0.98), vec3(0.45, 0.96, 1.0), clamp(shockRings * 0.6 + vortexArms * 0.4, 0.0, 1.0));
+          col = mix(col, vec3(0.95, 0.995, 1.0), clamp(coreBoil * 0.78 + shockRings * 0.25, 0.0, 1.0));
+          col += uSunColor * 0.12 + vec3(0.7, 0.88, 1.0) * uLightningFlash * 0.3;
+
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(col, alpha);
+        } else {
+          // SECONDARY DAM BOIL: Wide emerald-aqua frothy whitewater hydraulic jump rings
+          float turb = noise(vec2(ang * 4.5 + uTime * 0.6, r * 6.8 - uTime * (3.8 + uFlowIntensity * 2.1)));
+          float rings = 0.5 + 0.5 * sin(r * 19.0 - uTime * (7.5 + uFlowIntensity * 3.8) + turb * 3.1);
+          float foamCells = smoothstep(0.46, 0.78, noise(vec2(p.x * 7.5 + turb, p.y * 7.5 - uTime * 2.4)));
+          float coreBoil = smoothstep(0.64, 0.05, r);
+          float outerMask = 1.0 - smoothstep(0.32, 0.99, r);
+
+          float alpha = clamp((coreBoil * 0.80 + (rings * 0.62 + foamCells * 0.52) * outerMask * (0.5 + turb * 0.55)) * clamp(uFlowIntensity, 0.0, 1.25), 0.0, 0.94);
+          vec3 col = mix(vec3(0.06, 0.78, 0.74), vec3(0.96, 1.0, 0.98), clamp(coreBoil * 0.70 + foamCells * 0.55 + rings * 0.25, 0.0, 1.0));
+          col += vec3(0.04, 0.45, 0.42) * (1.0 - coreBoil) * outerMask + uSunColor * 0.12 + vec3(0.7, 0.9, 1.0) * uLightningFlash * 0.3;
+
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(col, alpha);
+        }
       }
     `,
   });

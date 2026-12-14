@@ -179,13 +179,13 @@ export function buildPrimarySpillwayGatesAndDualGalleries(
   const PRIM_GATE_ANCHOR_Z = -412.5;
   const primSpillCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(0, 93.4, -2.0),
-    new THREE.Vector3(0, 88.2, 13.0),
+    new THREE.Vector3(0, 93.2, 16.5),
     new THREE.Vector3(0, 74.5, 32.5)
   );
   const primSpillOuterGeo = buildTaperedWaterEjectionGeo(primSpillCurve, 1.62, 1.42, 26, 16, 1.48);
   const primSpillInnerGeo = buildTaperedWaterEjectionGeo(primSpillCurve, 1.02, 0.82, 26, 14, 1.36);
   const primSpillSprayGeo = buildTaperedWaterEjectionGeo(primSpillCurve, 1.80, 2.40, 24, 14, 1.54);
-  const primSpillCollarGeo = new THREE.CylinderGeometry(2.15, 1.55, 1.9, 18, 1, true);
+  const primSpillCollarGeo = new THREE.CylinderGeometry(1.55, 2.15, 1.9, 18, 1, true);
   primSpillCollarGeo.rotateX(Math.PI / 2);
   primSpillCollarGeo.scale(1.42, 0.9, 1.0);
   const primSpillBoilGeo = new THREE.PlaneGeometry(9.8, 9.8);
@@ -221,12 +221,12 @@ export function buildPrimarySpillwayGatesAndDualGalleries(
     }
 
     // Multi-layer parabolic glowing cyan-white water ejection torrent (matches turbine discharge styling)
-    const outer = createTurbineEjectionMaterial(0.14);
-    const inner = createTurbineEjectionMaterial(0.72);
-    const spraySheath = createTurbineEjectionMaterial(-0.20);
-    const nozzleCollar = createTurbineEjectionMaterial(0.38);
-    const wakeFanMat = createTurbineEjectionMaterial(0.28);
-    const boil = createTurbineBoilRingMaterial();
+    const outer = createTurbineEjectionMaterial(0.14, 'primary', tex.primaryWaterVortexTex);
+    const inner = createTurbineEjectionMaterial(0.72, 'primary', tex.primaryWaterVortexTex);
+    const spraySheath = createTurbineEjectionMaterial(-0.20, 'primary', tex.primaryWaterVortexTex);
+    const nozzleCollar = createTurbineEjectionMaterial(0.38, 'primary', tex.primaryWaterVortexTex);
+    const wakeFanMat = createTurbineEjectionMaterial(0.28, 'primary', tex.primaryWaterVortexTex);
+    const boil = createTurbineBoilRingMaterial('primary');
 
     const jetGroup = new THREE.Group();
     jetGroup.position.set(gx, 0, PRIM_GATE_ANCHOR_Z);
@@ -241,10 +241,10 @@ export function buildPrimarySpillwayGatesAndDualGalleries(
     collarMesh.position.set(0, 93.2, -0.6);
     collarMesh.renderOrder = 3;
     const boilRing = new THREE.Mesh(primSpillBoilGeo, boil.material);
-    boilRing.position.set(0, 74.82, 32.5);
+    boilRing.position.set(0, 74.92, 32.5);
     boilRing.renderOrder = 3;
     const wakeFan = new THREE.Mesh(primSpillWakeGeo, wakeFanMat.material);
-    wakeFan.position.set(0, 74.84, 40.5);
+    wakeFan.position.set(0, 74.94, 40.5);
     wakeFan.renderOrder = 2;
 
     jetGroup.add(outerJet, innerJet, sprayJet, collarMesh, boilRing, wakeFan);

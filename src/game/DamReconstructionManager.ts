@@ -65,6 +65,8 @@ export interface ReconstructionStepOutput {
 }
 
 export interface DamReconstructionOptions {
+  /** Whether minor cracks / breaks automatically start reconstruction on their own (default true) */
+  autoActivateOnDamage?: boolean;
   /** Optional grace period (sec) before auto-sealing minor cracks */
   crackAutoActivateDelaySec?: number;
   crackRepairDurationSec?: number;
@@ -95,6 +97,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * player respawn, NEVER teleports players, and NEVER pauses gameplay.
  */
 export class DamReconstructionManager {
+  private readonly autoActivateOnDamage: boolean;
   private readonly crackDelaySec: number;
   private readonly crackDurationSec: number;
   private readonly partialDurationSec: number;
@@ -109,6 +112,7 @@ export class DamReconstructionManager {
   private completedCycles = 0;
 
   constructor(options: DamReconstructionOptions = {}) {
+    this.autoActivateOnDamage = options.autoActivateOnDamage ?? true;
     this.crackDelaySec = options.crackAutoActivateDelaySec ?? 0;
     this.crackDurationSec = options.crackRepairDurationSec ?? 3.5;
     this.partialDurationSec = options.partialBreakDurationSec ?? 4.8;
@@ -270,18 +274,18 @@ export class DamReconstructionManager {
       };
     }
 
-    // Automatic activation check
+    // Automatic activation check (skipped when autoActivateOnDamage === false)
     if (!this.active) {
-      if (!report.hasDamage) {
+      if (!this.autoActivateOnDamage || !report.hasDamage) {
         this.crackPendingTimer = 0;
         return {
           isReconstructing: false,
           status: 'idle',
           phase: 'IDLE',
-          severity: 'none',
+          severity: this.autoActivateOnDamage ? 'none' : report.severity,
           progressPct: 0,
-          monolithBuildRatio: 1,
-          breachHoleScale: 0,
+          monolithBuildRatio: report.collapsed ? 0 : 1,
+          breachHoleScale: report.collapsed ? 1 : 0,
           targetDamIntegrity: input.damIntegrity,
           completedThisTick: false,
           completedCycles: this.completedCycles,

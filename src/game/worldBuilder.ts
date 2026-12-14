@@ -63,6 +63,7 @@ import { DamFacilitiesBundle } from './facilityRegistry';
 import { buildPrimarySpillwayGatesAndDualGalleries } from './galleriesAndPrimaryGates';
 import { buildFacilitiesPartA } from './facilityBuildersA';
 import { buildFacilitiesPartB } from './facilityBuildersB';
+import { buildEmergencyEvacuationCenter, EvacCenterRefs } from './evacuationCenter';
 
 export interface FloorZone {
   minX: number;
@@ -222,6 +223,7 @@ export interface DamWorld {
   largeDamWater: LargeDamWaterSystemRefs;
   deepLake: DeepLakeExpansionRefs;
   facilitiesBundle: DamFacilitiesBundle;
+  evacCenter: EvacCenterRefs;
   hologramMaterials: THREE.ShaderMaterial[];
   getLocationName: (x: number, y: number, z: number) => string;
   getGroundHeight: (x: number, y: number, z: number) => number;
@@ -1232,11 +1234,11 @@ export function buildDamWorld(
   }
 
   // =========================================================
-  // 2B. MOUNTAIN EVACUATION TUNNEL (X=56, Z=148..208) & GIANT WATCHTOWER FORTRESS (X=56, Z=238)
+  // 2B. MOUNTAIN EVACUATION TUNNEL (X=56, Z=148..208) & 3-FLOOR EMERGENCY EVACUATION CENTER
   // =========================================================
-  addBox(24, 27.2, 62, 56, 30.4, 178, terrainMat, false, false); // Tunnel overburden cap resting cleanly at Y=16.8
-  addBox(14, 44.0, 62, 75, 22.0, 178, terrainMat, false, false); // East ridge wall
-  addBox(8, 44.0, 42, 40, 22.0, 188, terrainMat, false, false);  // West ridge flank south of Oil Inc Outpost
+  addBox(24, 12.2, 62, 56, 22.9, 178, terrainMat, false, false); // Tunnel overburden cap (Y<=29m keeps 3F Deck dam view clear!)
+  addBox(14, 30.0, 62, 75, 15.0, 178, terrainMat, false, false); // East ridge wall (Y<=30m)
+  addBox(8, 28.0, 42, 40, 14.0, 188, terrainMat, false, false);  // West ridge flank south of Oil Inc Outpost (Y<=28m)
   // Hollow Concrete Tunnel Walls, Roof & Tapered Arched Portal Collar
   addBox(3.0, 14, 62, 45.5, 7, 178, damConcreteMat, true);
   addBox(3.0, 14, 62, 66.5, 7, 178, damConcreteMat, true);
@@ -1295,104 +1297,27 @@ export function buildDamWorld(
   addBox(0.18, 1.1, 69.0, 61.4, 2.55, 182.5, steelMat, true, false);
   floors.push({ minX: 61.3, maxX: 65.0, minZ: 148.0, maxZ: 217.0, y: 2.0, name: 'Evacuation Tunnel Walkway' });
 
-  // GIANT SAFE WATCHTOWER FORTRESS AT TUNNEL EXIT (X=56, Z=238, Observation Deck Y=34.4)
-  addBox(18, 2.2, 14, 56, 0.9, 224, cleanConcreteMat, false);
-  floors.push({ minX: 47, maxX: 65, minZ: 217, maxZ: 231, y: 2.0, name: 'Watchtower Pier' });
-  for (const [lx, lz] of [[47, 230], [65, 230], [47, 246], [65, 246]]) {
-    // Extend the watchtower caissons from seabed up to Y=33.0 flush beneath the observation deck.
-    const caisson = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 2.25, 40.0, 8), damConcreteMat);
-    caisson.position.set(lx, 13.0, lz);
-    caisson.castShadow = true;
-    scene.add(caisson);
-    addBox(4.8, 1.2, 4.8, lx, -6.4, lz, damConcreteMat, false, true);
-    walls.push({ minX: lx - 1.4, maxX: lx + 1.4, minY: -7.0, maxY: 34.4, minZ: lz - 1.4, maxZ: lz + 1.4 });
-  }
-  // Red Steel Cross-Bracing Diagrid Trusses on Giant Watchtower
-  for (const ty of [9, 19, 29]) {
-    addBox(18, 0.75, 0.75, 56, ty, 230, redTrussMat, false, false);
-    addBox(18, 0.75, 0.75, 56, ty, 246, redTrussMat, false, false);
-    addBox(0.75, 0.75, 16, 47, ty, 238, redTrussMat, false, false);
-    addBox(0.75, 0.75, 16, 65, ty, 238, redTrussMat, false, false);
-  }
-  // Watchtower Vertical Steel Access Ladder (X=56, Z=225.7, Y=2.0..34.4)
-  for (let ly = 2.4; ly <= 34.6; ly += 0.6) {
-    const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.1, 6), steelMat);
-    rung.rotation.z = Math.PI / 2;
-    rung.position.set(56, ly, 225.7);
-    scene.add(rung);
-  }
-  addBox(0.14, 33.2, 0.14, 55.4, 18.6, 225.7, darkSteelMat, false, false);
-  addBox(0.14, 33.2, 0.14, 56.6, 18.6, 225.7, darkSteelMat, false, false);
-  extraLadders.push({ id: 'watchtower_access_ladder', x: 56.0, z: 225.7, minY: 2.0, maxY: 34.5, radius: 2.0 });
-  interactives.push({
-    id: 'watchtower_ladder_prompt',
-    label: 'Watchtower Sanctuary Ladder',
-    actionText: 'Hold [SPACE] or [W] to climb Watchtower Deck (Y=34.4m)',
-    type: 'ladder',
-    extraId: 'watchtower_access_ladder',
-    position: new THREE.Vector3(56.0, 2.8, 225.4),
-    radius: 3.2,
+  // HUGE 3-FLOOR FURNISHED EMERGENCY EVACUATION CENTER AT TUNNEL EXIT (X=30..82, Z=217..272)
+  const evacCenter = buildEmergencyEvacuationCenter({
+    scene,
+    tex,
+    floors,
+    ramps,
+    walls,
+    interactives,
+    extraLadders,
+    materials: {
+      damConcreteMat,
+      cleanConcreteMat,
+      steelMat,
+      darkSteelMat,
+      glassMat,
+      redTrussMat,
+      floorTileMat,
+      pcScreenTex: tex.pcScreenTex,
+    },
   });
-
-  // Main Walkable Observation Deck at Y=34.4 (faces Dam at -Z) with Glass Safety Windscreens & 4m Ladder Portal (X=54..58)
-  addBox(24, 1.4, 24, 56, 33.7, 238, cleanConcreteMat, false);
-  floors.push({ minX: 44, maxX: 68, minZ: 226, maxZ: 250, y: 34.4, name: 'Giant Safe Watchtower' });
-  addBox(10, 1.25, 0.25, 49, 35.0, 226.2, glassMat, true, false);
-  addBox(10, 1.25, 0.25, 63, 35.0, 226.2, glassMat, true, false);
-  addBox(24, 1.25, 0.25, 56, 35.0, 249.8, glassMat, true, false);
-  addBox(0.25, 1.25, 24, 44.2, 35.0, 238, glassMat, true, false);
-  addBox(0.25, 1.25, 24, 67.8, 35.0, 238, glassMat, true, false);
-  addBox(10, 0.14, 0.24, 49, 35.7, 226.2, steelMat, false, false);
-  addBox(10, 0.14, 0.24, 63, 35.7, 226.2, steelMat, false, false);
-  addBox(24, 0.14, 0.24, 56, 35.7, 249.8, steelMat, false, false);
-
-  // Upper Watchtower Control Cabin, Helipad Roof (Y=41.8) + Helipad Access Ladder (X=50.5, Z=244)
-  addBox(10.5, 6.5, 8.5, 56, 37.6, 244, cleanConcreteMat, true);
-  addBox(13, 1.0, 11, 56, 41.3, 244, darkSteelMat, false);
-  floors.push({ minX: 49.5, maxX: 62.5, minZ: 238.5, maxZ: 249.5, y: 41.8, name: 'Watchtower Helipad Roof' });
-  for (let ly = 34.8; ly <= 42.0; ly += 0.55) {
-    const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 6), steelMat);
-    rung.rotation.x = Math.PI / 2;
-    rung.position.set(50.5, ly, 244);
-    scene.add(rung);
-  }
-  addBox(0.12, 7.6, 0.12, 50.5, 38.2, 243.55, darkSteelMat, false, false);
-  addBox(0.12, 7.6, 0.12, 50.5, 38.2, 244.45, darkSteelMat, false, false);
-  extraLadders.push({ id: 'watchtower_helipad_ladder', x: 50.5, z: 244.0, minY: 34.4, maxY: 41.9, radius: 1.9 });
-
-  const helipadRing = new THREE.Mesh(
-    new THREE.RingGeometry(2.6, 3.1, 24),
-    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
-  );
-  helipadRing.rotation.x = -Math.PI / 2;
-  helipadRing.position.set(56, 41.85, 244);
-  scene.add(helipadRing);
-
-  const radarDish = new THREE.Group();
-  radarDish.position.set(61.0, 42.4, 248.0);
-  const rMast = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 2.2, 8), steelMat);
-  rMast.position.y = 1.1;
-  const rArc = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 0.4, 0.9, 12, 1, true, 0, Math.PI), steelMat);
-  rArc.position.set(0, 2.2, 0.3);
-  rArc.rotation.x = 0.6;
-  radarDish.add(rMast, rArc);
-  scene.add(radarDish);
-  walls.push({ minX: 60.2, maxX: 61.8, minY: 41.8, maxY: 45.2, minZ: 247.2, maxZ: 248.8 });
-
-  const watchBeacon = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 12), new THREE.MeshBasicMaterial({ color: 0x22c55e }));
-  watchBeacon.position.set(61.0, 45.8, 248.0);
-  scene.add(watchBeacon);
-  const wtSignTex = tex.createSignTexture(['SAFE WATCHTOWER', 'SURVIVOR FORTRESS'], {
-    bg: '#064e3b',
-    fg: '#a7f3d0',
-    fontSize: 36,
-    width: 512,
-    height: 128,
-  });
-  const wtSign = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.2), new THREE.MeshBasicMaterial({ map: wtSignTex }));
-  wtSign.position.set(56, 39.5, 229.6);
-  wtSign.rotation.y = Math.PI;
-  scene.add(wtSign);
+  const radarDish = evacCenter.radarDish;
 
   // Holographic Cyber Emblem "AEGIS HYDRO-CORE MK.IX // INDESTRUCTIBLE DAM" (breaks away with center dam span!)
   const damTitleTex = tex.createSignTexture(['AEGIS HYDRO-CORE MK.IX', 'INDESTRUCTIBLE DAM'], {
@@ -2071,22 +1996,22 @@ export function buildDamWorld(
   boltInst.instanceMatrix.needsUpdate = true;
   scene.add(boltInst);
 
-  // Centered Multi-Layer Animated GPU Hydraulic Water Ejection Streams ejecting strictly out of the 5 Turbines (Y=7.6, Z=-3.2)
-  // arching cleanly over the Iron Net Catwalk (Z=-4.2..-0.4, Y=2.35) into Secondary Reservoir water at Z=4.4!
+  // Centered Multi-Layer Animated GPU Hydraulic Water Ejection Streams ejecting horizontally out of the 5 Turbines (Y=7.6, Z=-3.2)
+  // and curving cleanly downward over the Iron Net Catwalk (Z=-4.2..-0.4, Y=2.35..3.45) into Secondary Reservoir water at Z=5.0!
   const secJetCurve = new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(0, 7.6, -3.2),
-    new THREE.Vector3(0, 7.1, 1.2),
-    new THREE.Vector3(0, -0.35, 4.4)
+    new THREE.Vector3(0, 7.55, 3.0),
+    new THREE.Vector3(0, -0.35, 5.0)
   );
   const turbineJets: THREE.Group[] = [];
   const turbineJetUniforms: TurbineJetUniforms[][] = [];
   const secondaryBoilRings: THREE.Mesh[] = [];
   const secondaryWakeFans: THREE.Mesh[] = [];
 
-  const outerJetGeo = buildTaperedWaterEjectionGeo(secJetCurve, 1.48, 1.10, 24, 18, 1.0);
-  const innerJetGeo = buildTaperedWaterEjectionGeo(secJetCurve, 0.88, 0.56, 24, 14, 1.0);
-  const spraySheathGeo = buildTaperedWaterEjectionGeo(secJetCurve, 1.56, 2.16, 24, 16, 1.0);
-  const nozzleCollarGeo = new THREE.CylinderGeometry(2.02, 1.42, 1.45, 18, 1, true);
+  const outerJetGeo = buildTaperedWaterEjectionGeo(secJetCurve, 1.48, 1.12, 24, 18, 1.0);
+  const innerJetGeo = buildTaperedWaterEjectionGeo(secJetCurve, 0.88, 0.58, 24, 14, 1.0);
+  const spraySheathGeo = buildTaperedWaterEjectionGeo(secJetCurve, 1.56, 2.18, 24, 16, 1.0);
+  const nozzleCollarGeo = new THREE.CylinderGeometry(1.46, 1.98, 1.45, 18, 1, true);
   nozzleCollarGeo.rotateX(Math.PI / 2);
   const boilRingGeo = new THREE.PlaneGeometry(10.0, 10.0);
   boilRingGeo.rotateX(-Math.PI / 2);
@@ -2103,12 +2028,12 @@ export function buildDamWorld(
     // Anchor strictly at turbine bay horizontal center tx!
     jetGroup.position.set(tx, 0, 0);
 
-    const outer = createTurbineEjectionMaterial(0.08);
-    const inner = createTurbineEjectionMaterial(0.68);
-    const spraySheath = createTurbineEjectionMaterial(-0.20);
-    const nozzleCollar = createTurbineEjectionMaterial(0.36);
-    const wakeFanMat = createTurbineEjectionMaterial(0.28);
-    const boil = createTurbineBoilRingMaterial();
+    const outer = createTurbineEjectionMaterial(0.08, 'secondary', tex.secondaryWaterCascadeTex);
+    const inner = createTurbineEjectionMaterial(0.68, 'secondary', tex.secondaryWaterCascadeTex);
+    const spraySheath = createTurbineEjectionMaterial(-0.20, 'secondary', tex.secondaryWaterCascadeTex);
+    const nozzleCollar = createTurbineEjectionMaterial(0.36, 'secondary', tex.secondaryWaterCascadeTex);
+    const wakeFanMat = createTurbineEjectionMaterial(0.28, 'secondary', tex.secondaryWaterCascadeTex);
+    const boil = createTurbineBoilRingMaterial('secondary');
 
     const outerJet = new THREE.Mesh(outerJetGeo, outer.material);
     outerJet.renderOrder = 2;
@@ -2117,18 +2042,18 @@ export function buildDamWorld(
     innerJet.renderOrder = 3;
 
     const boilRing = new THREE.Mesh(boilRingGeo, boil.material);
-    boilRing.position.set(0, 0.09, 4.4);
+    boilRing.position.set(0, 0.28, 5.0);
     boilRing.renderOrder = 2;
 
     const sprayJet = new THREE.Mesh(spraySheathGeo, spraySheath.material);
     sprayJet.renderOrder = 4;
 
     const collarMesh = new THREE.Mesh(nozzleCollarGeo, nozzleCollar.material);
-    collarMesh.position.set(0, 7.55, -2.6);
+    collarMesh.position.set(0, 7.55, -2.55);
     collarMesh.renderOrder = 3;
 
     const wakeFan = new THREE.Mesh(wakeFanGeo, wakeFanMat.material);
-    wakeFan.position.set(0, 0.1, 12.6);
+    wakeFan.position.set(0, 0.26, 13.2);
     wakeFan.renderOrder = 2;
 
     jetGroup.add(outerJet, innerJet, boilRing, sprayJet, collarMesh, wakeFan);
@@ -3273,7 +3198,7 @@ export function buildDamWorld(
     timerTex: THREE.CanvasTexture;
     beacon: THREE.Mesh;
   }> = [];
-  for (let e = 0; e < 5; e++) {
+  for (let e = 0; e < 4; e++) {
     const eGroup = createOutboardBoat(0xea580c);
     eGroup.scale.set(1.25, 1.25, 1.25);
     const beacon = new THREE.Mesh(
@@ -4172,11 +4097,11 @@ export function buildDamWorld(
     depthWrite: false,
   });
   for (const [mx, my, mz, ms] of [
-    [-35, 1.8, 4.4, 13.5],
-    [-25, 1.8, 4.4, 13.5],
-    [-15, 1.8, 4.4, 13.5],
-    [-5, 1.8, 4.4, 13.5],
-    [5, 1.8, 4.4, 13.5],
+    [-35, 1.8, 5.0, 13.5],
+    [-25, 1.8, 5.0, 13.5],
+    [-15, 1.8, 5.0, 13.5],
+    [-5, 1.8, 5.0, 13.5],
+    [5, 1.8, 5.0, 13.5],
     [-84, 2.0, -2.0, 16],
   ]) {
     const sp = new THREE.Sprite(mistMat.clone());
@@ -4186,7 +4111,7 @@ export function buildDamWorld(
     mistSprites.push(sp);
     if (mx >= -35 && mx <= 5) {
       const nsp = new THREE.Sprite(mistMat.clone());
-      nsp.position.set(mx, 6.0, -0.6);
+      nsp.position.set(mx, 6.4, -0.4);
       nsp.scale.set(6.8, 4.6, 1);
       scene.add(nsp);
       secondaryNozzleMistSprites.push(nsp);
@@ -4820,7 +4745,12 @@ export function buildDamWorld(
     if (x >= 70 && x <= 94 && z >= -29 && z <= -1 && y >= 7) return '230kV Electrical Switchyard';
     if (x >= 66 && x <= 112 && z >= 36 && z <= 94 && y >= 7) return 'Water Treatment & Pumping Plant';
     if (x >= 52 && x <= 66 && z >= 14 && z <= 52) return 'Level-330 Emergency Outlet Chute';
-    if (z >= 216 && x >= 40 && x <= 74) return 'Giant Safe Watchtower';
+    if (z >= 216 && z <= 274 && x >= 28 && x <= 84) {
+      if (y >= 41.0) return 'Evac Center · Helipad Roof';
+      if (y >= 33.5) return 'Evac Center · 3F Observation Deck';
+      if (y >= 13.0) return 'Evac Center · 2F Party, Lounge & Restaurant';
+      return 'Evac Center · 1F Entrance & Reception';
+    }
     if (z >= 146 && z <= 215 && x >= 44 && x <= 68) return 'Evacuation Tunnel';
     if (z >= 128 && z <= 168 && x >= 8 && x <= 44.5) return 'Special Unit Base of Oil Inc.';
     if (
@@ -4940,6 +4870,7 @@ export function buildDamWorld(
     ...compositeDam.dynamicObjects,
     ...largeDamWater.dynamicObjects,
     ...facilitiesBundle.dynamicObjects,
+    ...evacCenter.dynamicObjects,
   ]);
   scene.traverse((obj) => {
     let isDyn = dynamicRoots.has(obj);
@@ -5020,6 +4951,7 @@ export function buildDamWorld(
     largeDamWater,
     deepLake,
     facilitiesBundle,
+    evacCenter,
     hologramMaterials: [
       ...hologramMaterials,
       ...expansion.hologramMaterials,

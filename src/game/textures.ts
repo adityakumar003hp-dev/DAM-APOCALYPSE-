@@ -125,6 +125,8 @@ export class TextureLibrary {
   public clickToggleTex: THREE.CanvasTexture;
   public sideMonitorTex: THREE.CanvasTexture;
   public redBoomStripe: THREE.CanvasTexture;
+  public primaryWaterVortexTex: THREE.CanvasTexture;
+  public secondaryWaterCascadeTex: THREE.CanvasTexture;
 
   constructor(maxAnisotropy: number, highDetail: boolean) {
     this.maxAniso = Math.min(highDetail ? 8 : 4, Math.max(1, maxAnisotropy));
@@ -194,6 +196,8 @@ export class TextureLibrary {
     this.clickToggleTex = this.buildClickToggleTexture();
     this.sideMonitorTex = this.buildSideMonitorTexture();
     this.redBoomStripe = this.buildRedBoomStripe();
+    this.primaryWaterVortexTex = this.buildPrimaryWaterVortexTexture();
+    this.secondaryWaterCascadeTex = this.buildSecondaryWaterCascadeTexture();
   }
 
   private register<T extends THREE.Texture>(tex: T, isColor: boolean, repeatX = 1, repeatY = 1): T {
@@ -1662,6 +1666,119 @@ export class TextureLibrary {
       ctx.fillRect(x, 0, 32, 64);
     }
     return this.register(new THREE.CanvasTexture(c), true);
+  }
+
+  private buildPrimaryWaterVortexTexture(): THREE.CanvasTexture {
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+
+    // Deep sapphire-indigo pressurized jet base
+    const bg = ctx.createLinearGradient(0, 0, size, 0);
+    bg.addColorStop(0, '#072a5e');
+    bg.addColorStop(0.5, '#0369a1');
+    bg.addColorStop(1, '#072a5e');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Helical high-velocity laminar cyan-electric filaments wrapping seamlessly
+    for (let f = 0; f < 28; f++) {
+      const baseX = (f / 28) * size;
+      const bright = f % 3 === 0;
+      ctx.strokeStyle = bright
+        ? 'rgba(186, 246, 255, 0.85)'
+        : f % 2 === 0
+        ? 'rgba(34, 211, 238, 0.62)'
+        : 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = bright ? 5.5 : 3.2;
+      for (const wrapOff of [-size, 0, size]) {
+        ctx.beginPath();
+        for (let y = 0; y <= size; y += 16) {
+          const t = y / size;
+          const px = baseX + wrapOff + t * size * 0.5 + Math.sin(t * Math.PI * 4 + f) * 14;
+          if (y === 0) ctx.moveTo(px, y);
+          else ctx.lineTo(px, y);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Periodic Mach pressure bands & sharp cavitation bubble micro-clusters
+    for (let band = 0; band < 8; band++) {
+      const by = (band / 8) * size;
+      const g = ctx.createLinearGradient(0, by, 0, by + 44);
+      g.addColorStop(0, 'rgba(224, 249, 255, 0)');
+      g.addColorStop(0.5, 'rgba(224, 249, 255, 0.42)');
+      g.addColorStop(1, 'rgba(224, 249, 255, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, by, size, 44);
+    }
+
+    for (let i = 0; i < 420; i++) {
+      const rx = hash2D(i * 1.7, 13.3) * size;
+      const ry = hash2D(29.1, i * 2.3) * size;
+      const r = 1.2 + hash2D(i, i * 0.7) * 3.8;
+      ctx.fillStyle = i % 4 === 0 ? 'rgba(255,255,255,0.82)' : 'rgba(103,232,249,0.58)';
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, r * 0.65, r * 2.4, 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    return this.register(new THREE.CanvasTexture(c), true, 1, 1);
+  }
+
+  private buildSecondaryWaterCascadeTexture(): THREE.CanvasTexture {
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+
+    // Rich emerald-aqua turbulent cascade base
+    const bg = ctx.createLinearGradient(0, 0, 0, size);
+    bg.addColorStop(0, '#047857');
+    bg.addColorStop(0.45, '#0d9488');
+    bg.addColorStop(1, '#0f766e');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Braided sinuous whitewater cascade ribbons
+    for (let s = 0; s < 22; s++) {
+      const sx = (s / 22) * size;
+      ctx.strokeStyle =
+        s % 2 === 0 ? 'rgba(236, 254, 255, 0.72)' : 'rgba(153, 246, 228, 0.52)';
+      ctx.lineWidth = s % 3 === 0 ? 11 : 6;
+      for (const wrapOff of [-size, 0, size]) {
+        ctx.beginPath();
+        for (let y = 0; y <= size; y += 16) {
+          const t = y / size;
+          const wave = Math.sin(t * Math.PI * 6 + s * 1.3) * 24 + Math.cos(t * Math.PI * 2 - s) * 10;
+          const px = sx + wrapOff + wave;
+          if (y === 0) ctx.moveTo(px, y);
+          else ctx.lineTo(px, y);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Cellular honeycomb aerated foam patches (distinct organic froth look)
+    for (let i = 0; i < 360; i++) {
+      const fx = hash2D(i * 3.1, 71.9) * size;
+      const fy = hash2D(19.7, i * 4.3) * size;
+      const rad = 3.5 + hash2D(i * 0.9, 5.1) * 11.5;
+      const fg = ctx.createRadialGradient(fx, fy, rad * 0.15, fx, fy, rad);
+      fg.addColorStop(0, 'rgba(255, 255, 255, 0.88)');
+      fg.addColorStop(0.6, 'rgba(204, 251, 241, 0.45)');
+      fg.addColorStop(1, 'rgba(204, 251, 241, 0)');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.arc(fx, fy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    return this.register(new THREE.CanvasTexture(c), true, 1, 1);
   }
 
   public dispose(): void {
