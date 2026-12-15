@@ -10,8 +10,87 @@ import {
   PrimaryDamState,
   PumpStationItem,
   TreatmentPlantState,
+  TurbineOperationalStatus,
   TurbineState,
 } from './types';
+
+function stepTurbinePhysicsRatios(
+  tb: {
+    active: boolean;
+    health: number;
+    rpm: number;
+    flowM3s: number;
+    status?: TurbineOperationalStatus;
+    rpmRatio?: number;
+    flowRatio?: number;
+    effectIntensity?: number;
+    jammed?: boolean;
+  },
+  dt: number,
+  options: {
+    intakeFlowAllowed: boolean;
+  }
+): {
+  status: TurbineOperationalStatus;
+  rpmRatio: number;
+  flowRatio: number;
+  effectIntensity: number;
+} {
+  const isJammedCondition = Boolean(tb.jammed || tb.health <= 20);
+  const canSpin = tb.active && !isJammedCondition && options.intakeFlowAllowed;
+
+  let rpmRatio = tb.rpmRatio;
+  if (rpmRatio === undefined) {
+    rpmRatio = canSpin ? 1 : 0;
+  }
+  let flowRatio = tb.flowRatio;
+  if (flowRatio === undefined) {
+    flowRatio = canSpin ? 1 : 0;
+  }
+  let effectIntensity = tb.effectIntensity;
+  if (effectIntensity === undefined) {
+    effectIntensity = canSpin ? 1 : 0;
+  }
+
+  let status: TurbineOperationalStatus;
+  if (canSpin) {
+    rpmRatio = Math.min(1, rpmRatio + dt / 2.0);
+    flowRatio = Math.min(1, flowRatio + dt / 1.8);
+    effectIntensity = Math.min(1, effectIntensity + dt / 1.9);
+    if (rpmRatio >= 0.995 && flowRatio >= 0.995) {
+      rpmRatio = 1;
+      flowRatio = 1;
+      effectIntensity = 1;
+      status = 'RUNNING';
+    } else {
+      status = 'RESTARTING';
+    }
+  } else {
+    const spinDecayRate = isJammedCondition ? 1.35 : 2.3;
+    const flowDecayRate = !options.intakeFlowAllowed ? 0.45 : isJammedCondition ? 1.25 : 1.9;
+    const fxDecayRate = !options.intakeFlowAllowed ? 0.95 : isJammedCondition ? 1.35 : 2.1;
+
+    rpmRatio = Math.max(0, rpmRatio - dt / spinDecayRate);
+    flowRatio = Math.max(0, flowRatio - dt / flowDecayRate);
+    effectIntensity = Math.max(0, effectIntensity - dt / fxDecayRate);
+
+    if (rpmRatio <= 0.005) rpmRatio = 0;
+    if (flowRatio <= 0.005) flowRatio = 0;
+    if (effectIntensity <= 0.005) effectIntensity = 0;
+
+    if (rpmRatio === 0 && flowRatio === 0 && effectIntensity === 0) {
+      status = isJammedCondition ? 'JAMMED' : 'STOPPED';
+    } else {
+      status = 'SHUTTING_DOWN';
+    }
+  }
+
+  tb.rpmRatio = rpmRatio;
+  tb.flowRatio = flowRatio;
+  tb.effectIntensity = effectIntensity;
+  tb.status = status;
+  return { status, rpmRatio, flowRatio, effectIntensity };
+}
 
 export const MORNING_GLORY_M3_PER_LEVEL_UNIT = 1800;
 export const MORNING_GLORY_OVERFLOW_LEVEL = 260;
@@ -77,11 +156,11 @@ export class HydroSimulation {
       flowM3s: 0,
     })),
     turbines: [
-      { id: 1, label: 'Primary Dam Turbine PT-1', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true },
-      { id: 2, label: 'Primary Dam Turbine PT-2', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true },
-      { id: 3, label: 'Primary Dam Turbine PT-3', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true },
-      { id: 4, label: 'Primary Dam Turbine PT-4', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true },
-      { id: 5, label: 'Primary Dam Turbine PT-5', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true },
+      { id: 1, label: 'Primary Dam Turbine PT-1', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true, status: 'RUNNING', rpmRatio: 1, flowRatio: 1, effectIntensity: 1, jammed: false },
+      { id: 2, label: 'Primary Dam Turbine PT-2', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true, status: 'RUNNING', rpmRatio: 1, flowRatio: 1, effectIntensity: 1, jammed: false },
+      { id: 3, label: 'Primary Dam Turbine PT-3', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true, status: 'RUNNING', rpmRatio: 1, flowRatio: 1, effectIntensity: 1, jammed: false },
+      { id: 4, label: 'Primary Dam Turbine PT-4', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true, status: 'RUNNING', rpmRatio: 1, flowRatio: 1, effectIntensity: 1, jammed: false },
+      { id: 5, label: 'Primary Dam Turbine PT-5', active: true, health: 100, rpm: 300, flowM3s: 2.8, powerOutput: 18, intakeSubmerged: true, status: 'RUNNING', rpmRatio: 1, flowRatio: 1, effectIntensity: 1, jammed: false },
     ],
   };
 
@@ -287,6 +366,11 @@ export class HydroSimulation {
       pt.flowM3s = 2.8;
       pt.powerOutput = 18;
       pt.intakeSubmerged = true;
+      pt.status = 'RUNNING';
+      pt.rpmRatio = 1;
+      pt.flowRatio = 1;
+      pt.effectIntensity = 1;
+      pt.jammed = false;
     });
 
     this.level330.autoTriggered = false;
@@ -442,19 +526,16 @@ export class HydroSimulation {
       const valveIdx = intakeMap[i] ?? 0;
       const intakeOpen = this.primaryDam.lakeIntakeValvesOpen[valveIdx] !== false;
       pt.intakeSubmerged = lakeSubmerged;
-      if (pt.active && pt.health > 20 && lakeSubmerged && intakeOpen) {
-        const eff = pt.health / 100;
-        const q = 2.8 * pHeadSqrt * eff;
-        pt.flowM3s = Number(q.toFixed(1));
-        pt.rpm = Math.round((255 + 55 * pHeadSqrt) * eff);
-        pt.powerOutput = Math.round(18 * pHead * pHeadSqrt * eff);
-        primaryOutflow += q;
-        primaryTurbineMw += pt.powerOutput;
-      } else {
-        pt.flowM3s = 0;
-        pt.rpm = 0;
-        pt.powerOutput = 0;
-      }
+      const { rpmRatio, flowRatio } = stepTurbinePhysicsRatios(pt, dt, {
+        intakeFlowAllowed: lakeSubmerged && intakeOpen,
+      });
+      const eff = Math.max(0.25, pt.health / 100);
+      const q = 2.8 * pHeadSqrt * eff * flowRatio;
+      pt.flowM3s = flowRatio === 0 ? 0 : Number(q.toFixed(1));
+      pt.rpm = rpmRatio === 0 ? 0 : Math.round((255 + 55 * pHeadSqrt) * eff * rpmRatio);
+      pt.powerOutput = flowRatio === 0 ? 0 : Math.round(18 * pHead * pHeadSqrt * eff * flowRatio * rpmRatio);
+      primaryOutflow += q;
+      primaryTurbineMw += pt.powerOutput;
     }
 
     // 5 Primary Dam Spillway Gates (PG-SG1..PG-SG5) hydraulic discharge
@@ -594,22 +675,19 @@ export class HydroSimulation {
     let totalMw = primaryTurbineMw;
     for (let i = 0; i < input.turbines.length; i++) {
       const tb = input.turbines[i];
-      if (tb.active && tb.health > 20) {
-        const eff = tb.health / 100;
-        const q = 1.18 * eff * torricelliSqrt;
-        turbineDrain += q;
-        const mw = Math.round(38 * headRatio * torricelliSqrt * eff);
-        tb.powerOutput = mw;
-        tb.flowM3s = Number((q * 8.4).toFixed(1));
-        tb.rpm = Math.round((240 + 120 * torricelliSqrt) * eff);
-        totalMw += mw;
-        if (input.waterLevel >= input.criticalLevel - 16) {
-          tb.health = Math.max(21, tb.health - dt * 0.42);
-        }
-      } else {
-        tb.powerOutput = 0;
-        tb.flowM3s = 0;
-        tb.rpm = 0;
+      const { rpmRatio, flowRatio } = stepTurbinePhysicsRatios(tb, dt, {
+        intakeFlowAllowed: true,
+      });
+      const eff = Math.max(0.25, tb.health / 100);
+      const q = 1.18 * eff * torricelliSqrt * flowRatio;
+      turbineDrain += q;
+      const mw = flowRatio === 0 ? 0 : Math.round(38 * headRatio * torricelliSqrt * eff * flowRatio * rpmRatio);
+      tb.powerOutput = mw;
+      tb.flowM3s = flowRatio === 0 ? 0 : Number((q * 8.4).toFixed(1));
+      tb.rpm = rpmRatio === 0 ? 0 : Math.round((240 + 120 * torricelliSqrt) * eff * rpmRatio);
+      totalMw += mw;
+      if (tb.active && tb.health > 20 && input.waterLevel >= input.criticalLevel - 16) {
+        tb.health = Math.max(21, tb.health - dt * 0.42);
       }
     }
 

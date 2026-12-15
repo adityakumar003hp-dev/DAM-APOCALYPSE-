@@ -88,7 +88,7 @@ describe('Mega Aquatic Ecosystem — 40 Unique Creatures & Deep Lake Expansion',
     assert.deepEqual(FORTY_AQUATIC_CREATURES.map((c) => c.codeName), expectedNames);
   });
 
-  it('carves expanded Deep Lake bathymetry (400-820m depth profile) while anchoring dam bedrock solidly', () => {
+  it('carves expanded Deep Lake bathymetry (0-900 ft upper basin to 150,000 ft Hadal Cavern) while anchoring dam bedrock solidly', () => {
     const damBaseY = getDeepLakeBedHeight(-12, -428);
     const chasmCenterY = getDeepLakeBedHeight(-12, -542);
     assert.ok(damBaseY > chasmCenterY + 25, 'Dam abutment must support primary dam wall cleanly');
@@ -97,9 +97,11 @@ describe('Mega Aquatic Ecosystem — 40 Unique Creatures & Deep Lake Expansion',
     const simDepthSurface = getDeepLakeSimulatedDepthM(98, 98);
     const simDepthMid = getDeepLakeSimulatedDepthM(52, 98);
     const simDepthAbyss = getDeepLakeSimulatedDepthM(8, 98);
+    const simDepthHadal = getDeepLakeSimulatedDepthM(-420, 98);
     assert.equal(simDepthSurface, 0);
-    assert.ok(simDepthMid >= 400 && simDepthMid <= 500, `Expected mid depth 400-500m, got ${simDepthMid}`);
-    assert.ok(simDepthAbyss >= 760 && simDepthAbyss <= 820, `Expected abyss depth 760-820m, got ${simDepthAbyss}`);
+    assert.ok(simDepthMid >= 110 && simDepthMid <= 170, `Expected mid upper-basin depth 110-170m, got ${simDepthMid}`);
+    assert.ok(simDepthAbyss >= 240 && simDepthAbyss <= 280, `Expected upper-basin floor depth 240-280m (~900 ft), got ${simDepthAbyss}`);
+    assert.equal(simDepthHadal, 45720);
 
     const scene = new THREE.Scene();
     const lake = buildDeepLakeExpansion(scene, getDeepLakeBedHeight);

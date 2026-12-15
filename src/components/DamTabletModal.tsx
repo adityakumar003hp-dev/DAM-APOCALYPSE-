@@ -122,7 +122,8 @@ export type TabletAction =
   | 'rotate_building'
   | 'scale_building'
   | 'reset_building'
-  | 'trigger_manual_destruction';
+  | 'trigger_manual_destruction'
+  | 'trigger_voraxis_ability';
 
 interface DamTabletModalProps {
   open: boolean;
@@ -153,7 +154,9 @@ export type CommandScreenId =
   | 'damage_replay'
   | 'event_cinema'
   | 'tiamat_dossier'
-  | 'facilities';
+  | 'facilities'
+  | 'chernobog_dossier'
+  | 'voraxis_dossier';
 
 const SCREENS: Array<{ id: CommandScreenId; code: string; label: string }> = [
   { id: 'dam_map', code: '01', label: 'DAM MAP' },
@@ -178,6 +181,8 @@ const SCREENS: Array<{ id: CommandScreenId; code: string; label: string }> = [
   { id: 'event_cinema', code: '20', label: 'EVENT CINEMA & ESCAPES' },
   { id: 'tiamat_dossier', code: '21', label: 'TIAMAT-PRIME DOSSIER' },
   { id: 'facilities', code: '22', label: 'FACILITIES & RELOCATION' },
+  { id: 'chernobog_dossier', code: '23', label: 'AETHER-CHERNOBOG DOSSIER' },
+  { id: 'voraxis_dossier', code: '24', label: 'VORAXIS APEX DOSSIER' },
 ];
 
 const DIFFICULTIES: DifficultyMode[] = ['free', 'easy', 'normal', 'hard', 'extreme', 'survival'];
@@ -263,7 +268,12 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
     val >= 75 ? 'text-emerald-400' : val >= 45 ? 'text-amber-300' : 'text-red-400';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-6xl h-[92vh] flex flex-col bg-[#040914] border-2 border-cyan-400/55 rounded-xl shadow-[0_0_40px_rgba(0,240,255,0.18)] overflow-hidden">
         {/* Top SCADA Command Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#02060f] border-b border-cyan-500/25">
@@ -315,11 +325,13 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
               <span>{telemetry.visionMode.enabled ? 'BIO-VISION ON [N]' : 'BIO-VISION [N]'}</span>
             </button>
             <button
+              type="button"
               onClick={onClose}
-              className="p-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+              className="px-3 py-1.5 rounded-md bg-zinc-900 hover:bg-red-700/80 border border-white/15 text-zinc-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
               aria-label="Close command center"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
+              <span>EXIT</span>
             </button>
           </div>
         </div>
@@ -328,7 +340,9 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
           {/* 19-Screen Navigation Sidebar */}
           <div className="md:w-56 shrink-0 bg-zinc-950 border-b md:border-b-0 md:border-r border-white/10 p-2 overflow-x-auto md:overflow-y-auto flex md:flex-col gap-1">
-            {SCREENS.map((s) => {
+            {SCREENS.filter(
+              (s) => s.id !== 'chernobog_dossier' || telemetry.aetherChernobog.discovered
+            ).map((s) => {
               const active = screen === s.id;
               return (
                 <button
@@ -427,6 +441,10 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                       ['submarine_deep', 'Submarine: Deep Lake (Zone 1)'],
                       ['submarine', 'Submarine: Primary Reservoir (Zone 2)'],
                       ['submarine_secondary', 'Submarine: Secondary Reservoir (Zone 3)'],
+                      ['boat_deep_lake', 'Speed Boat: Deep Lake (Zone 1)'],
+                      ['boat_primary', 'Speed Boat: Primary Reservoir (Zone 2)'],
+                      ['boat', 'Speed Boat: Secondary & Downstream Basin'],
+                      ['boat_ocean', 'Speed Boat: Marine Ocean Pier'],
                       ['excavator', 'Board Gorge Excavator'],
                       ['atv', 'Drive 4×4 Hydro ATV'],
                     ].map(([sector, title]) => (
@@ -542,32 +560,49 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                     Primary Dam 5 Hydro Turbines (Connected to Deep Lake)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                    {telemetry.primaryDam.turbines.map((pt, idx) => (
-                      <div
-                        key={pt.id}
-                        className={`p-3 rounded-lg border ${
-                          pt.active ? 'bg-zinc-950 border-cyan-500/35' : 'bg-red-950/40 border-red-500/40'
-                        }`}
-                      >
-                        <div className="flex justify-between text-xs font-bold text-white">
-                          <span>PT-{pt.id}</span>
-                          <span className="font-mono-num text-cyan-300">{Math.round(pt.health)}%</span>
-                        </div>
-                        <div className="text-[11px] font-mono-num text-zinc-400 my-1.5 space-y-0.5">
-                          <div>Output: {pt.powerOutput} MW · {pt.rpm} RPM</div>
-                          <div>Flow: {pt.flowM3s.toFixed(1)} m³/s → Gorge</div>
-                          <div>Intake: {pt.intakeSubmerged ? 'SUBMERGED' : 'LOW LAKE'}</div>
-                        </div>
-                        <button
-                          onClick={() => onAction('primary_turbine_toggle', idx)}
-                          className={`w-full py-1.5 rounded text-[11px] font-bold cursor-pointer ${
-                            pt.active ? 'bg-emerald-700 text-white' : 'bg-red-700 text-white'
+                    {telemetry.primaryDam.turbines.map((pt, idx) => {
+                      const st =
+                        pt.status ??
+                        (pt.jammed || pt.health <= 20 ? 'JAMMED' : pt.active ? 'RUNNING' : 'STOPPED');
+                      const badgeCls =
+                        st === 'RUNNING'
+                          ? 'bg-emerald-700 text-white'
+                          : st === 'RESTARTING'
+                          ? 'bg-cyan-700 text-white'
+                          : st === 'SHUTTING_DOWN'
+                          ? 'bg-amber-600 text-black'
+                          : st === 'JAMMED'
+                          ? 'bg-red-700 text-white'
+                          : 'bg-zinc-700 text-zinc-200';
+                      return (
+                        <div
+                          key={pt.id}
+                          className={`p-3 rounded-lg border ${
+                            st === 'RUNNING' || st === 'RESTARTING'
+                              ? 'bg-zinc-950 border-cyan-500/35'
+                              : st === 'SHUTTING_DOWN'
+                              ? 'bg-amber-950/35 border-amber-500/45'
+                              : 'bg-red-950/40 border-red-500/40'
                           }`}
                         >
-                          {pt.active ? 'ONLINE' : 'OFFLINE'}
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex justify-between text-xs font-bold text-white">
+                            <span>PT-{pt.id}</span>
+                            <span className="font-mono-num text-cyan-300">{Math.round(pt.health)}%</span>
+                          </div>
+                          <div className="text-[11px] font-mono-num text-zinc-400 my-1.5 space-y-0.5">
+                            <div>Output: {pt.powerOutput} MW · {pt.rpm} RPM</div>
+                            <div>Flow: {pt.flowM3s.toFixed(1)} m³/s → Gorge</div>
+                            <div>Intake: {pt.intakeSubmerged ? 'SUBMERGED' : 'LOW LAKE'}</div>
+                          </div>
+                          <button
+                            onClick={() => onAction('primary_turbine_toggle', idx)}
+                            className={`w-full py-1.5 rounded text-[11px] font-bold cursor-pointer ${badgeCls}`}
+                          >
+                            {st.replace('_', ' ')}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1188,43 +1223,60 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                   SCREEN 05 · MAIN POWERHOUSE TURBINES (UNITS 1–5)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
-                  {telemetry.turbines.map((tb, idx) => (
-                    <div
-                      key={tb.id}
-                      className={`p-3 rounded-lg border ${
-                        tb.active ? 'bg-zinc-900 border-white/10' : 'bg-red-950/40 border-red-500/40'
-                      }`}
-                    >
-                      <div className="flex justify-between text-xs font-bold text-white">
-                        <span>TURBINE {tb.id}</span>
-                        <span className="font-mono-num text-sky-300">{Math.round(tb.health)}%</span>
+                  {telemetry.turbines.map((tb, idx) => {
+                    const st =
+                      tb.status ??
+                      (tb.jammed || tb.health <= 20 ? 'JAMMED' : tb.active ? 'RUNNING' : 'STOPPED');
+                    const btnCls =
+                      st === 'RUNNING'
+                        ? 'bg-emerald-700 text-white'
+                        : st === 'RESTARTING'
+                        ? 'bg-cyan-700 text-white'
+                        : st === 'SHUTTING_DOWN'
+                        ? 'bg-amber-600 text-black'
+                        : st === 'JAMMED'
+                        ? 'bg-red-700 text-white'
+                        : 'bg-zinc-700 text-zinc-200';
+                    return (
+                      <div
+                        key={tb.id}
+                        className={`p-3 rounded-lg border ${
+                          st === 'RUNNING' || st === 'RESTARTING'
+                            ? 'bg-zinc-900 border-white/10'
+                            : st === 'SHUTTING_DOWN'
+                            ? 'bg-amber-950/35 border-amber-500/45'
+                            : 'bg-red-950/40 border-red-500/40'
+                        }`}
+                      >
+                        <div className="flex justify-between text-xs font-bold text-white">
+                          <span>TURBINE {tb.id}</span>
+                          <span className="font-mono-num text-sky-300">{Math.round(tb.health)}%</span>
+                        </div>
+                        <div className="text-[11px] font-mono-num text-zinc-400 my-1.5 space-y-0.5">
+                          <div>Output: {tb.powerOutput} MW</div>
+                          <div>Speed: {tb.rpm} RPM</div>
+                          <div>Flow: {tb.flowM3s} m³/s</div>
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          <button
+                            disabled={(!isDamAdmin && telemetry.tabletTurbineCooldown > 0) || (!isDamAdmin && tb.health >= 75)}
+                            onClick={() => onAction('pulse_turbine', idx)}
+                            className="w-full py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            {isDamAdmin ? <Zap className="w-3 h-3" /> : <Wrench className="w-3 h-3" />}
+                            {isDamAdmin ? 'Restore 100%' : 'Pulse +15%'}
+                          </button>
+                          <button
+                            disabled={!isDamAdmin && telemetry.tabletTurbineCooldown > 0}
+                            onClick={() => onAction('toggle_turbine', idx)}
+                            className={`w-full py-1.5 rounded text-[11px] font-bold cursor-pointer ${btnCls}`}
+                          >
+                            {st.replace('_', ' ')}
+                          </button>
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono-num text-zinc-400 my-1.5 space-y-0.5">
-                        <div>Output: {tb.powerOutput} MW</div>
-                        <div>Speed: {tb.rpm} RPM</div>
-                        <div>Flow: {tb.flowM3s} m³/s</div>
-                      </div>
-                      <div className="flex flex-col gap-1.5">
-                        <button
-                          disabled={(!isDamAdmin && telemetry.tabletTurbineCooldown > 0) || (!isDamAdmin && tb.health >= 75)}
-                          onClick={() => onAction('pulse_turbine', idx)}
-                          className="w-full py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          {isDamAdmin ? <Zap className="w-3 h-3" /> : <Wrench className="w-3 h-3" />}
-                          {isDamAdmin ? 'Restore 100%' : 'Pulse +15%'}
-                        </button>
-                        <button
-                          disabled={!isDamAdmin && telemetry.tabletTurbineCooldown > 0}
-                          onClick={() => onAction('toggle_turbine', idx)}
-                          className={`w-full py-1.5 rounded text-[11px] font-bold cursor-pointer ${
-                            tb.active ? 'bg-emerald-700 text-white' : 'bg-red-700 text-white'
-                          }`}
-                        >
-                          {tb.active ? 'ONLINE' : 'OFFLINE'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* SYSTEM 1 & 2: Primary Reservoir 10 Compulsory Giant Creatures + 21 Live Hazards */}
@@ -1276,11 +1328,11 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                   </div>
 
                   <div className="p-3 rounded-lg bg-zinc-950 border border-red-400/35 space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-display font-bold text-red-300 uppercase">
                         Primary Reservoir · {telemetry.primaryHazards.totalCatalogCount} Live Hazards ({telemetry.primaryHazards.wildlifeCount} Wildlife / {telemetry.primaryHazards.environmentalCount} Env)
                       </span>
-                      <span className="font-mono-num text-[10px] text-red-200">
+                      <span className="font-mono-num text-[10px] text-red-200 shrink-0">
                         {telemetry.primaryHazards.activeAlerts.filter((a) => a.active).length} Active
                       </span>
                     </div>
@@ -3308,6 +3360,273 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                         </div>
                       </div>
                     ))}
+                </div>
+              </div>
+            )}
+
+            {/* SCREEN 23: COMPLETE DOSSIER — AETHER-CHERNOBOG (UNLOCKED ONLY AFTER MANUAL DISCOVERY) */}
+            {screen === 'chernobog_dossier' && telemetry.aetherChernobog.discovered && (
+              <div className="space-y-4">
+                <div className="p-4 rounded-lg bg-slate-900 border border-cyan-400/45 flex flex-col lg:flex-row gap-4 items-start">
+                  <div className="w-full lg:w-80 shrink-0 rounded-lg overflow-hidden border border-violet-400/40 bg-zinc-950">
+                    <img
+                      src="/assets/aistudio/1797240861641_0338049f.png"
+                      alt="Aether-Chernobog (The Hadal Cherenkov Sovereign) inside 150,000-ft cavern dome"
+                      className="w-full h-48 object-cover"
+                    />
+                    <div className="p-2.5 text-[11px] font-mono tabular-nums text-cyan-200/85 bg-zinc-950 border-t border-white/10">
+                      150,000 FT (45.7 KM) · HADAL CAVERN DOME · SCALE 260M × 650M
+                    </div>
+                  </div>
+
+                  <div className="flex-1 space-y-3">
+                    <div>
+                      <div className="text-[11px] font-mono tabular-nums text-cyan-300 uppercase">
+                        Field-Logged Dossier · {telemetry.aetherChernobog.classification}
+                      </div>
+                      <h3 className="font-display text-xl font-bold text-white">
+                        Aether-Chernobog ({telemetry.aetherChernobog.title})
+                      </h3>
+                      <p className="text-xs text-zinc-300 mt-1 leading-relaxed">
+                        Habitat: 150,000-Foot (45.7 km) Subterranean Water Cavern Dome below the 900-ft Sunken Plain &amp; 76m Vertical Abyssal Shaft · Scale: {telemetry.aetherChernobog.loreHeightM}m tall (full Primary Dam height) × {telemetry.aetherChernobog.loreLengthM}m long.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                      <div className="p-2.5 rounded bg-zinc-950 border border-white/10">
+                        <div className="text-[10px] text-zinc-400">STATE / ZONE</div>
+                        <div className="font-bold text-cyan-300 truncate">
+                          {telemetry.aetherChernobog.behaviorState.replace(/_/g, ' ')}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded bg-zinc-950 border border-white/10">
+                        <div className="text-[10px] text-zinc-400">DEPTH / DIST</div>
+                        <div className="font-bold text-white">
+                          {telemetry.aetherChernobog.depthFt.toLocaleString()} ft · {telemetry.aetherChernobog.distanceM}m
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded bg-zinc-950 border border-white/10">
+                        <div className="text-[10px] text-zinc-400">CHERENKOV / SCALE</div>
+                        <div className="font-bold text-violet-300">
+                          {telemetry.aetherChernobog.cherenkovOutputPct}% · {Math.round(telemetry.aetherChernobog.scaleFactor * 100)}%
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded bg-zinc-950 border border-white/10">
+                        <div className="text-[10px] text-zinc-400">BARRIER / BEAM</div>
+                        <div className={`font-bold ${telemetry.aetherChernobog.beamFiring ? 'text-red-300' : telemetry.aetherChernobog.barrierActive ? 'text-cyan-300' : 'text-zinc-400'}`}>
+                          {telemetry.aetherChernobog.beamFiring
+                            ? 'BEAM FIRING'
+                            : telemetry.aetherChernobog.barrierActive
+                            ? 'HEX BARRIER ON'
+                            : 'DORMANT'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] font-mono tabular-nums text-emerald-300/90 bg-emerald-950/40 border border-emerald-500/30 rounded px-3 py-2">
+                      MANUAL EXPEDITION DISCOVERY LOGGED · NO REMOTE TELEMETRY OVERRIDES AVAILABLE
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-2 text-xs text-zinc-300 leading-relaxed">
+                    <h4 className="font-display text-sm font-bold text-cyan-300">
+                      01. Physical Appearance, Armour &amp; Wings
+                    </h4>
+                    <ul className="space-y-1.5">
+                      <li><strong className="text-white">Monolithic Armour:</strong> Overlapping plates of dense lead-and-obsidian mineral armour shielding internal nuclear organs on a 4-limbed juggernaut frame with serpentine neck &amp; spiked tail.</li>
+                      <li><strong className="text-white">Crystalline Reactor Spines:</strong> Towering jagged quartz-like dorsal crystals glowing electric Cherenkov blue &amp; nuclear violet when active.</li>
+                      <li><strong className="text-white">Cranial Crown &amp; Throat Lens:</strong> Horn-crowned skull with glowing violet-white eyes, iron-infused teeth, and a biological throat focusing lens.</li>
+                      <li><strong className="text-white">Colossal Wings &amp; Suction Shrink:</strong> Articulated wings enable rapid ascent &amp; flight across Deep Lake, Primary &amp; Secondary Reservoirs; compresses smoothly down to 17% scale inside 29m Cup Spillway pipes.</li>
+                    </ul>
+                  </div>
+
+                  <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-2 text-xs text-zinc-300 leading-relaxed">
+                    <h4 className="font-display text-sm font-bold text-violet-300">
+                      02. Deep-Water Physics, Dormancy &amp; Ecosystem Fear
+                    </h4>
+                    <ul className="space-y-1.5">
+                      <li><strong className="text-white">Hadal Dormancy:</strong> Always sleeps peacefully at 150,000-ft depth until a player, submarine, ROV, or organism interrupts its rest.</li>
+                      <li><strong className="text-white">Passive Cherenkov Glow:</strong> Uranium/thorium biological fission illuminates the dark subterranean ocean dome in electric blue.</li>
+                      <li><strong className="text-white">Hexagonal Magneto-Plasma Barrier:</strong> Geodesic magnetic containment shell deflecting water pressure and debris.</li>
+                      <li><strong className="text-white">Gamma-Plasma Cavitation Beam &amp; Fear:</strong> Superheated violet-white breath beam vaporizes cavern water; all 40 aquatic creatures &amp; Tiamat-Prime instinctively flee when it awakens nearby.</li>
+                    </ul>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-2">
+                  <h4 className="font-display text-sm font-bold text-emerald-300">
+                    03. Subterranean 3-Tier Depth &amp; Dossier Specification Table
+                  </h4>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs font-mono tabular-nums border-collapse">
+                      <thead>
+                        <tr className="border-b border-white/15 text-zinc-400">
+                          <th className="py-2 pr-3">Subterranean Tier</th>
+                          <th className="py-2 pr-3">Calibrated Depth</th>
+                          <th className="py-2">Environment &amp; Key Landmarks</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/10 text-zinc-200">
+                        <tr>
+                          <td className="py-2 pr-3 font-bold text-sky-300">Tier 1 · Sunken Plain</td>
+                          <td className="py-2 pr-3">900 – 1,050 ft</td>
+                          <td className="py-2">Open plain with 46m broken cargo ship, 22m patrol sub wreck, twin aircraft &amp; 3 sunken ruins</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 pr-3 font-bold text-indigo-300">Tier 2 · Abyssal Shaft</td>
+                          <td className="py-2 pr-3">1,050 – 115,000 ft</td>
+                          <td className="py-2">76m-wide vertical rock shaft with basalt ribs, depth beacons &amp; central Cherenkov waterfall</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 pr-3 font-bold text-violet-300">Tier 3 · Hadal Cavern</td>
+                          <td className="py-2 pr-3">115,000 – 150,000 ft</td>
+                          <td className="py-2">460m × 480m × 175m vaulted ocean dome housing sleeping 260m Aether-Chernobog</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* SCREEN 24: VORAXIS — THE CATACLYSMIC APEX DOSSIER */}
+            {screen === 'voraxis_dossier' && (
+              <div className="space-y-4">
+                <div className="p-4 rounded-xl bg-gradient-to-br from-rose-950/90 via-slate-950 to-sky-950/90 border border-rose-500/45 shadow-lg">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold bg-rose-500/20 text-rose-300 border border-rose-400/40">
+                          {telemetry.voraxis.classification.toUpperCase()}
+                        </span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
+                          2.0× CHERNOBOG SCALE
+                        </span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold border ${
+                          telemetry.voraxis.awakened
+                            ? 'bg-red-500/25 text-red-200 border-red-400/50'
+                            : 'bg-zinc-900 text-zinc-300 border-white/15'
+                        }`}>
+                          {telemetry.voraxis.behaviorState.replace(/_/g, ' ')} · {telemetry.voraxis.realm.toUpperCase()} REALM
+                        </span>
+                      </div>
+                      <h3 className="font-display text-lg font-bold text-white mt-1.5">
+                        {telemetry.voraxis.codeName} — {telemetry.voraxis.title}
+                      </h3>
+                      <p className="text-xs text-rose-100/80">
+                        Height {telemetry.voraxis.loreHeightM}m · Length {telemetry.voraxis.loreLengthM}m · Wingspan {telemetry.voraxis.loreWingspanM}m · 6 Limbs · 2 Functional Wings · Aquatic Tail · 3× Expanded Deep Lake → The Primordial Expanse
+                      </p>
+                    </div>
+                    <div className="text-right font-mono tabular-nums text-xs text-zinc-300">
+                      <div>Coords: {telemetry.voraxis.coords.join(', ')}</div>
+                      <div>Distance: {telemetry.voraxis.distanceM.toLocaleString()}m · Depth: {telemetry.voraxis.depthM}m</div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 mt-4 font-mono tabular-nums text-xs">
+                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
+                      <div className="text-[10px] text-zinc-400">HEALTH</div>
+                      <div className="font-bold text-emerald-300">{telemetry.voraxis.healthPct}%</div>
+                    </div>
+                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
+                      <div className="text-[10px] text-zinc-400">CORE ENERGY</div>
+                      <div className="font-bold text-cyan-300">{telemetry.voraxis.energyPct}%</div>
+                    </div>
+                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
+                      <div className="text-[10px] text-zinc-400">BIO-ARMOUR</div>
+                      <div className="font-bold text-rose-300">{telemetry.voraxis.bioArmorPct}% (L{telemetry.voraxis.adaptiveArmorLevel})</div>
+                    </div>
+                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
+                      <div className="text-[10px] text-zinc-400">EVOLUTION TIER</div>
+                      <div className="font-bold text-amber-300">TIER {telemetry.voraxis.evolutionTier} / 3</div>
+                    </div>
+                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
+                      <div className="text-[10px] text-zinc-400">THREAT MEMORY</div>
+                      <div className="font-bold text-violet-300">{telemetry.voraxis.threatCount} TRACKED</div>
+                    </div>
+                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
+                      <div className="text-[10px] text-zinc-400">CHERNOBOG DRAINED</div>
+                      <div className="font-bold text-sky-300">{telemetry.voraxis.chernobogSuppressedCount}× RETREATED</div>
+                    </div>
+                  </div>
+
+                  {telemetry.voraxis.activeAlert && (
+                    <div className="mt-3 px-3 py-2 rounded bg-rose-950/90 border border-rose-400/60 text-xs font-mono text-rose-100">
+                      {telemetry.voraxis.activeAlert}
+                    </div>
+                  )}
+                </div>
+
+                {/* 12 Functional Abilities Matrix */}
+                <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-display text-sm font-bold text-rose-300">
+                      01. Twelve Functional Apex Abilities (Finite Energy &amp; Cooldowns)
+                    </h4>
+                    <span className="text-[11px] font-mono text-zinc-400">
+                      Chernobog Awakening Link: Drains Chernobog 0% &amp; forces 150,000-ft cavern retreat
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {telemetry.voraxis.abilities.map((ab) => (
+                      <div
+                        key={ab.id}
+                        className={`p-3 rounded-lg border transition-colors ${
+                          ab.active
+                            ? 'bg-rose-950/70 border-rose-400 text-white'
+                            : 'bg-zinc-950 border-white/10 text-zinc-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold truncate">{ab.label}</span>
+                          <span className="text-[10px] font-mono tabular-nums text-cyan-300">
+                            {ab.energyCost} EN
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-2 text-[11px] font-mono tabular-nums">
+                          <span className={ab.active ? 'text-rose-300 font-bold' : ab.cooldownSec > 0 ? 'text-amber-300' : 'text-emerald-400'}>
+                            {ab.active
+                              ? `ACTIVE ${ab.activeRemainingSec.toFixed(1)}s`
+                              : ab.cooldownSec > 0
+                              ? `CD ${ab.cooldownSec.toFixed(1)}s`
+                              : 'READY'}
+                          </span>
+                          <button
+                            onClick={() => onAction('trigger_voraxis_ability', 0, ab.id)}
+                            disabled={ab.active || ab.cooldownSec > 0}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                              ab.active || ab.cooldownSec > 0
+                                ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
+                                : 'bg-rose-600 hover:bg-rose-500 text-white'
+                            }`}
+                          >
+                            TRIGGER
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Primordial Expanse 7-Zone Habitat Breakdown */}
+                <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-2">
+                  <h4 className="font-display text-sm font-bold text-cyan-300">
+                    02. Expanded 3× Deep Lake &amp; The Primordial Expanse (7 Continuous Regions)
+                  </h4>
+                  <p className="text-xs text-zinc-300">
+                    Explore manually north from the 3× expanded Deep Lake through the illuminated Northern Rift Underwater Tunnel into The Primordial Expanse — continuous water, land, and 650m-wingspan aerial cavern flight space.
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-zinc-200 font-mono">
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">1. Enormous Underground Ocean (GLSL currents, Y = -175 to -410)</div>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">2. Rocky Mountain Ridges &amp; Deep Glacial Valleys</div>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">3. Vaulted Aerial Cavern Dome (Ceiling +480u, &gt;650m span)</div>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">4. Ancient Underground Bioluminescent Forests (150 trees)</div>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">5. Dual Geothermal Magma Chambers &amp; Thermal Updraft Vents</div>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">6. Submerged Rift Tunnel Caves &amp; Dive Beacons (Z -895..-1100)</div>
+                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10 md:col-span-2">7. Voraxis Sanctuary Nesting Territory (X: -12, Y: -156, Z: -2060)</div>
+                  </div>
                 </div>
               </div>
             )}

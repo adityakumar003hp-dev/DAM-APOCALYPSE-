@@ -4,6 +4,7 @@ import { HydroSimulation } from './game/hydroSimulation';
 import { StructuralHealthManager } from './game/structuralHealth';
 import { CCTV_PRESET_DEFS } from './game/worldFacilitiesAndFleet';
 import {
+  DamSpawnTarget,
   DamTelemetry,
   GraphicsSettings,
   ROLE_CONFIG,
@@ -24,6 +25,7 @@ import {
   PRIMARY_RESERVOIR_HAZARDS,
 } from './game/marineCatalog';
 import { FORTY_AQUATIC_CREATURES } from './game/aquaticCreatureRegistry';
+import { VORAXIS_ABILITY_CATALOG } from './game/voraxisTitan';
 
 const _initCareer = loadCareerProfile();
 
@@ -179,7 +181,10 @@ const INITIAL_TELEMETRY: DamTelemetry = {
     { id: 'submarine', name: 'Primary Reservoir Research Sub', status: 'PARKED', location: 'Primary Reservoir', speedKmh: 0 },
     { id: 'submarine_deep', name: 'Deep Lake Bathyscaphe Sub', status: 'PARKED', location: 'Deep Lake (Zone 1)', speedKmh: 0 },
     { id: 'submarine_secondary', name: 'Secondary Littoral Explorer Sub', status: 'PARKED', location: 'Secondary Reservoir', speedKmh: 0 },
-    { id: 'boat', name: 'Rescue Patrol Boat', status: 'PARKED', location: 'Downstream Dock', speedKmh: 0 },
+    { id: 'boat', name: 'Secondary / Downstream Speed Boat', status: 'PARKED', location: 'Secondary Reservoir & Downstream Basin', speedKmh: 0 },
+    { id: 'boat_primary', name: 'Primary Reservoir Speed Boat', status: 'PARKED', location: 'Primary Reservoir Jetty', speedKmh: 0 },
+    { id: 'boat_deep_lake', name: 'Deep Lake Speed Boat', status: 'PARKED', location: 'Deep Lake North Crest Jetty', speedKmh: 0 },
+    { id: 'boat_ocean', name: 'Marine Ocean Interceptor Boat', status: 'PARKED', location: 'Marine Ocean Coastal Pier', speedKmh: 0 },
   ],
   activeVehicle: null,
   constructedBarriers: 0,
@@ -219,6 +224,7 @@ const INITIAL_TELEMETRY: DamTelemetry = {
   ammo: 30,
   reserveAmmo: 120,
   role: 'engineer',
+  selectedSpawnDam: 'dam2',
   equippedTool: 'wrench',
   inventory: ['wrench', 'extinguisher', 'builder', 'grapple', 'scuba', 'tablet', 'rov_ctrl'],
   unlockedRoles: _initCareer.unlockedRoles,
@@ -398,6 +404,59 @@ const INITIAL_TELEMETRY: DamTelemetry = {
     coords: [-12, 22, -542],
     activeAlert: null,
   },
+  aetherChernobog: {
+    discovered: false,
+    codeName: 'AETHER-CHERNOBOG',
+    title: 'The Hadal Cherenkov Sovereign',
+    classification: 'Singular Thermonuclear Abyssal Titan',
+    behaviorState: 'HADAL_DORMANCY',
+    currentZone: 'deep_lake',
+    awakened: false,
+    scaleFactor: 1.0,
+    loreHeightM: 260,
+    loreLengthM: 650,
+    depthFt: 150000,
+    depthM: 45720,
+    distanceM: 1280,
+    cherenkovOutputPct: 14,
+    barrierActive: false,
+    beamFiring: false,
+    coords: [-12, -408, -568],
+    activeAlert: null,
+  },
+  voraxis: {
+    discovered: false,
+    codeName: 'VORAXIS',
+    title: 'The Cataclysmic Apex',
+    classification: 'Primeval Tri-Realm Titan',
+    behaviorState: 'DORMANT',
+    realm: 'land',
+    awakened: false,
+    loreHeightM: 180,
+    loreLengthM: 420,
+    loreWingspanM: 650,
+    healthPct: 100,
+    energyPct: 100,
+    bioArmorPct: 100,
+    evolutionTier: 1,
+    adaptiveArmorLevel: 1,
+    threatCount: 0,
+    distanceM: 4800,
+    depthM: 0,
+    coords: [-12, -156, -2060],
+    abilities: VORAXIS_ABILITY_CATALOG.map((spec) => ({
+      id: spec.id,
+      label: spec.label,
+      active: false,
+      cooldownSec: 0,
+      maxCooldownSec: spec.cooldownSec,
+      energyCost: spec.energyCost,
+      activeRemainingSec: 0,
+    })),
+    activeAbilityIds: [],
+    chernobogSuppressedCount: 0,
+    activeAlert: null,
+  },
   visionMode: {
     enabled: false,
     trackedCount: 41,
@@ -502,9 +561,9 @@ export default function App() {
     engineRef.current?.updateGraphicsSettings(next);
   };
 
-  const handleSelectTeam = (role: TeamRole) => {
+  const handleSelectTeam = (role: TeamRole, spawnDam: DamSpawnTarget = telemetry.selectedSpawnDam) => {
     engineRef.current?.sound.resume();
-    engineRef.current?.selectTeam(role);
+    engineRef.current?.selectTeam(role, spawnDam);
   };
 
   const handleBuyItem = (id: ToolId) => {
@@ -518,6 +577,53 @@ export default function App() {
     setMuted(nextMuted);
     engineRef.current?.sound.setMuted(nextMuted);
   };
+
+  // Global Escape handler: cleanly exit active modal, CCTV feed, ROV, or fullscreen flyover
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (teamModalOpen) {
+        setTeamModalOpen(false);
+        return;
+      }
+      if (shopModalOpen) {
+        setShopModalOpen(false);
+        return;
+      }
+      if (graphicsModalOpen) {
+        setGraphicsModalOpen(false);
+        return;
+      }
+      if (tabletModalOpen) {
+        setTabletModalOpen(false);
+        return;
+      }
+      if (appStage === 'playing') {
+        const eng = engineRef.current;
+        if (!eng) return;
+        if (eng.exitCctv()) return;
+        if (eng.exitRov()) return;
+        if (telemetry.cinematic.active && telemetry.cinematic.mode === 'flyover') {
+          eng.skipCinematic();
+          return;
+        }
+        if (telemetry.spillwayInspectionMode !== 'off') {
+          eng.setSpillwayInspectionMode('off');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    appStage,
+    teamModalOpen,
+    shopModalOpen,
+    graphicsModalOpen,
+    tabletModalOpen,
+    telemetry.cinematic.active,
+    telemetry.cinematic.mode,
+    telemetry.spillwayInspectionMode,
+  ]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950">
@@ -550,6 +656,7 @@ export default function App() {
         stage={appStage}
         graphics={graphics}
         selectedRole={telemetry.role}
+        selectedSpawnDam={telemetry.selectedSpawnDam}
         selectedGameMode={telemetry.gameMode}
         unlockedRoles={telemetry.unlockedRoles}
         points={telemetry.points}
@@ -602,8 +709,23 @@ export default function App() {
             const next = order[(order.indexOf(telemetry.visualizationMode) + 1) % order.length];
             engineRef.current?.setVisualizationMode(next);
           }}
-          onExitCctv={() => engineRef.current?.useTabletAction('set_cctv', 0)}
-          onExitVehicle={() => engineRef.current?.triggerInteract()}
+          onExitCctv={() => engineRef.current?.exitCctv()}
+          onExitVehicle={() => engineRef.current?.exitVehicle()}
+          onExitRov={() => engineRef.current?.exitRov()}
+          onExitOcean={() => engineRef.current?.useTabletAction('exit_ocean_expedition')}
+          onExitBoat={() => engineRef.current?.exitEvacBoat()}
+          onExitToMenu={() => {
+            document.exitPointerLock?.();
+            engineRef.current?.exitVehicle();
+            engineRef.current?.exitRov();
+            engineRef.current?.exitCctv();
+            engineRef.current?.exitEvacBoat();
+            setTabletModalOpen(false);
+            setTeamModalOpen(false);
+            setShopModalOpen(false);
+            setGraphicsModalOpen(false);
+            setAppStage('menu');
+          }}
           onInteract={() => engineRef.current?.triggerInteract()}
           onReload={() => engineRef.current?.triggerReload()}
           onJump={() => engineRef.current?.triggerJump()}
@@ -628,6 +750,7 @@ export default function App() {
       <TeamSelectModal
         open={teamModalOpen}
         currentRole={telemetry.role}
+        currentSpawnDam={telemetry.selectedSpawnDam}
         unlockedRoles={telemetry.unlockedRoles}
         points={telemetry.points}
         onSelect={handleSelectTeam}

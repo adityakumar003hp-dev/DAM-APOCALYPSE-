@@ -9,12 +9,15 @@ import {
   CameraMode,
   CinematicEventKind,
   CinematicPreference,
+  DAM_SPAWN_COORDS,
+  DamSpawnTarget,
   DamTelemetry,
   DeathClassificationTelemetry,
   DifficultyMode,
   DisasterType,
   EvacBoatTelemetry,
   GameModeId,
+  getModFractionSpawn,
   GraphicsSettings,
   InteractPrompt,
   RadioMessage,
@@ -93,9 +96,18 @@ import {
   detectConstrainedMobileDevice,
   stepAdaptiveScale,
 } from './adaptiveScaling';
-import { DEEP_LAKE_BOUNDS } from './deepLakeExpansion';
+import {
+  ABYSSAL_SHAFT_CENTER,
+  DEEP_LAKE_BOUNDS,
+  PRIMORDIAL_EXPANSE_BOUNDS,
+  getDeepLakeDepthProfile,
+  getSubterraneanFloorAndBounds,
+} from './deepLakeExpansion';
 import { FortyCreatureEcosystemCoordinator } from './aquaticCreatureManagers';
 import { TiamatPrimeManager, TiamatSimResult, TIAMAT_WORLD_TO_LORE_SCALE } from './tiamatPrime';
+import { AetherChernobogManager, ChernobogSimResult } from './aetherChernobog';
+import { VoraxisManager, VoraxisSimResult } from './voraxisTitan';
+import type { VoraxisAbilityId } from './types';
 import {
   clearAquaticEcosystemSave,
   loadAquaticEcosystemState,
@@ -312,6 +324,31 @@ export class DamEngine {
   private oceanEco: OceanEcosystem;
   private fortyCreatures: FortyCreatureEcosystemCoordinator;
   private tiamatPrime!: TiamatPrimeManager;
+  private aetherChernobog!: AetherChernobogManager;
+  private voraxis!: VoraxisManager;
+  private lastVoraxisResult: VoraxisSimResult = {
+    discovered: false,
+    awakened: false,
+    behaviorState: 'DORMANT',
+    realm: 'land',
+    activeAbilityIds: [],
+    triggeredSounds: [],
+    drainChernobogNow: false,
+    cameraShake: 0,
+    pushVector: { x: 0, y: 0, z: 0 },
+    playerDamageDelta: 0,
+    activeAlert: null,
+  };
+  private lastChernobogResult: ChernobogSimResult = {
+    discovered: false,
+    behaviorState: 'HADAL_DORMANCY',
+    awakened: false,
+    barrierActive: false,
+    beamFiring: false,
+    cherenkovOutputPct: 14,
+    scaleFactor: 1.0,
+    activeAlert: null,
+  };
   private tiamatAcousticBoost = false;
   private tiamatAudioCooldown = 0;
   private lastTiamatResult: TiamatSimResult = {
@@ -497,7 +534,7 @@ export class DamEngine {
   private playerPos = new THREE.Vector3(24, 8.0, 6);
   private playerVel = new THREE.Vector3();
   private playerYaw = Math.PI;
-  private cameraYaw = Math.PI;
+  private cameraYaw = 0;
   private cameraPitch = 0.22;
   private cameraMode: CameraMode = 'third_person';
   private onGround = true;
@@ -579,7 +616,19 @@ export class DamEngine {
     submarine: { pos: new THREE.Vector3(-52, 57.2, -68), yaw: 0, speedKmh: 0 },
     submarine_deep: { pos: new THREE.Vector3(-18, 96.5, -456), yaw: Math.PI, speedKmh: 0 },
     submarine_secondary: { pos: new THREE.Vector3(-34, -1.6, 74), yaw: 0, speedKmh: 0 },
-    boat: { pos: new THREE.Vector3(-36, 0.25, 12), yaw: Math.PI, speedKmh: 0 },
+    boat: { pos: new THREE.Vector3(-36, 0.15, 12), yaw: Math.PI, speedKmh: 0 },
+    boat_primary: { pos: new THREE.Vector3(-59, 58.15, -228), yaw: 0, speedKmh: 0 },
+    boat_deep_lake: { pos: new THREE.Vector3(-34, 98.15, -451), yaw: Math.PI, speedKmh: 0 },
+    boat_ocean: { pos: new THREE.Vector3(5.8, -1.85, 504), yaw: 0, speedKmh: 0 },
+  };
+  private boatDynamics: Record<
+    'boat' | 'boat_primary' | 'boat_deep_lake' | 'boat_ocean',
+    { speedMs: number; rollRad: number; pitchRad: number }
+  > = {
+    boat: { speedMs: 0, rollRad: 0, pitchRad: 0 },
+    boat_primary: { speedMs: 0, rollRad: 0, pitchRad: 0 },
+    boat_deep_lake: { speedMs: 0, rollRad: 0, pitchRad: 0 },
+    boat_ocean: { speedMs: 0, rollRad: 0, pitchRad: 0 },
   };
   private onLadder = false;
   private aircraftProgress = 0; // 0 = hidden, 0..1 = crashing, >1 = crashed
@@ -633,6 +682,7 @@ export class DamEngine {
   // Game & Dam State (Career persisted)
   private careerProfile = loadCareerProfile();
   private role: TeamRole = 'engineer';
+  private selectedSpawnDam: DamSpawnTarget = 'dam2';
   private unlockedRoles: TeamRole[] = [...this.careerProfile.unlockedRoles];
   private ownedPasses: ToolId[] = [...this.careerProfile.ownedPasses];
   private inventory: ToolId[] = ['wrench', 'extinguisher', 'builder', 'grapple', 'scuba', 'tablet', 'rov_ctrl'];
@@ -684,6 +734,7 @@ export class DamEngine {
 
   // Startup Preview Stage, Evacuation Boats & Disaster Cycle
   private previewStage: 'intro' | 'menu' | 'mode_select' | 'playing' = 'intro';
+  private snapCameraNextFrame = true;
   private introElapsed = 0;
   private evacuationActive = false;
   private manualDestruction = new ManualDestructionController();
@@ -720,6 +771,11 @@ export class DamEngine {
     powerOutput: 38,
     rpm: 310,
     flowM3s: 9.8,
+    status: 'RUNNING',
+    rpmRatio: 1,
+    flowRatio: 1,
+    effectIntensity: 1,
+    jammed: false,
   }));
 
   private turrets: TurretState[] = [];
@@ -801,9 +857,9 @@ export class DamEngine {
       62,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.2,
-      1250
+      4800
     );
-    this.pipCamera = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 1250);
+    this.pipCamera = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 4800);
 
     // Outdoor Atmospheric PMREM IBL Environment (Alpine Sky + Horizon Ridges + Water Bounce)
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -893,8 +949,13 @@ export class DamEngine {
     const puddle = createRealisticPuddleMaterial();
     this.puddleUniforms = puddle.uniforms;
     if (this.cubeRT) {
+      this.waterUniforms.uHasEnvMap.value = 1.0;
       this.waterUniforms.uEnvMap.value = this.cubeRT.texture;
+      this.puddleUniforms.uHasEnvMap.value = 1.0;
       this.puddleUniforms.uEnvMap.value = this.cubeRT.texture;
+    } else {
+      this.waterUniforms.uHasEnvMap.value = 0.0;
+      this.puddleUniforms.uHasEnvMap.value = 0.0;
     }
 
     this.world = buildDamWorld(this.scene, this.texLib, this.monitors, water.material, puddle.material);
@@ -910,6 +971,8 @@ export class DamEngine {
       this.lastAquaticSaveIso = savedAquatic.savedAtIso;
     }
     this.tiamatPrime = new TiamatPrimeManager(this.scene, this.world.getTerrainHeight);
+    this.aetherChernobog = new AetherChernobogManager(this.scene);
+    this.voraxis = new VoraxisManager(this.scene);
     this.world.puddleGroup.visible = this.graphics.realisticMode;
     this.world.expansion.primaryPuddleGroup.visible = this.graphics.realisticMode;
     this.turrets = this.world.turrets.map((t, i) => ({
@@ -1870,18 +1933,25 @@ export class DamEngine {
   // PUBLIC GAMEPLAY ACTIONS (Called from HUD / Modals)
   // =========================================================
   public setPreviewStage(stage: 'intro' | 'menu' | 'mode_select' | 'playing'): void {
+    const prevStage = this.previewStage;
     this.previewStage = stage;
+    if (prevStage !== stage) {
+      this.snapCameraNextFrame = true;
+    }
     if (stage === 'intro') {
       this.introElapsed = 0;
     }
     if (stage !== 'playing') {
       document.exitPointerLock?.();
     } else {
+      if (prevStage !== 'playing') {
+        this.cameraMode = 'third_person';
+      }
       this.emitTelemetry();
     }
   }
 
-  public selectTeam(role: TeamRole): boolean {
+  public selectTeam(role: TeamRole, spawnDam: DamSpawnTarget = this.selectedSpawnDam): boolean {
     const cfg = ROLE_CONFIG[role];
     if (!this.unlockedRoles.includes(role)) {
       if (this.points < cfg.unlockCost) return false;
@@ -1891,6 +1961,7 @@ export class DamEngine {
     }
 
     this.role = role;
+    this.selectedSpawnDam = spawnDam;
     this.grappleActive = false;
     this.onZipline = false;
     // Rebuild player rig with new team uniform & headgear (dispose previous meshes to prevent GPU leaks)
@@ -1911,24 +1982,21 @@ export class DamEngine {
     this.reserveAmmo = 180;
     this.maxHealth = role === 'admin_security' ? 160 : role === 'admin_dam' ? 140 : 100;
     this.health = this.maxHealth;
-    this.spawnPlayerForRole(role);
-    this.roleMissionText = cfg.missionBanner;
+    this.spawnPlayerForRole(role, spawnDam);
+    const damLabel = spawnDam === 'dam1' ? 'Primary Dam (Dam 1)' : 'Secondary Dam (Dam 2)';
+    this.roleMissionText = `${cfg.missionBanner} [${damLabel}]`;
     this.missionTimer = 6.5;
     this.persistCareer();
     this.emitTelemetry();
     return true;
   }
 
-  private spawnPlayerForRole(role: TeamRole): void {
-    if (role === 'engineer') this.playerPos.set(-18, 8.0, -14);
-    else if (role === 'operator') this.playerPos.set(-20, 8.0, -23.5);
-    else if (role === 'security') this.playerPos.set(-15, 18.6, -18);
-    else if (role === 'admin_dam') this.playerPos.set(-24, 8.0, -28.0);
-    else if (role === 'admin_security') this.playerPos.set(22, 8.0, -4.0);
-    else if (role === 'oil_raider') this.playerPos.set(29, 8.0, 136);
-    else if (role === 'raider') this.playerPos.set(-26, 70.2, -37); // Top of Dam Wall Raider Outpost!
-    else if (role === 'special_raider') this.playerPos.set(-12, 32.0, -18); // Parachute/drop onto roof!
+  private spawnPlayerForRole(role: TeamRole, spawnDam: DamSpawnTarget = this.selectedSpawnDam): void {
+    const coords = getModFractionSpawn(role, spawnDam) ?? DAM_SPAWN_COORDS.dam2.engineer;
+    this.playerPos.set(coords.x, coords.y, coords.z);
     this.playerVel.set(0, 0, 0);
+    this.cameraYaw = 0;
+    this.snapCameraNextFrame = true;
   }
 
   public buyShopItem(itemId: ToolId): boolean {
@@ -2154,24 +2222,82 @@ export class DamEngine {
     return type === 'submarine' || type === 'submarine_deep' || type === 'submarine_secondary';
   }
 
+  private isBoatVehicle(
+    type: VehicleType | null
+  ): type is 'boat' | 'boat_primary' | 'boat_deep_lake' | 'boat_ocean' {
+    return (
+      type === 'boat' ||
+      type === 'boat_primary' ||
+      type === 'boat_deep_lake' ||
+      type === 'boat_ocean'
+    );
+  }
+
   private getActiveSubmarinePos(): THREE.Vector3 {
     if (this.activeVehicle === 'submarine_deep') return this.vehicleStates.submarine_deep.pos;
     if (this.activeVehicle === 'submarine_secondary') return this.vehicleStates.submarine_secondary.pos;
     return this.vehicleStates.submarine.pos;
   }
 
+  public exitVehicle(): boolean {
+    if (!this.inVehicle || !this.activeVehicle) return false;
+    const type = this.activeVehicle;
+    const cur = this.vehicleStates[type];
+    const isSub = this.isSubmarineVehicle(type);
+    this.inVehicle = false;
+    this.activeVehicle = null;
+    this.inConduitPipe = null;
+    const safeY = isSub
+      ? Math.max(cur.pos.y + 0.35, this.world.getTerrainHeight(cur.pos.x - 2.4, cur.pos.z) + 1.2)
+      : Math.max(cur.pos.y + 0.3, this.world.getGroundHeight(cur.pos.x - 2.4, cur.pos.y + 1.5, cur.pos.z));
+    this.playerPos.set(cur.pos.x - 2.4, safeY, cur.pos.z);
+    this.playerVel.set(0, 0, 0);
+    this.isSwimming = isSub;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.visible = true;
+    const inter = this.world.interactives.find((it) => it.type === 'vehicle' && it.extraId === type);
+    if (inter) inter.position.copy(cur.pos);
+    this.sound.playPointChime();
+    this.showAlert(`Exited ${type.replace(/_/g, ' ').toUpperCase()}.`);
+    this.emitTelemetry();
+    return true;
+  }
+
+  public exitRov(): boolean {
+    if (!this.rovPiloting) return false;
+    this.rovPiloting = false;
+    this.playerRig.root.visible = true;
+    this.sound.playSonarPing();
+    this.showAlert('ROV Telemetry returned to dock console.');
+    this.emitTelemetry();
+    return true;
+  }
+
+  public exitCctv(): boolean {
+    if (this.activeCctvId === null) return false;
+    this.activeCctvId = null;
+    this.sound.playRadioBleep();
+    this.showAlert('Exited CCTV Camera Feed.');
+    this.emitTelemetry();
+    return true;
+  }
+
+  public exitEvacBoat(): boolean {
+    if (this.boardedBoatId === null) return false;
+    const b = this.evacBoatStates[this.boardedBoatId - 1];
+    if (b && b.passengers > 0) b.passengers -= 1;
+    this.boardedBoatId = null;
+    this.playerVel.set(0, 0, 0);
+    this.playerRig.root.visible = true;
+    this.sound.playPointChime();
+    this.showAlert('Disembarked Evacuation Boat.');
+    this.emitTelemetry();
+    return true;
+  }
+
   private boardVehicle(type: VehicleType): void {
     if (this.activeVehicle === type && this.inVehicle) {
-      // Exit vehicle gracefully
-      const cur = this.vehicleStates[type];
-      this.inVehicle = false;
-      this.activeVehicle = null;
-      const safeY = this.isSubmarineVehicle(type)
-        ? Math.max(cur.pos.y + 0.35, this.world.getTerrainHeight(cur.pos.x - 2.4, cur.pos.z) + 1.2)
-        : Math.max(cur.pos.y + 0.3, this.world.getGroundHeight(cur.pos.x - 2.4, cur.pos.y + 1.5, cur.pos.z));
-      this.playerPos.set(cur.pos.x - 2.4, safeY, cur.pos.z);
-      this.playerVel.set(0, 0, 0);
-      this.showAlert(`Exited ${type.replace('_', ' ').toUpperCase()}.`);
+      this.exitVehicle();
       return;
     }
     this.rovPiloting = false;
@@ -2180,7 +2306,11 @@ export class DamEngine {
     this.activeVehicle = type;
     const st = this.vehicleStates[type];
     this.playerPos.copy(st.pos);
+    this.snapCameraNextFrame = true;
+    this.cameraMode = 'third_person';
     if (type === 'helicopter') {
+      this.cameraYaw = -Math.PI * 0.25;
+      this.cameraPitch = 0.24;
       this.showAlert('HELICOPTER FLIGHT: WASD steer · Space/Up climb · Shift/C/Down descend · [E] land & exit.');
     } else if (type === 'submarine_deep') {
       this.showAlert('DEEP LAKE SUBMARINE: Dive 400–820m chasm (9 Abyssal Giants) · Space/Up Ascend · Shift/C/Down Dive · [E] exit.');
@@ -2190,9 +2320,22 @@ export class DamEngine {
       this.showAlert('PRIMARY SUBMARINE: Explore Alpha/Beta/Gamma Pods · Space/Up Ascend · Shift/C/Down Dive · [E] inspect/exit.');
     } else if (type === 'excavator') {
       this.showAlert('EXCAVATOR ACTIVE: Drive to Gorge Landslide (Z=-345) & press [E] to excavate.');
+    } else if (this.isBoatVehicle(type)) {
+      this.cameraYaw = type === 'boat_deep_lake' ? st.yaw + Math.PI - 0.35 : st.yaw + Math.PI;
+      this.cameraPitch = 0.22;
+      const zoneLabel =
+        type === 'boat_deep_lake'
+          ? 'DEEP LAKE SPEED BOAT'
+          : type === 'boat_primary'
+          ? 'PRIMARY RESERVOIR SPEED BOAT'
+          : type === 'boat_ocean'
+          ? 'MARINE OCEAN INTERCEPTOR'
+          : 'SECONDARY / DOWNSTREAM SPEED BOAT';
+      this.showAlert(`${zoneLabel}: W/S Throttle & Reverse · A/D Steer · Shift Boost · [E] Exit.`);
     } else {
       this.showAlert(`Driving ${type.toUpperCase()}! Press [E] to exit.`);
     }
+    this.emitTelemetry();
   }
 
   public triggerReload(): void {
@@ -2234,6 +2377,27 @@ export class DamEngine {
 
   public triggerInteract(): void {
     this.sound.resume();
+    if (this.activeCctvId !== null) {
+      this.exitCctv();
+      return;
+    }
+    if (this.inVehicle && this.activeVehicle) {
+      if (
+        this.activeVehicle === 'excavator' &&
+        this.disasterDirector.landslideBlocked &&
+        this.vehicleStates.excavator.pos.z < -328
+      ) {
+        this.disasterDirector.landslideBlocked = false;
+        this.world.expansion.landslideGroup.visible = false;
+        this.points += 50;
+        this.sound.playWrenchClang();
+        this.showAlert('Excavator cleared Gorge Landslide! (+50 pts)');
+        this.emitTelemetry();
+        return;
+      }
+      this.exitVehicle();
+      return;
+    }
     const prompt = this.findNearestInteractive();
     if (!prompt) return;
 
@@ -2261,6 +2425,7 @@ export class DamEngine {
       if (this.role === 'raider' || this.role === 'special_raider' || this.role === 'oil_raider') {
         tb.health = Math.max(0, tb.health - 45);
         tb.active = tb.health > 20;
+        tb.jammed = tb.health <= 20;
         tb.underAttack = true;
         this.points += 20;
         this.sound.playExplosion();
@@ -2268,6 +2433,7 @@ export class DamEngine {
       } else {
         tb.health = Math.min(100, tb.health + 45);
         tb.active = tb.health > 20;
+        if (tb.health > 20) tb.jammed = false;
         tb.underAttack = false;
         this.points += 18;
         this.sound.playWrenchClang();
@@ -2468,6 +2634,7 @@ export class DamEngine {
         this.turbines.forEach((t) => {
           t.health = 100;
           t.active = true;
+          t.jammed = false;
           t.underAttack = false;
         });
         this.points += 15;
@@ -2585,6 +2752,20 @@ export class DamEngine {
         this.points += 15;
         this.sound.playRadioBleep();
         this.showAlert(`${prompt.label}: Primary perimeter CCTV & access gates verified (+15 pts)!`);
+      } else if (station === 'vortarix_jetty') {
+        this.points += 15;
+        this.sound.playPointChime();
+        this.showAlert('Vortarix Jetty: Research moorings active — hike the eastern ridge trail or explore the western Sea Cave!');
+      } else if (station === 'vortarix_cave') {
+        this.points += 25;
+        this.sound.playSonarPing();
+        this.showAlert('Vortarix Sea Cave: Bioluminescent basalt veins resonate with the Hadal Cherenkov signature (+25 pts)!');
+      } else if (station === 'vortarix_beacon') {
+        this.points += 30;
+        this.health = Math.min(this.maxHealth, this.health + 30);
+        this.oxygenPct = 100;
+        this.sound.playPointChime();
+        this.showAlert('Vortarix Summit Beacon: Optical array synchronized across Deep Lake (+30 pts, +30 HP)!');
       }
     } else if (prompt.type === 'garage_door' && prompt.targetIndex !== undefined) {
       const gd = this.world.facilitiesBundle.garageDoors[prompt.targetIndex];
@@ -3041,13 +3222,11 @@ export class DamEngine {
     this.lockdownGatesClosed = true;
     this.applyLockdownGatePhysics(true);
 
-    // Raiders jam all 5 Primary Dam turbines immediately!
+    // Raiders jam all 5 Primary Dam turbines (coasts smoothly down to JAMMED stop)
     this.hydro.primaryDam.turbines.forEach((pt) => {
       pt.active = false;
+      pt.jammed = true;
       pt.health = 15;
-      pt.rpm = 0;
-      pt.flowM3s = 0;
-      pt.powerOutput = 0;
     });
     this.hydro.primaryDam.alarmActive = true;
     this.waterLevel = Math.max(this.waterLevel, 252);
@@ -3085,8 +3264,8 @@ export class DamEngine {
     });
     this.hydro.primaryDam.turbines.forEach((pt) => {
       pt.active = true;
+      pt.jammed = false;
       pt.health = 100;
-      pt.rpm = 300;
     });
     this.clearAllFractures();
     this.hydro.grid.blackoutActive = false;
@@ -3192,11 +3371,18 @@ export class DamEngine {
       const pt = this.hydro.primaryDam.turbines[targetIdx];
       if (!pt) return;
       pt.active = typeof extraValue === 'boolean' ? extraValue : !pt.active;
+      if (pt.active && pt.health <= 20) pt.health = 65;
+      if (pt.active) pt.jammed = false;
+      pt.status = pt.jammed || pt.health <= 20
+        ? 'JAMMED'
+        : pt.active
+        ? (pt.rpmRatio ?? 0) >= 0.995 ? 'RUNNING' : 'RESTARTING'
+        : (pt.rpmRatio ?? 1) > 0.005 ? 'SHUTTING_DOWN' : 'STOPPED';
       if (!this.isRemoteUpdate) {
         this.mpClient.sendDamAction('primary_turbine_toggle', targetIdx, pt.active);
       }
       this.sound.playWrenchClang();
-      this.showAlert(`Primary Dam Internal Turbine ${pt.id} switched ${pt.active ? 'ON' : 'OFF'}!`);
+      this.showAlert(`Primary Dam Turbine PT-${pt.id} switched ${pt.active ? 'ON' : 'OFF'}!`);
     } else if (action === 'toggle_turbine') {
       const tb = this.turbines[targetIdx];
       if (!tb) return;
@@ -3206,6 +3392,12 @@ export class DamEngine {
       }
       tb.active = typeof extraValue === 'boolean' ? extraValue : !tb.active;
       if (tb.active && tb.health <= 20) tb.health = 50;
+      if (tb.active) tb.jammed = false;
+      tb.status = tb.jammed || tb.health <= 20
+        ? 'JAMMED'
+        : tb.active
+        ? (tb.rpmRatio ?? 0) >= 0.995 ? 'RUNNING' : 'RESTARTING'
+        : (tb.rpmRatio ?? 1) > 0.005 ? 'SHUTTING_DOWN' : 'STOPPED';
       if (!isDamAdmin && !this.isRemoteUpdate) this.tabletTurbineCooldown = 12;
       if (!this.isRemoteUpdate) this.mpClient.sendDamAction('toggle_turbine', targetIdx, tb.active);
       this.sound.playWrenchClang();
@@ -3220,11 +3412,13 @@ export class DamEngine {
       if (isDamAdmin) {
         tb.health = 100;
         tb.active = true;
+        tb.jammed = false;
         tb.underAttack = false;
         this.showAlert(`ADMIN OVERRIDE: Turbine ${tb.id} restored to 100%!`);
       } else {
         tb.health = Math.min(75, tb.health + 15);
         tb.active = tb.health > 20;
+        if (tb.health > 20) tb.jammed = false;
         this.tabletTurbineCooldown = 20;
         this.showAlert(`Tablet Pulse: Turbine ${tb.id} boosted to ${Math.round(tb.health)}% (Wrench needed for 100%)`);
       }
@@ -3423,6 +3617,14 @@ export class DamEngine {
         this.boardVehicle('submarine_deep');
       } else if (extraValue === 'submarine_secondary') {
         this.boardVehicle('submarine_secondary');
+      } else if (extraValue === 'boat') {
+        this.boardVehicle('boat');
+      } else if (extraValue === 'boat_primary') {
+        this.boardVehicle('boat_primary');
+      } else if (extraValue === 'boat_deep_lake') {
+        this.boardVehicle('boat_deep_lake');
+      } else if (extraValue === 'boat_ocean') {
+        this.boardVehicle('boat_ocean');
       } else if (extraValue === 'excavator') {
         this.boardVehicle('excavator');
       } else if (extraValue === 'morning_glory') {
@@ -3430,6 +3632,7 @@ export class DamEngine {
       } else if (extraValue === 'morning_glory_outlet') {
         this.playerPos.set(-80, 12.2, 8);
       }
+      this.snapCameraNextFrame = true;
       this.sound.playPointChime();
       this.showAlert(`Dispatched to ${this.world.getLocationName(this.playerPos.x, this.playerPos.y, this.playerPos.z)}!`);
     } else if (action === 'set_game_mode' && typeof extraValue === 'string') {
@@ -3495,9 +3698,13 @@ export class DamEngine {
       this.oceanExpeditionActive = false;
       this.inVehicle = false;
       this.activeVehicle = null;
+      this.isSwimming = false;
+      this.inConduitPipe = null;
       this.vehicleStates.submarine.pos.set(-36, 48, -112);
       this.playerPos.set(-20, 8.2, -23.5);
       this.playerVel.set(0, 0, 0);
+      this.playerRig.root.position.copy(this.playerPos);
+      this.playerRig.root.visible = true;
       this.sound.playPointChime();
       this.showAlert('Ocean Expedition concluded — Returned to Main Control Deck.');
     } else if (action === 'vertical_gate_set') {
@@ -3702,6 +3909,7 @@ export class DamEngine {
         this.activeCctvId = null;
         this.playerVel.set(0, 0, 0);
         this.playerPos.set(rec.teleportPos.x, rec.teleportPos.y, rec.teleportPos.z);
+        this.snapCameraNextFrame = true;
         this.sound.playPointChime();
         this.showAlert(`Arrived at ${rec.name}!`);
       }
@@ -3765,6 +3973,8 @@ export class DamEngine {
           this.showAlert(this.relocateFeedback);
         }
       }
+    } else if (action === 'trigger_voraxis_ability' && typeof extraValue === 'string') {
+      this.triggerVoraxisAbility(extraValue as VoraxisAbilityId);
     }
     this.emitTelemetry();
   }
@@ -4164,6 +4374,17 @@ export class DamEngine {
     if (this.rtPass) this.rtPass.uniforms.uTexel.value.set(1 / w, 1 / h);
     this.lastAppliedDpr = 0;
     this.applyPixelRatio();
+    if (this.scene && this.camera && !this.contextLost) {
+      if (this.composer && !this.isSoftwareGl && !this.postProcessFailed) {
+        try {
+          this.composer.render();
+        } catch {
+          this.renderer.render(this.scene, this.camera);
+        }
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
   };
 
   private bindEvents(): void {
@@ -4385,6 +4606,16 @@ export class DamEngine {
   }
 
   private findNearestInteractive(): InteractPrompt | null {
+    if (this.inVehicle && this.activeVehicle) {
+      return {
+        id: 'exit_active_vehicle',
+        label: this.activeVehicle.replace(/_/g, ' ').toUpperCase(),
+        actionText: `Exit ${this.activeVehicle.replace(/_/g, ' ').toUpperCase()}`,
+        type: 'vehicle',
+        extraId: this.activeVehicle,
+      };
+    }
+
     if (this.boardedBoatId !== null) {
       const b = this.evacBoatStates[this.boardedBoatId - 1];
       if (b && b.state === 'waiting') {
@@ -4960,12 +5191,16 @@ export class DamEngine {
         this.inConduitPipe = this.stepConduitContainment(this.rovPos, 0, false, moveGuide) ?? rovPipeBefore;
       } else {
         this.inConduitPipe = null;
-        if (this.rovPos.z <= -420) {
-          const lakeMaxY = Math.max(40, this.world.expansion.upperCatchmentWater.position.y - 0.8);
-          this.rovPos.x = THREE.MathUtils.clamp(this.rovPos.x + worldDx * rovSpeed * dt, DEEP_LAKE_BOUNDS.minX + 4, DEEP_LAKE_BOUNDS.maxX - 4);
-          this.rovPos.z = THREE.MathUtils.clamp(this.rovPos.z + worldDz * rovSpeed * dt, DEEP_LAKE_BOUNDS.minZ + 4, DEEP_LAKE_BOUNDS.maxZ);
-          const minRovBed = Math.max(10, this.world.getTerrainHeight(this.rovPos.x, this.rovPos.z) + 2.2);
-          this.rovPos.y = THREE.MathUtils.clamp(this.rovPos.y + ascend * 11.5 * dt, minRovBed, lakeMaxY);
+        if (this.rovPos.z <= -340) {
+          // Deep Lake, 900-ft Sunken Plain, Descending Shaft & 150,000-ft Hadal Cavern Dome
+          const tierBounds = getSubterraneanFloorAndBounds(this.rovPos.x, this.rovPos.y, this.rovPos.z);
+          this.rovPos.x = THREE.MathUtils.clamp(this.rovPos.x + worldDx * rovSpeed * dt, tierBounds.minX, tierBounds.maxX);
+          this.rovPos.z = THREE.MathUtils.clamp(this.rovPos.z + worldDz * rovSpeed * dt, tierBounds.minZ, tierBounds.maxZ);
+          const refreshedBounds = getSubterraneanFloorAndBounds(this.rovPos.x, this.rovPos.y, this.rovPos.z);
+          const minRovBed = refreshedBounds.floorY + 2.2;
+          const maxRovCeil = refreshedBounds.ceilingY - 1.2;
+          const vertSpd = this.rovPos.y < -40 ? 24.0 : 14.0;
+          this.rovPos.y = THREE.MathUtils.clamp(this.rovPos.y + ascend * vertSpd * dt, minRovBed, maxRovCeil);
         } else if (this.rovPos.z >= 34) {
           const secMaxY = this.world.secondaryWaterMesh.position.y - 0.35;
           this.rovPos.x = THREE.MathUtils.clamp(this.rovPos.x + worldDx * rovSpeed * dt, -116, 98);
@@ -5009,17 +5244,31 @@ export class DamEngine {
       if (vType === 'helicopter') {
         this.inConduitPipe = null;
         const hSpeed = 34.0;
-        vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * hSpeed * dt, -240, 240);
-        vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * hSpeed * dt, -640, 960);
-        const minH = Math.max(8.0, this.world.getGroundHeight(vs.pos.x, vs.pos.y + 4, vs.pos.z));
-        vs.pos.y = THREE.MathUtils.clamp(vs.pos.y + ascend * 18.0 * dt, minH, 165);
+        vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * hSpeed * dt, -310, 310);
+        vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * hSpeed * dt, -1060, 960);
+        const minH = Math.max(
+          vs.pos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ ? PRIMORDIAL_EXPANSE_BOUNDS.floorY : 8.0,
+          this.world.getGroundHeight(vs.pos.x, vs.pos.y + 4, vs.pos.z)
+        );
+        const maxHeliY = vs.pos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ ? PRIMORDIAL_EXPANSE_BOUNDS.ceilingY - 12 : 178;
+        vs.pos.y = THREE.MathUtils.clamp(vs.pos.y + ascend * 18.0 * dt, minH, maxHeliY);
         vs.speedKmh = Math.round(len * hSpeed * 3.6);
       } else if (this.isSubmarineVehicle(vType)) {
         const pipeBefore = this.stepConduitContainment(vs.pos, dt, false, moveGuide);
         const inOceanSub = !pipeBefore && (this.oceanExpeditionActive || vs.pos.z >= OCEAN_Z_MIN - 15);
         const inDeepLakeSub = !pipeBefore && !inOceanSub && vs.pos.z <= -420;
         const inSecondarySub = !pipeBefore && !inOceanSub && vs.pos.z >= 34;
-        const sSpeed = pipeBefore ? 22.0 : inOceanSub ? 24.0 : inDeepLakeSub ? 21.0 : inSecondarySub ? 17.5 : 19.0;
+        const sSpeed = pipeBefore
+          ? 22.0
+          : vs.pos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ
+          ? 36.0
+          : inOceanSub
+          ? 24.0
+          : inDeepLakeSub
+          ? 22.0
+          : inSecondarySub
+          ? 17.5
+          : 19.0;
         if (pipeBefore) {
           vs.pos.x += worldDx * sSpeed * dt;
           vs.pos.z += worldDz * sSpeed * dt;
@@ -5032,14 +5281,22 @@ export class DamEngine {
           const seabedY = this.world.getTerrainHeight(vs.pos.x, vs.pos.z) + 1.4;
           vs.pos.y = THREE.MathUtils.clamp(vs.pos.y + ascend * 14.0 * dt, seabedY, OCEAN_WATER_SURFACE_Y - 0.6);
         } else if (inDeepLakeSub) {
-          const maxLakeSubY = Math.max(44, this.world.expansion.upperCatchmentWater.position.y - 0.8);
-          vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * sSpeed * dt, DEEP_LAKE_BOUNDS.minX + 6, DEEP_LAKE_BOUNDS.maxX - 6);
-          vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * sSpeed * dt, DEEP_LAKE_BOUNDS.minZ + 6, DEEP_LAKE_BOUNDS.maxZ - 2);
-          const bedY = Math.max(12.0, this.world.getTerrainHeight(vs.pos.x, vs.pos.z) + 2.4);
-          vs.pos.y = THREE.MathUtils.clamp(vs.pos.y + ascend * 14.0 * dt, bedY, maxLakeSubY);
+          const tierBounds = getSubterraneanFloorAndBounds(vs.pos.x, vs.pos.y, vs.pos.z);
+          vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * sSpeed * dt, tierBounds.minX, tierBounds.maxX);
+          vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * sSpeed * dt, tierBounds.minZ, tierBounds.maxZ);
+          const refreshedBounds = getSubterraneanFloorAndBounds(vs.pos.x, vs.pos.y, vs.pos.z);
+          const maxLakeSubY =
+            vs.pos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ
+              ? PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY - 0.8
+              : vs.pos.y > 4.0
+              ? Math.max(44, this.world.expansion.upperCatchmentWater.position.y - 0.8)
+              : refreshedBounds.ceilingY - 1.5;
+          const bedY = refreshedBounds.floorY + 2.4;
+          const vertSpd = vs.pos.y < -36 ? 30.0 : 16.0;
+          vs.pos.y = THREE.MathUtils.clamp(vs.pos.y + ascend * vertSpd * dt, bedY, maxLakeSubY);
           this.inConduitPipe = this.stepConduitContainment(vs.pos, 0, false, moveGuide);
         } else if (inSecondarySub) {
-          const maxSecX = vs.pos.z < 205 ? 92 : 140;
+          const maxSecX = vs.pos.z < 205 ? 10.5 : 140;
           const minSecX = vs.pos.z < 205 ? -114 : -150;
           vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * sSpeed * dt, minSecX, maxSecX);
           vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * sSpeed * dt, 34, 995);
@@ -5061,35 +5318,146 @@ export class DamEngine {
           this.notifyConduitTransit(this.inConduitPipe, this.clock.getElapsedTime());
         }
         vs.speedKmh = Math.round(len * sSpeed * 3.6);
-      } else if (vType === 'boat') {
+      } else if (this.isBoatVehicle(vType)) {
         const boatPipeBefore = this.stepConduitContainment(vs.pos, dt, false, moveGuide);
-        const bSpeed = boatPipeBefore ? 20.0 : sprinting ? 26.0 : 18.0;
+        const dyn = this.boatDynamics[vType];
+        const throttleInput = -moveZ; // W (+1) / S (-1)
+        const steerInput = -moveX;    // A (+1 left) / D (-1 right)
         if (boatPipeBefore) {
-          vs.pos.x += worldDx * bSpeed * dt;
-          vs.pos.z += worldDz * bSpeed * dt;
+          const pipeSpd = 21.0;
+          vs.pos.x += worldDx * pipeSpd * dt;
+          vs.pos.z += worldDz * pipeSpd * dt;
           vs.pos.y += ascend * 12.0 * dt;
           this.inConduitPipe = this.stepConduitContainment(vs.pos, 0, false, moveGuide) ?? boatPipeBefore;
           this.notifyConduitTransit(this.inConduitPipe, this.clock.getElapsedTime());
+          dyn.speedMs = pipeSpd * len;
+          dyn.rollRad = THREE.MathUtils.damp(dyn.rollRad, 0, 8, dt);
+          dyn.pitchRad = THREE.MathUtils.damp(dyn.pitchRad, 0, 8, dt);
         } else {
           this.inConduitPipe = null;
-          if (vs.pos.z <= -420) {
-            vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * bSpeed * dt, DEEP_LAKE_BOUNDS.minX + 6, DEEP_LAKE_BOUNDS.maxX - 6);
-            vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * bSpeed * dt, DEEP_LAKE_BOUNDS.minZ + 6, DEEP_LAKE_BOUNDS.maxZ - 2);
-            vs.pos.y = this.world.expansion.upperCatchmentWater.position.y + 0.25;
-          } else if (vs.pos.z < -42) {
-            vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * bSpeed * dt, -120, 220);
-            vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * bSpeed * dt, -242, -48);
-            vs.pos.y = this.world.upperWaterMesh.position.y + 0.25;
+          const maxFwd = sprinting ? 31.0 : 21.5;
+          const maxRev = -10.5;
+          const targetSpd =
+            throttleInput > 0.05
+              ? throttleInput * maxFwd
+              : throttleInput < -0.05
+              ? throttleInput * Math.abs(maxRev)
+              : 0;
+          const accelRate = Math.abs(targetSpd) > Math.abs(dyn.speedMs) ? 3.2 : 2.1;
+          dyn.speedMs = THREE.MathUtils.damp(dyn.speedMs, targetSpd, accelRate, dt);
+          if (Math.abs(dyn.speedMs) < 0.08 && Math.abs(throttleInput) < 0.05) dyn.speedMs = 0;
+
+          // Proportional rudder turn rate (keeps crisp dock turning even at low throttle)
+          const speedFactor = THREE.MathUtils.clamp(Math.abs(dyn.speedMs) / 8.0, 0.42, 1.15);
+          const turnDir = dyn.speedMs < -0.4 ? -1 : 1;
+          const turnRate = 1.95 * speedFactor;
+          vs.yaw += steerInput * turnRate * turnDir * dt;
+
+          // Banking roll & planing pitch
+          const targetRoll = -steerInput * THREE.MathUtils.clamp(Math.abs(dyn.speedMs) / 22.0, 0.0, 1.0) * 0.24;
+          const targetPitch = -THREE.MathUtils.clamp(dyn.speedMs / 28.0, -0.3, 1.0) * 0.095;
+          dyn.rollRad = THREE.MathUtils.damp(dyn.rollRad, targetRoll, 7, dt);
+          dyn.pitchRad = THREE.MathUtils.damp(dyn.pitchRad, targetPitch, 6, dt);
+
+          const fwdX = Math.sin(vs.yaw);
+          const fwdZ = Math.cos(vs.yaw);
+          const stepX = fwdX * dyn.speedMs * dt;
+          const stepZ = fwdZ * dyn.speedMs * dt;
+
+          const getZoneBounds = (zCoord: number) => {
+            if (vType === 'boat_deep_lake') {
+              return {
+                minX: DEEP_LAKE_BOUNDS.minX + 6,
+                maxX: DEEP_LAKE_BOUNDS.maxX - 6,
+                minZ: DEEP_LAKE_BOUNDS.minZ + 6,
+                maxZ: DEEP_LAKE_BOUNDS.maxZ - 3,
+              };
+            }
+            if (vType === 'boat_primary') {
+              return { minX: -120, maxX: 256, minZ: -242, maxZ: -48 };
+            }
+            if (vType === 'boat_ocean') {
+              return { minX: -305, maxX: 305, minZ: OCEAN_Z_MIN + 2, maxZ: 995 };
+            }
+            return {
+              minX: zCoord < 205 ? -125 : -152,
+              maxX: zCoord < 205 ? 10.5 : 265,
+              minZ: -5.2,
+              maxZ: 426,
+            };
+          };
+
+          const bounds = getZoneBounds(vs.pos.z);
+          const candX = THREE.MathUtils.clamp(vs.pos.x + stepX, bounds.minX, bounds.maxX);
+          const candZ = THREE.MathUtils.clamp(vs.pos.z + stepZ, bounds.minZ, bounds.maxZ);
+          const surfY = this.getLocalWaterSurfaceY(vs.pos.x, vs.pos.y, vs.pos.z);
+
+          const isNavigableWater = (tx: number, tz: number) => {
+            const localSurf = this.getLocalWaterSurfaceY(tx, surfY, tz);
+            const terrainY = this.world.getTerrainHeight(tx, tz);
+            if (terrainY >= localSurf - 0.35) return false;
+            const checkY = localSurf + 0.55;
+            return (
+              !this.hitsWall(tx, checkY, tz) &&
+              !this.hitsWall(tx + 1.2, checkY, tz) &&
+              !this.hitsWall(tx - 1.2, checkY, tz) &&
+              !this.hitsWall(tx, checkY, tz + 1.2) &&
+              !this.hitsWall(tx, checkY, tz - 1.2)
+            );
+          };
+
+          if (isNavigableWater(candX, vs.pos.z)) {
+            vs.pos.x = candX;
           } else {
-            vs.pos.z = THREE.MathUtils.clamp(vs.pos.z + worldDz * bSpeed * dt, -8, 420);
-            const boatMinX = vs.pos.z < 205 ? -114 : -150;
-            const boatMaxX = vs.pos.z < 205 ? 92 : 140;
-            vs.pos.x = THREE.MathUtils.clamp(vs.pos.x + worldDx * bSpeed * dt, boatMinX, boatMaxX);
-            vs.pos.y = this.floodSurgeY + 0.25;
+            dyn.speedMs *= 0.85;
           }
+          if (isNavigableWater(vs.pos.x, candZ)) {
+            vs.pos.z = candZ;
+          } else {
+            dyn.speedMs *= 0.85;
+          }
+
+          const finalSurfY = this.getLocalWaterSurfaceY(vs.pos.x, vs.pos.y, vs.pos.z);
+          const waveBob =
+            Math.sin(vs.pos.x * 0.14 + vs.pos.z * 0.11 + this.clock.getElapsedTime() * 2.6) * 0.08 +
+            Math.min(0.18, Math.abs(dyn.speedMs) * 0.006);
+          vs.pos.y = finalSurfY + 0.08 + waveBob;
           this.inConduitPipe = this.stepConduitContainment(vs.pos, 0, false, moveGuide);
+
+          // Bow spray & stern rooster-tail droplets (pre-allocated pool, zero-GC)
+          const absSpd = Math.abs(dyn.speedMs);
+          if (absSpd > 4.2 && this.frameCount % (this.graphics.realisticMode ? 2 : 4) === 0) {
+            const sternX = vs.pos.x - fwdX * 3.3;
+            const sternZ = vs.pos.z - fwdZ * 3.3;
+            this.emitSplash(
+              sternX,
+              finalSurfY + 0.25,
+              sternZ,
+              sprinting ? 4 : 2,
+              2.6,
+              3.2 + absSpd * 0.14,
+              0.9,
+              -fwdZ * (absSpd * 0.25),
+              finalSurfY - 0.05
+            );
+            if (absSpd > 11.0) {
+              const bowX = vs.pos.x + fwdX * 2.8;
+              const bowZ = vs.pos.z + fwdZ * 2.8;
+              this.emitSplash(
+                bowX,
+                finalSurfY + 0.22,
+                bowZ,
+                2,
+                4.2,
+                2.8,
+                1.4,
+                0,
+                finalSurfY - 0.05
+              );
+            }
+          }
         }
-        vs.speedKmh = Math.round(len * bSpeed * 3.6);
+        vs.speedKmh = Math.round(Math.abs(dyn.speedMs) * 3.6);
       } else {
         this.inConduitPipe = null;
         const baseSpd = vType === 'atv' ? (sprinting ? 29 : 21) : vType === 'truck' ? (sprinting ? 24 : 18) : vType === 'excavator' ? 12 : 14;
@@ -5106,7 +5474,7 @@ export class DamEngine {
         vs.speedKmh = Math.round(len * baseSpd * 3.6);
       }
 
-      if (len > 0.08) {
+      if (len > 0.08 && !this.isBoatVehicle(vType)) {
         const targetYaw = Math.atan2(worldDx, worldDz);
         let diff = targetYaw - vs.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -5138,16 +5506,28 @@ export class DamEngine {
     const playerMoveGuide = { dx: worldDx, dy: verticalSteer, dz: worldDz, ascend: wantAscend, descend: wantDescend };
     const activePipeBefore = this.stepConduitContainment(this.playerPos, dt, true, playerMoveGuide);
 
+    const inPrimordialArea = this.playerPos.z <= -870;
+    const subTierBounds = inPrimordialArea
+      ? getSubterraneanFloorAndBounds(this.playerPos.x, this.playerPos.y, this.playerPos.z)
+      : null;
     const minBoundX =
       this.playerPos.z >= OCEAN_Z_MIN - 20
         ? -310
+        : subTierBounds
+        ? subTierBounds.minX
         : this.playerPos.z < -420
         ? DEEP_LAKE_BOUNDS.minX - 2
         : -154;
-    const maxBoundX = this.playerPos.z >= OCEAN_Z_MIN - 20 ? 310 : 228;
+    const maxBoundX =
+      this.playerPos.z >= OCEAN_Z_MIN - 20
+        ? 310
+        : subTierBounds
+        ? subTierBounds.maxX
+        : 228;
+    const minBoundZ = subTierBounds ? subTierBounds.minZ : DEEP_LAKE_BOUNDS.minZ + 2;
     const maxBoundZ = this.playerPos.z >= OCEAN_Z_MIN - 20 ? 995 : 430;
     const nextX = THREE.MathUtils.clamp(this.playerPos.x + worldDx * speed * dt, minBoundX, maxBoundX);
-    const nextZ = THREE.MathUtils.clamp(this.playerPos.z + worldDz * speed * dt, DEEP_LAKE_BOUNDS.minZ + 2, maxBoundZ);
+    const nextZ = THREE.MathUtils.clamp(this.playerPos.z + worldDz * speed * dt, minBoundZ, maxBoundZ);
 
     // Check Gorge Landslide Road Blockage
     const slideBlockX =
@@ -5193,9 +5573,12 @@ export class DamEngine {
     );
     this.onLadder = Boolean(nearLadder && (climbingUp || climbingDown || this.playerPos.y > nearLadder.minY + 0.35));
 
-    // Check Ground Height & Water Swimming Buoyancy across Lower Basin, Primary Reservoir, Lake, Conduit Pipes & Flooded EMV Tunnel
+    // Check Ground Height & Water Swimming Buoyancy across Lower Basin, Primary Reservoir, Lake, Primordial Expanse, Conduit Pipes & Flooded EMV Tunnel
     const groundY = this.world.getGroundHeight(this.playerPos.x, this.playerPos.y, this.playerPos.z);
-    const lakeSurfaceY = this.world.expansion.upperCatchmentWater.position.y;
+    const lakeSurfaceY =
+      this.playerPos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ
+        ? PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY
+        : this.world.expansion.upperCatchmentWater.position.y;
     const primaryReservoirSurfaceY = this.world.upperWaterMesh.position.y;
     const secondaryReservoirSurfaceY = this.world.secondaryWaterMesh.position.y;
     const inTunnelFlood =
@@ -5206,30 +5589,36 @@ export class DamEngine {
       this.hydro.level330.tunnelFloodDepth > 0.7 &&
       this.playerPos.y <= 2.0 + this.hydro.level330.tunnelFloodDepth;
     const inLakeSwim =
-      this.playerPos.z <= DEEP_LAKE_BOUNDS.maxZ &&
-      this.playerPos.z >= DEEP_LAKE_BOUNDS.minZ &&
-      this.playerPos.x > DEEP_LAKE_BOUNDS.minX &&
-      this.playerPos.x < DEEP_LAKE_BOUNDS.maxX &&
+      ((this.playerPos.z <= DEEP_LAKE_BOUNDS.maxZ &&
+        this.playerPos.z >= DEEP_LAKE_BOUNDS.minZ &&
+        this.playerPos.x > DEEP_LAKE_BOUNDS.minX &&
+        this.playerPos.x < DEEP_LAKE_BOUNDS.maxX &&
+        (this.playerPos.y < 6.0 || groundY < lakeSurfaceY - 0.35)) ||
+        (this.playerPos.z <= -340 && this.playerPos.y < 6.0) ||
+        (this.playerPos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ && groundY < lakeSurfaceY - 0.35)) &&
       this.playerPos.y <= lakeSurfaceY + 0.35;
     const inPrimaryReservoirSwim =
       this.playerPos.z < -49 &&
       this.playerPos.z > -245 &&
       this.playerPos.x > -125 &&
       this.playerPos.x < 228 &&
+      groundY < primaryReservoirSurfaceY - 0.35 &&
       this.playerPos.y <= primaryReservoirSurfaceY + 0.35;
     const inSecondaryReservoirSwim =
-      this.playerPos.z >= 36 &&
+      this.playerPos.z >= -5.8 &&
       this.playerPos.z < 205 &&
       this.playerPos.x > -130 &&
-      this.playerPos.x < 110 &&
+      this.playerPos.x < 12 &&
+      groundY < secondaryReservoirSurfaceY - 0.35 &&
       this.playerPos.y <= secondaryReservoirSurfaceY + 0.35;
     const inOceanSwim =
       this.playerPos.z >= OCEAN_Z_MIN &&
+      groundY < OCEAN_WATER_SURFACE_Y - 0.35 &&
       this.playerPos.y <= OCEAN_WATER_SURFACE_Y + 0.35;
     const inLowerBasin =
-      ((this.playerPos.z >= 205 && this.playerPos.z < 430) || (this.playerPos.z >= -8 && this.playerPos.z < 36)) &&
+      (((this.playerPos.z >= 205 && this.playerPos.z < 430) || (this.playerPos.z >= -5.8 && this.playerPos.z < 36 && this.playerPos.x < 12)) &&
         groundY < -0.5 &&
-        this.playerPos.y <= Math.max(0.35, this.floodSurgeY + 0.35) ||
+        this.playerPos.y <= Math.max(0.35, this.floodSurgeY + 0.35)) ||
       (this.floodSurgeY > 0.8 && this.playerPos.y <= this.floodSurgeY + 0.25 && this.playerPos.z > -32 && this.playerPos.z < 120);
 
     const activePipeAfter = this.stepConduitContainment(this.playerPos, 0, true, playerMoveGuide);
@@ -5295,21 +5684,30 @@ export class DamEngine {
       this.jetpackFuel = Math.min(100, this.jetpackFuel + 15 * dt);
     } else if (inWaterBasin) {
       // Full 3D Underwater Dive & Neutral-Buoyancy Depth Control (Space/Up ascends, Shift/C/Down dives to seabed)
-      const diveBedY =
-        inLakeSwim || inPrimaryReservoirSwim || inSecondaryReservoirSwim || inOceanSwim
-          ? this.world.getTerrainHeight(this.playerPos.x, this.playerPos.z) + 0.45
-          : groundY;
+      const subTier = inLakeSwim
+        ? getSubterraneanFloorAndBounds(this.playerPos.x, this.playerPos.y, this.playerPos.z)
+        : null;
+      const diveBedY = subTier
+        ? subTier.floorY + 0.85
+        : inPrimaryReservoirSwim || inSecondaryReservoirSwim || inOceanSwim
+        ? this.world.getTerrainHeight(this.playerPos.x, this.playerPos.z) + 0.45
+        : groundY;
       const minSwimY = Math.min(localWaterSurfaceY - 0.5, diveBedY);
+      const diveSpd = subTier && this.playerPos.y < -36 ? 18.0 : 8.8;
       if (wantAscend) {
-        this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, 9.2, 8.5, dt);
+        this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, diveSpd + 0.4, 8.5, dt);
       } else if (wantDescend || this.touchDiveActive) {
-        this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, -8.8, 8.5, dt);
+        this.playerVel.y = THREE.MathUtils.damp(this.playerVel.y, -diveSpd, 8.5, dt);
       } else {
         this.playerVel.y *= Math.exp(-6.2 * dt);
         if (this.playerPos.y > localWaterSurfaceY - 0.9) {
           const surfaceBuoyancy = (localWaterSurfaceY - 0.65 - this.playerPos.y) * 10.0;
           this.playerVel.y += surfaceBuoyancy * dt;
         }
+      }
+      if (subTier && this.playerPos.y < 4.0) {
+        this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, subTier.minX, subTier.maxX);
+        this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, subTier.minZ, subTier.maxZ);
       }
       this.playerPos.y += this.playerVel.y * dt;
       const maxSwimY = wantAscend ? localWaterSurfaceY + 0.25 : localWaterSurfaceY - 0.2;
@@ -5431,7 +5829,7 @@ export class DamEngine {
     if (z < -48 && z > -245 && x > -125 && x < 228) {
       return this.world.upperWaterMesh.position.y;
     }
-    if (z >= -8 && z < 205 && x > -130 && x < 110) {
+    if (z >= -5.8 && z < 205 && x > -130 && x < 12) {
       return this.world.secondaryWaterMesh.position.y;
     }
     if (z >= OCEAN_Z_MIN) {
@@ -5781,7 +6179,12 @@ export class DamEngine {
         THREE.MathUtils.lerp(-140, 56, t)
       );
       _v2.set(-15, THREE.MathUtils.lerp(54, 18, t), THREE.MathUtils.lerp(-38, -14, t));
-      this.camera.position.lerp(_v1, 1 - Math.exp(-3.5 * dt));
+      if (this.snapCameraNextFrame) {
+        this.camera.position.copy(_v1);
+        this.snapCameraNextFrame = false;
+      } else {
+        this.camera.position.lerp(_v1, 1 - Math.exp(-3.5 * dt));
+      }
       this.camera.lookAt(_v2);
       return;
     }
@@ -5790,7 +6193,12 @@ export class DamEngine {
       // Scenic alpine & dam panoramic orbit matching the Main Page screenshot
       _v1.set(-48 + Math.sin(elapsed * 0.18) * 14, 34 + Math.cos(elapsed * 0.15) * 3, 72);
       _v2.set(-12, 24, -18);
-      this.camera.position.lerp(_v1, 1 - Math.exp(-3 * dt));
+      if (this.snapCameraNextFrame) {
+        this.camera.position.copy(_v1);
+        this.snapCameraNextFrame = false;
+      } else {
+        this.camera.position.lerp(_v1, 1 - Math.exp(-3 * dt));
+      }
       this.camera.lookAt(_v2);
       return;
     }
@@ -5848,6 +6256,8 @@ export class DamEngine {
       const targetZ = this.rovPos.z + Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch) * camDist;
       const minRovCamY = this.inConduitPipe
         ? this.rovPos.y - 4.0
+        : this.rovPos.y < 6.0 && this.rovPos.z <= -340
+        ? getSubterraneanFloorAndBounds(targetX, this.rovPos.y, targetZ).floorY + 1.1
         : Math.max(1.2, this.world.getTerrainHeight(targetX, targetZ) + 0.9);
       _v1.set(targetX, Math.max(minRovCamY, targetY), targetZ);
       this.camera.position.lerp(_v1, 1 - Math.exp(-12 * dt));
@@ -5893,7 +6303,7 @@ export class DamEngine {
 
     let camDist =
       this.activeVehicle === 'helicopter'
-        ? 17.5
+        ? 15.2
         : this.activeVehicle === 'truck' || this.isSubmarineVehicle(this.activeVehicle)
         ? 13.5
         : this.inVehicle
@@ -5906,7 +6316,7 @@ export class DamEngine {
     } else if (inUndergroundTunnelGallery) {
       camDist = Math.min(camDist, 4.8);
     }
-    const focusY = this.playerPos.y + 1.8;
+    const focusY = this.activeVehicle === 'helicopter' ? this.playerPos.y + 2.35 : this.playerPos.y + 1.8;
     const targetX = this.playerPos.x + Math.sin(this.cameraYaw) * Math.cos(this.cameraPitch) * camDist + shakeX;
     const targetY = focusY + Math.sin(this.cameraPitch) * camDist + shakeY;
     const targetZ = this.playerPos.z + Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch) * camDist;
@@ -5915,11 +6325,25 @@ export class DamEngine {
       ? this.playerPos.y - 4.2
       : inUndergroundTunnelGallery
       ? this.playerPos.y + 0.35
+      : this.activeVehicle === 'helicopter'
+      ? Math.max(1.2 + this.floodSurgeY, this.playerPos.y + 0.95)
+      : this.playerPos.y < 6.0 && this.playerPos.z <= -340
+      ? getSubterraneanFloorAndBounds(targetX, this.playerPos.y, targetZ).floorY + 1.1
+      : this.isBoatVehicle(this.activeVehicle)
+      ? Math.max(
+          this.getLocalWaterSurfaceY(targetX, this.playerPos.y, targetZ) + 0.55,
+          this.world.getTerrainHeight(targetX, targetZ) + 0.75
+        )
       : this.isSwimming || this.isSubmarineVehicle(this.activeVehicle)
       ? Math.max(-48, this.world.getTerrainHeight(targetX, targetZ) + 0.75)
       : 1.2 + this.floodSurgeY;
     _v1.set(targetX, Math.max(minCamY, targetY), targetZ);
-    this.camera.position.lerp(_v1, 1 - Math.exp(-14 * dt));
+    if (this.snapCameraNextFrame || this.camera.position.distanceToSquared(_v1) > 4225) {
+      this.camera.position.copy(_v1);
+      this.snapCameraNextFrame = false;
+    } else {
+      this.camera.position.lerp(_v1, 1 - Math.exp(-14 * dt));
+    }
     _v2.set(this.playerPos.x, this.playerPos.y + 1.65, this.playerPos.z);
     this.camera.lookAt(_v2);
   }
@@ -6080,28 +6504,13 @@ export class DamEngine {
     const torricelliSqrt = Math.sqrt(headRatio);
     this.headFactor = torricelliSqrt;
 
-    // Real Hydroelectric Turbine Discharge (Q_i) & Power Generation (P_i proportional to H * Q_i)
-    let turbineDrain = 0;
     let totalMW = 0;
     for (let i = 0; i < this.turbines.length; i++) {
       const tb = this.turbines[i];
-      if (tb.active && tb.health > 20) {
-        const eff = tb.health / 100;
-        const flowM3s = 28 * eff * torricelliSqrt;
-        turbineDrain += 1.18 * eff * torricelliSqrt;
-        const mw = Math.round(42 * headRatio * torricelliSqrt * eff);
-        tb.powerOutput = mw;
-        tb.rpm = Math.round(280 + 90 * torricelliSqrt * eff);
-        tb.flowM3s = Number(flowM3s.toFixed(1));
-        totalMW += mw;
-        // Overpressure cavitation wear on bearings near critical crest threshold
-        if (this.previewStage === 'playing' && this.waterLevel >= this.criticalLevel - 16) {
-          tb.health = Math.max(21, tb.health - dt * 0.45);
-        }
-      } else {
-        tb.powerOutput = 0;
-        tb.rpm = 0;
-        tb.flowM3s = 0;
+      if (tb.health <= 20) {
+        tb.jammed = true;
+      } else if (!tb.jammed) {
+        tb.jammed = false;
       }
     }
 
@@ -6260,13 +6669,11 @@ export class DamEngine {
       );
 
       if (this.manualDestruction.active && this.manualDestruction.phase === 'countdown') {
-        // Keep Primary Dam turbines jammed by raiders throughout the countdown
+        // Keep Primary Dam turbines jammed by raiders throughout the countdown (smooth spin-down to JAMMED stop)
         this.hydro.primaryDam.turbines.forEach((pt) => {
           pt.active = false;
-          pt.health = 15;
-          pt.rpm = 0;
-          pt.flowM3s = 0;
-          pt.powerOutput = 0;
+          pt.jammed = true;
+          pt.health = Math.min(pt.health, 15);
         });
 
         this.waterLevel = Math.max(this.waterLevel, mdEvents.targetWaterLevel);
@@ -6717,6 +7124,7 @@ export class DamEngine {
         this.turbines.forEach((t) => {
           t.health = 100;
           t.active = true;
+          t.jammed = false;
           t.underAttack = false;
         });
 
@@ -6825,89 +7233,114 @@ export class DamEngine {
       }
     }
 
-    // Update Turbines: OFF = completely stationary & ZERO water release jet!
-    // ON = centered hydraulic ejection velocity & flow intensity driven by Torricelli head pressure!
+    // Update Turbines (5-state physics: RUNNING, SHUTTING_DOWN, STOPPED, JAMMED, RESTARTING)
+    // Stopped/Jammed rotors remain strictly stationary; jets/boils/wakes/splashes smoothly decay to zero.
     const turbineFlowArr = this.waterUniforms.uTurbineFlow.value;
     let totalDischargeFlow = 0;
     this.world.turbines.forEach((tv, idx) => {
       const st = this.turbines[idx];
       const jet = this.world.turbineJets[idx];
       const jetUniList = this.world.turbineJetUniforms[idx];
-      if (st.active && st.health > 20) {
-        const eff = st.health / 100;
-        const flowMag = (0.58 + 0.52 * torricelliSqrt) * eff;
-        totalDischargeFlow += flowMag;
-        tv.blades.rotation.z += dt * (4.2 + torricelliSqrt * 2.8) * (0.35 + 0.65 * eff);
-        tv.coreLight?.color.setHex(0x38bdf8);
-        if (tv.coreLight) tv.coreLight.intensity = 3.2 + flowMag * 1.4;
-        (tv.coreMesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
-        (tv.coreSprite.material as THREE.SpriteMaterial).color.setHex(0x38bdf8);
-        (tv.coreSprite.material as THREE.SpriteMaterial).opacity = 0.72 + Math.min(0.24, flowMag * 0.16);
-        if (jet) {
-          jet.visible = true;
-          const jRad = 0.94 + 0.16 * flowMag + Math.sin(elapsed * 18 + idx * 1.3) * 0.035;
-          jet.scale.set(jRad, 1, 1 + 0.06 * flowMag);
-          const boilRing = this.world.secondaryBoilRings[idx] ?? jet.children[2];
+      const boilRing = this.world.secondaryBoilRings[idx] ?? jet?.children[2];
+      const wakeFan = this.world.secondaryWakeFans[idx];
+
+      const spinRatio = st.rpmRatio ?? (st.active && st.health > 20 ? 1 : 0);
+      const flowRatio = st.flowRatio ?? spinRatio;
+      const fxRatio = st.effectIntensity ?? flowRatio;
+      const status =
+        st.status ??
+        (st.jammed || st.health <= 20 ? 'JAMMED' : st.active ? 'RUNNING' : 'STOPPED');
+      const eff = Math.max(0.25, st.health / 100);
+      const baseFlowMag = (0.58 + 0.52 * torricelliSqrt) * eff;
+      const flowMag = baseFlowMag * flowRatio;
+      const fxFlowMag = baseFlowMag * fxRatio;
+      totalDischargeFlow += flowMag;
+
+      if (spinRatio > 0.001) {
+        tv.blades.rotation.z += dt * (4.2 + torricelliSqrt * 2.8) * (0.35 + 0.65 * eff) * spinRatio;
+      }
+
+      const coreHex =
+        status === 'RUNNING'
+          ? 0x38bdf8
+          : status === 'RESTARTING'
+          ? 0x34d399
+          : status === 'SHUTTING_DOWN'
+          ? 0xf59e0b
+          : status === 'JAMMED'
+          ? 0xef4444
+          : 0x475569;
+      const spriteOp =
+        status === 'RUNNING'
+          ? 0.72 + Math.min(0.24, flowMag * 0.16)
+          : status === 'RESTARTING' || status === 'SHUTTING_DOWN'
+          ? 0.28 + spinRatio * 0.45
+          : status === 'JAMMED'
+          ? 0.36
+          : 0.14;
+      tv.coreLight?.color.setHex(coreHex);
+      if (tv.coreLight) {
+        tv.coreLight.intensity = spinRatio > 0.001 ? 1.0 + spinRatio * (2.2 + flowMag * 1.4) : status === 'JAMMED' ? 1.4 : 0.45;
+      }
+      (tv.coreMesh.material as THREE.MeshBasicMaterial).color.setHex(coreHex);
+      (tv.coreSprite.material as THREE.SpriteMaterial).color.setHex(coreHex);
+      (tv.coreSprite.material as THREE.SpriteMaterial).opacity = spriteOp;
+
+      if (jet) {
+        const showEffects = fxRatio > 0.015;
+        jet.visible = showEffects;
+        if (boilRing) boilRing.visible = showEffects;
+        if (wakeFan) wakeFan.visible = showEffects;
+        if (showEffects) {
+          const jRad = (0.42 + 0.58 * fxRatio) * (0.94 + 0.16 * fxFlowMag + Math.sin(elapsed * 18 + idx * 1.3) * 0.03 * fxRatio);
+          jet.scale.set(jRad, 0.55 + 0.45 * fxRatio, 0.6 + 0.4 * fxRatio + 0.06 * fxFlowMag);
           if (boilRing) {
             boilRing.position.y = this.floodSurgeY + 0.28;
-            const bScale = 0.85 + 0.32 * flowMag + Math.sin(elapsed * 9.5 + idx * 1.1) * 0.05;
+            const bScale = (0.38 + 0.62 * fxRatio) * (0.85 + 0.32 * fxFlowMag + Math.sin(elapsed * 9.5 + idx * 1.1) * 0.05 * fxRatio);
             boilRing.scale.set(bScale, bScale, 1);
           }
-          const wakeFan = this.world.secondaryWakeFans[idx];
           if (wakeFan) {
             wakeFan.position.y = this.floodSurgeY + 0.26;
-            wakeFan.scale.set(0.85 + 0.25 * flowMag, 1, 0.78 + 0.34 * flowMag);
+            wakeFan.scale.set((0.4 + 0.6 * fxRatio) * (0.85 + 0.25 * fxFlowMag), 1, (0.35 + 0.65 * fxRatio) * (0.78 + 0.34 * fxFlowMag));
           }
-          if (this.frameCount % 4 === idx % 4) {
+          if (fxRatio > 0.12 && this.frameCount % 4 === idx % 4) {
+            const burstA = Math.max(1, Math.round((this.graphics.realisticMode ? 2 : 1) * fxRatio));
+            const burstB = Math.max(1, Math.round((this.graphics.realisticMode ? 3 : 2) * fxRatio));
             this.emitSplash(
               this.world.turbineXs[idx],
               7.2,
               -1.6,
-              this.graphics.realisticMode ? 2 : 1,
-              2.4,
+              burstA,
+              2.4 * (0.4 + 0.6 * fxRatio),
               1.9,
               1.2,
-              3.6 * flowMag,
+              3.6 * fxFlowMag,
               this.floodSurgeY - 0.35
             );
             this.emitSplash(
               this.world.turbineXs[idx],
               this.floodSurgeY + 0.24,
               5.0,
-              this.graphics.realisticMode ? 3 : 2,
-              3.6,
-              4.2 * (0.75 + 0.35 * flowMag),
+              burstB,
+              3.6 * (0.4 + 0.6 * fxRatio),
+              4.2 * (0.45 + 0.65 * fxFlowMag),
               1.2,
-              3.4 * flowMag
+              3.4 * fxFlowMag
             );
           }
         }
-        if (jetUniList) {
-          for (const u of jetUniList) {
-            u.uTime.value = elapsed;
-            u.uFlowIntensity.value = flowMag;
-            u.uLightningFlash.value = this.lightningFlash;
-          }
-        }
-        turbineFlowArr[idx] = flowMag;
-      } else {
-        // Turbine OFF: blades completely still, no centered water jet released
-        tv.coreLight?.color.setHex(0xf97316);
-        if (tv.coreLight) tv.coreLight.intensity = 1.8;
-        (tv.coreMesh.material as THREE.MeshBasicMaterial).color.setHex(0x9a3412);
-        (tv.coreSprite.material as THREE.SpriteMaterial).color.setHex(0xf97316);
-        (tv.coreSprite.material as THREE.SpriteMaterial).opacity = 0.3;
-        if (jet) jet.visible = false;
-        if (jetUniList) {
-          for (const u of jetUniList) {
-            u.uFlowIntensity.value = 0;
-          }
-        }
-        turbineFlowArr[idx] = 0;
       }
+      if (jetUniList) {
+        for (const u of jetUniList) {
+          u.uTime.value = elapsed;
+          u.uFlowIntensity.value = fxRatio > 0.015 ? fxFlowMag : 0;
+          u.uLightningFlash.value = this.lightningFlash;
+        }
+      }
+      turbineFlowArr[idx] = flowMag;
     });
     this.waterUniforms.uDischargeGlow.value = totalDischargeFlow / 5;
-    this.world.dischargeLight.intensity = 5.0 + (totalDischargeFlow / 5) * 24.0;
+    this.world.dischargeLight.intensity = 2.0 + (totalDischargeFlow / 5) * 26.0;
 
     // Update Colossal Dual Cup-Shaped Overflow Spillways, Middle Outlet Tunnels & Reservoir Plunge Jets
     updateMorningGlorySpillway(
@@ -7125,12 +7558,14 @@ export class DamEngine {
     let camSurfY: number | null = null;
     if (camPos.z < -42 && camPos.z > -248 && camPos.x > -125 && camPos.x < 228) {
       camSurfY = this.world.upperWaterMesh.position.y;
-    } else if (camPos.z >= -8 && camPos.z < 205 && camPos.x > -130 && camPos.x < 110) {
+    } else if (camPos.z >= -5.8 && camPos.z < 205 && camPos.x > -130 && camPos.x < 12) {
       camSurfY = this.world.secondaryWaterMesh.position.y;
     } else if (camPos.z >= 205 && camPos.z < 430 && camPos.x > -180 && camPos.x < 170) {
       camSurfY = this.floodSurgeY;
     } else if (camPos.z >= OCEAN_Z_MIN) {
       camSurfY = OCEAN_WATER_SURFACE_Y;
+    } else if (camPos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ) {
+      camSurfY = PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY;
     } else if (
       camPos.z <= DEEP_LAKE_BOUNDS.maxZ &&
       camPos.z >= DEEP_LAKE_BOUNDS.minZ &&
@@ -7165,20 +7600,33 @@ export class DamEngine {
     const fog = this.scene.fog as THREE.FogExp2;
     fog.color.copy(this.baseFogColor).lerp(this._flashColor, flashMix * 0.65);
     const turbNorm = this.ecoMetrics.reefBioState.turbidityNormalized;
-    const surfaceFogDensity = this.weatherState.fogDensity;
+    const inPrimordialDome = camPos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ;
+    const surfaceFogDensity = inPrimordialDome ? 0.00072 : this.weatherState.fogDensity;
     if (this.cameraSubmergeBlend > 0.01) {
+      const inHadalSubterranean = camPos.y < 6.0 && camPos.z <= -340;
+      const inDeepLakeCaveRoute = camPos.z <= -420 && camPos.y >= 6.0;
       this._tmpSubFogColor
         .copy(this._underwaterFogColor)
-        .lerp(this._turbidFogColor, turbNorm);
+        .lerp(this._turbidFogColor, inHadalSubterranean ? 0.08 : turbNorm);
       fog.color.lerp(this._tmpSubFogColor, this.cameraSubmergeBlend * 0.92);
+      const baseUnderDensity = inPrimordialDome
+        ? 0.0014
+        : inHadalSubterranean
+        ? 0.0024
+        : inDeepLakeCaveRoute
+        ? 0.0085
+        : 0.022 + turbNorm * 0.032;
       const targetDensity = THREE.MathUtils.lerp(
         surfaceFogDensity,
-        0.022 + turbNorm * 0.032,
+        baseUnderDensity,
         this.cameraSubmergeBlend
       );
       fog.density = targetDensity;
     } else {
       fog.density = surfaceFogDensity;
+      if (inPrimordialDome) {
+        fog.color.setHex(0x091322);
+      }
     }
 
     this.visionModeBlend = THREE.MathUtils.damp(
@@ -7205,9 +7653,16 @@ export class DamEngine {
       this.monitors.update(this.latestTelemetry ?? this.buildTelemetrySnapshot(), elapsed);
     }
 
-    // Update Ambience Audio
-    const primaryActiveCount = this.hydro.primaryDam.turbines.filter((t) => t.active).length;
-    this.sound.updateAmbience(activeCount, this.weatherState.effectiveRainEnabled, isCrit, primaryActiveCount);
+    // Update Ambience Audio continuously from live turbine spin ratios (fades to zero when all stop)
+    const secSpinSum = this.turbines.reduce(
+      (s, t) => s + (t.rpmRatio ?? (t.active && t.health > 20 ? 1 : 0)),
+      0
+    );
+    const primSpinSum = this.hydro.primaryDam.turbines.reduce(
+      (s, t) => s + (t.rpmRatio ?? (t.active && t.health > 20 ? 1 : 0)),
+      0
+    );
+    this.sound.updateAmbience(secSpinSum, this.weatherState.effectiveRainEnabled, isCrit, primSpinSum);
 
     // Timers
     if (this.alertTimer > 0) {
@@ -7514,6 +7969,7 @@ export class DamEngine {
         if (tb) {
           tb.health = Math.max(0, tb.health - dmg);
           tb.active = tb.health > 20;
+          if (tb.health <= 20) tb.jammed = true;
           tb.underAttack = true;
         }
       },
@@ -7531,6 +7987,7 @@ export class DamEngine {
         if (tb) {
           tb.health = Math.min(100, tb.health + amount);
           tb.active = tb.health > 20;
+          if (tb.health > 20) tb.jammed = false;
           tb.underAttack = false;
         }
       },
@@ -7544,6 +8001,7 @@ export class DamEngine {
         if (tb) {
           tb.health = Math.max(0, tb.health - 55);
           tb.active = tb.health > 20;
+          if (tb.health <= 20) tb.jammed = true;
           tb.underAttack = true;
         }
         this.damIntegrity = Math.max(0, this.damIntegrity - 6);
@@ -7643,22 +8101,23 @@ export class DamEngine {
       if (hm.uniforms?.uTime) hm.uniforms.uTime.value = elapsed;
     }
 
-    // Emit realistic 3D water splashes strictly centered on each active turbine's plunge point (x = tx, z = +5.0)
+    // Emit realistic 3D water splashes proportional to live turbine effectIntensity (stops completely at zero)
     const splashStep = this.graphics.realisticMode ? 2 : 5;
     if (this.frameCount % splashStep === 0) {
       const dropBatch = this.graphics.realisticMode ? 4 : 1;
       for (let i = 0; i < this.world.turbineXs.length; i++) {
         const tb = this.turbines[i];
-        if (tb?.active && tb.health > 20) {
+        const fx = tb ? (tb.effectIntensity ?? (tb.active && tb.health > 20 ? 1 : 0)) : 0;
+        if (fx > 0.06) {
           this.emitSplash(
             this.world.turbineXs[i],
             this.floodSurgeY + 0.28,
             5.0,
-            dropBatch,
-            2.6,
-            (this.graphics.realisticMode ? 6.2 : 4.4) * (0.75 + 0.3 * this.headFactor),
+            Math.max(1, Math.round(dropBatch * fx)),
+            2.6 * (0.4 + 0.6 * fx),
+            (this.graphics.realisticMode ? 6.2 : 4.4) * (0.35 + 0.7 * fx) * (0.75 + 0.3 * this.headFactor),
             0.75,
-            3.2 * this.headFactor
+            3.2 * this.headFactor * fx
           );
         }
       }
@@ -7675,29 +8134,34 @@ export class DamEngine {
       this.emitSplash(rx, ry, rz, 4, 2.6, 3.6, 1.4, 0, ry - 0.35);
     }
 
-    // Subtle breathing motion & flow-reactive scaling on Secondary turbine plunge & nozzle mist sprites
+    // Subtle breathing motion & gradual flow-reactive scaling on Secondary turbine plunge & nozzle mist sprites
     for (let i = 0; i < this.world.mistSprites.length; i++) {
       const sp = this.world.mistSprites[i];
       if (i < 5) {
         const tb = this.turbines[i];
-        const isRunning = Boolean(tb?.active && tb.health > 20);
-        const eff = isRunning ? tb.health / 100 : 0;
-        const flowMag = isRunning ? (0.58 + 0.52 * this.headFactor) * eff : 0;
-        sp.visible = isRunning;
+        const fx = tb ? (tb.effectIntensity ?? (tb.active && tb.health > 20 ? 1 : 0)) : 0;
+        const eff = tb ? Math.max(0.25, tb.health / 100) : 0;
+        const flowMag = (0.58 + 0.52 * this.headFactor) * eff * fx;
+        const showMist = fx > 0.015;
+        sp.visible = showMist;
         const nsp = this.world.secondaryNozzleMistSprites[i];
         if (nsp) {
-          nsp.visible = isRunning;
-          if (isRunning) {
-            nsp.position.y = 6.4 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24;
-            const ns = 5.6 + flowMag * 2.4 + Math.sin(elapsed * 3.5 + i) * 0.35;
+          nsp.visible = showMist;
+          if (showMist) {
+            nsp.position.y = 6.4 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24 * fx;
+            const ns = 2.8 + 2.8 * fx + flowMag * 2.4 + Math.sin(elapsed * 3.5 + i) * 0.35 * fx;
             nsp.scale.set(ns * 1.25, ns * 0.85, 1);
             (nsp.material as THREE.SpriteMaterial).opacity =
-              (this.graphics.realisticMode ? 0.30 : 0.14) + flowMag * 0.08;
+              ((this.graphics.realisticMode ? 0.30 : 0.14) + flowMag * 0.08) * fx;
           }
         }
         if (!sp.visible) continue;
-        const mScale = 12.0 + flowMag * 6.5;
+        sp.position.y = this.floodSurgeY + 1.9 + Math.sin(elapsed * 1.4 + i) * 0.25 * fx;
+        const mScale = 6.0 + 6.0 * fx + flowMag * 6.5;
         sp.scale.set(mScale * 1.4, mScale * 0.78, 1);
+        const baseOp = (this.graphics.realisticMode ? 0.36 : 0.14) * fx;
+        (sp.material as THREE.SpriteMaterial).opacity = baseOp + Math.sin(elapsed * 2.0 + i * 0.8) * 0.04 * fx;
+        continue;
       }
       sp.position.y = this.floodSurgeY + (i === 5 ? 2.0 : 1.9) + Math.sin(elapsed * 1.4 + i) * 0.25;
       const baseOp = this.graphics.realisticMode ? 0.36 : 0.14;
@@ -7795,10 +8259,11 @@ export class DamEngine {
       this.sparkInst.instanceMatrix.needsUpdate = true;
     }
 
-    // Gentle boat bobbing on waves (follows live downstream flood surge level)
+    // Gentle boat bobbing on real local water surface
     for (let idx = 0; idx < this.world.boats.length; idx++) {
       const boat = this.world.boats[idx];
-      boat.position.y = this.floodSurgeY + 0.08 + Math.sin(elapsed * 2.2 + idx * 1.4) * 0.09;
+      const surf = this.getLocalWaterSurfaceY(boat.position.x, 0, boat.position.z);
+      boat.position.y = surf + 0.08 + Math.sin(elapsed * 2.2 + idx * 1.4) * 0.09;
       boat.rotation.z = Math.sin(elapsed * 1.8 + idx) * 0.03;
     }
 
@@ -7968,7 +8433,7 @@ export class DamEngine {
 
     exp.primaryAlarmBeacon.rotation.y += dt * (this.hydro.primaryDam.alarmActive ? 9.5 : 1.5);
 
-    // Primary Dam 5 Front-Mounted Secondary-Dam Style Hydro Turbines (PT-1..PT-5)
+    // Primary Dam 5 Front-Mounted Secondary-Dam Style Hydro Turbines (PT-1..PT-5) — 5-State Continuous Physics
     const pTurbs = this.hydro.primaryDam.turbines;
     const primaryXs = [-29, -19, -9, 1, 11];
     const primFlowArr = this.waterUniforms.uPrimaryTurbineFlow.value;
@@ -7983,73 +8448,100 @@ export class DamEngine {
       const core = exp.primaryTurbineCores[i];
       const ptFlowU = exp.primaryTurbineFlowUniforms[i];
       const ptJetUnis = exp.primaryTurbineJetUniforms[i];
-      const isRunning = Boolean(pt && pt.active && pt.health > 20 && pt.flowM3s > 0.15);
-      const flowMag = isRunning ? THREE.MathUtils.clamp(pt.flowM3s / 2.6, 0.45, 1.25) : 0.0;
+      const boilRing = exp.primaryBoilRings[i];
+      const wakeFan = exp.primaryWakeFans[i];
+
+      const spinRatio = pt?.rpmRatio ?? (pt && pt.active && pt.health > 20 && pt.flowM3s > 0.15 ? 1 : 0);
+      const flowRatio = pt?.flowRatio ?? spinRatio;
+      const fxRatio = pt?.effectIntensity ?? flowRatio;
+      const status =
+        pt?.status ??
+        (pt?.jammed || (pt?.health ?? 0) <= 20 ? 'JAMMED' : pt?.active ? 'RUNNING' : 'STOPPED');
+      const flowMag = flowRatio > 0.01 ? THREE.MathUtils.clamp((pt.flowM3s || 2.8 * flowRatio) / 2.6, 0.05, 1.25) : 0.0;
+      const fxFlowMag = fxRatio > 0.015 ? Math.max(flowMag, 0.35 * fxRatio) : 0.0;
       totalPrimDischargeFlow += flowMag;
       primFlowArr[i] = flowMag;
       if (ptFlowU) {
         ptFlowU.uTime.value = elapsed;
-        ptFlowU.uFlow.value = isRunning ? THREE.MathUtils.clamp(pt.flowM3s / 2.8, 0.25, 1.0) : 0.0;
+        ptFlowU.uFlow.value = flowRatio > 0.01 ? THREE.MathUtils.clamp(flowRatio * 0.95, 0.02, 1.0) : 0.0;
       }
-      if (rotor && isRunning) {
-        rotor.rotation.z += dt * (4.2 + (pt.rpm / 60) * 1.1);
+      if (rotor && spinRatio > 0.001) {
+        rotor.rotation.z += dt * (2.6 + (pt.rpm / 60) * 1.15) * spinRatio;
       }
+      const coreHex =
+        status === 'RUNNING'
+          ? 0x38bdf8
+          : status === 'RESTARTING'
+          ? 0x34d399
+          : status === 'SHUTTING_DOWN'
+          ? 0xf59e0b
+          : status === 'JAMMED'
+          ? 0xef4444
+          : 0x475569;
       if (core) {
-        (core.material as THREE.MeshBasicMaterial).color.setHex(isRunning ? 0x38bdf8 : 0x9a3412);
+        (core.material as THREE.MeshBasicMaterial).color.setHex(coreHex);
       }
       if (tv?.coreSprite) {
-        (tv.coreSprite.material as THREE.SpriteMaterial).color.setHex(isRunning ? 0x38bdf8 : 0xf97316);
-        (tv.coreSprite.material as THREE.SpriteMaterial).opacity = isRunning ? 0.72 + Math.min(0.24, flowMag * 0.16) : 0.3;
+        (tv.coreSprite.material as THREE.SpriteMaterial).color.setHex(coreHex);
+        (tv.coreSprite.material as THREE.SpriteMaterial).opacity =
+          status === 'RUNNING'
+            ? 0.72 + Math.min(0.24, flowMag * 0.16)
+            : status === 'RESTARTING' || status === 'SHUTTING_DOWN'
+            ? 0.28 + spinRatio * 0.45
+            : status === 'JAMMED'
+            ? 0.36
+            : 0.14;
       }
+      const showFx = fxRatio > 0.015;
+      if (boilRing) boilRing.visible = showFx;
+      if (wakeFan) wakeFan.visible = showFx;
       if (jet) {
-        jet.visible = isRunning;
-        if (isRunning) {
-          const jRad = 0.94 + 0.16 * flowMag + Math.sin(elapsed * 18 + i * 1.3) * 0.035;
-          jet.scale.set(jRad, 1, 1 + 0.08 * flowMag);
-          const boilRing = exp.primaryBoilRings[i];
+        jet.visible = showFx;
+        if (showFx) {
+          const jRad = (0.42 + 0.58 * fxRatio) * (0.94 + 0.16 * fxFlowMag + Math.sin(elapsed * 18 + i * 1.3) * 0.03 * fxRatio);
+          jet.scale.set(jRad, 0.55 + 0.45 * fxRatio, 0.6 + 0.4 * fxRatio + 0.08 * fxFlowMag);
           if (boilRing) {
             boilRing.position.y = primTailraceY + 0.28;
-            const bScale = 0.85 + 0.32 * flowMag + Math.sin(elapsed * 9.5 + i * 1.1) * 0.05;
+            const bScale = (0.38 + 0.62 * fxRatio) * (0.85 + 0.32 * fxFlowMag + Math.sin(elapsed * 9.5 + i * 1.1) * 0.05 * fxRatio);
             boilRing.scale.set(bScale, bScale, 1);
           }
-          const wakeFan = exp.primaryWakeFans[i];
           if (wakeFan) {
             wakeFan.position.y = primTailraceY + 0.26;
-            wakeFan.scale.set(0.85 + 0.25 * flowMag, 1, 0.78 + 0.34 * flowMag);
+            wakeFan.scale.set((0.4 + 0.6 * fxRatio) * (0.85 + 0.25 * fxFlowMag), 1, (0.35 + 0.65 * fxRatio) * (0.78 + 0.34 * fxFlowMag));
           }
-          if (this.frameCount % splashStep === 0) {
+          if (fxRatio > 0.12 && this.frameCount % splashStep === 0) {
             this.emitSplash(
               primaryXs[i],
               86.4,
               -376.4,
-              this.graphics.realisticMode ? 2 : 1,
-              2.4,
+              Math.max(1, Math.round((this.graphics.realisticMode ? 2 : 1) * fxRatio)),
+              2.4 * (0.4 + 0.6 * fxRatio),
               1.9,
               1.2,
-              3.8 * flowMag,
+              3.8 * fxFlowMag,
               primTailraceY - 0.35
             );
             this.emitSplash(
               primaryXs[i],
               primTailraceY + 0.28,
               -373.3,
-              primDropBatch,
-              3.4,
-              (this.graphics.realisticMode ? 6.8 : 4.8) * (0.75 + 0.35 * flowMag),
+              Math.max(1, Math.round(primDropBatch * fxRatio)),
+              3.4 * (0.4 + 0.6 * fxRatio),
+              (this.graphics.realisticMode ? 6.8 : 4.8) * (0.38 + 0.65 * fxRatio),
               1.1,
-              3.4 * flowMag,
+              3.4 * fxFlowMag,
               primTailraceY - 0.45
             );
-          } else if (this.frameCount % 5 === i) {
+          } else if (fxRatio > 0.18 && this.frameCount % 5 === i) {
             this.emitSplash(
               primaryXs[i],
               primTailraceY + 0.18,
               -368.5,
-              2,
-              3.8,
-              3.4,
+              1,
+              3.8 * (0.4 + 0.6 * fxRatio),
+              3.4 * fxRatio,
               1.4,
-              2.6 * flowMag,
+              2.6 * fxFlowMag,
               primTailraceY - 0.45
             );
           }
@@ -8058,17 +8550,26 @@ export class DamEngine {
       if (ptJetUnis) {
         for (const u of ptJetUnis) {
           u.uTime.value = elapsed;
-          u.uFlowIntensity.value = flowMag;
+          u.uFlowIntensity.value = showFx ? fxFlowMag : 0;
           u.uLightningFlash.value = this.lightningFlash;
         }
       }
     }
     this.waterUniforms.uPrimaryDischargeGlow.value = totalPrimDischargeFlow / 5;
-    exp.primaryDischargeLight.intensity = 6.0 + (totalPrimDischargeFlow / 5) * 24.0;
+    exp.primaryDischargeLight.intensity = 2.0 + (totalPrimDischargeFlow / 5) * 26.0;
 
     const riverFlowNorm = THREE.MathUtils.clamp(this.hydro.connectingRiverBuffer / 22, 0.2, 1.5);
     const resSurfaceY = this.world.upperWaterMesh.position.y;
-    const riverPitch = -Math.PI / 2 + Math.atan2(79.2 - resSurfaceY, 132);
+    for (let wi = 0; wi < this.world.waterfallBoilRings.length; wi++) {
+      this.world.waterfallBoilRings[wi].position.y = resSurfaceY + 0.14;
+      const wUni = this.world.waterfallBoilUniforms[wi];
+      if (wUni) {
+        wUni.uTime.value = elapsed;
+        wUni.uFlowIntensity.value = 0.65 + riverFlowNorm * 0.25;
+        wUni.uLightningFlash.value = this.lightningFlash;
+      }
+    }
+    const riverPitch = -Math.PI / 2 + Math.atan2(80.0 - resSurfaceY, 116.5);
     for (let s = 0; s < exp.connectingRiverMeshes.length; s++) {
       const rm = exp.connectingRiverMeshes[s];
       if (s === 0) {
@@ -8079,8 +8580,8 @@ export class DamEngine {
         const segIdx = s - 1;
         rm.rotation.x = riverPitch;
         rm.position.y =
-          THREE.MathUtils.lerp(79.2, resSurfaceY, (segIdx + 0.5) / 6) +
-          Math.sin(elapsed * 3.0 + segIdx) * 0.06 * riverFlowNorm;
+          THREE.MathUtils.lerp(80.0, resSurfaceY, (segIdx + 0.5) / 6) +
+          Math.sin(elapsed * 3.0 + segIdx) * 0.04 * riverFlowNorm;
       }
     }
 
@@ -8107,29 +8608,33 @@ export class DamEngine {
       );
     }
 
-    // Dynamic breathing motion & flow-reactive scaling on Primary turbine plunge & nozzle mist sprites
+    // Dynamic breathing motion & gradual flow-reactive scaling on Primary turbine plunge & nozzle mist sprites
     for (let i = 0; i < exp.primaryMistSprites.length; i++) {
       const sp = exp.primaryMistSprites[i];
       if (i < 5) {
         const pt = pTurbs[i];
-        const isRunning = Boolean(pt && pt.active && pt.health > 20 && pt.flowM3s > 0.15);
-        const flowMag = isRunning ? THREE.MathUtils.clamp(pt.flowM3s / 2.6, 0.45, 1.25) : 0.0;
-        sp.visible = isRunning;
+        const fx = pt ? (pt.effectIntensity ?? (pt.active && pt.health > 20 ? 1 : 0)) : 0;
+        const flowMag = fx > 0.015 ? THREE.MathUtils.clamp((pt.flowM3s || 2.8 * fx) / 2.6, 0.2, 1.25) * fx : 0.0;
+        const showMist = fx > 0.015;
+        sp.visible = showMist;
         const nsp = exp.primaryNozzleMistSprites[i];
         if (nsp) {
-          nsp.visible = isRunning;
-          if (isRunning) {
-            nsp.position.y = 86.4 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24;
-            const ns = 5.6 + flowMag * 2.4 + Math.sin(elapsed * 3.5 + i) * 0.35;
+          nsp.visible = showMist;
+          if (showMist) {
+            nsp.position.y = 86.4 + Math.sin(elapsed * 2.2 + i * 1.3) * 0.24 * fx;
+            const ns = 2.8 + 2.8 * fx + flowMag * 2.4 + Math.sin(elapsed * 3.5 + i) * 0.35 * fx;
             nsp.scale.set(ns * 1.25, ns * 0.85, 1);
             (nsp.material as THREE.SpriteMaterial).opacity =
-              (this.graphics.realisticMode ? 0.3 : 0.14) + flowMag * 0.08;
+              ((this.graphics.realisticMode ? 0.3 : 0.14) + flowMag * 0.08) * fx;
           }
         }
         if (!sp.visible) continue;
-        sp.position.y = primTailraceY + 1.9 + Math.sin(elapsed * 1.4 + i) * 0.28;
-        const mScale = 12.0 + flowMag * 6.5;
+        sp.position.y = primTailraceY + 1.9 + Math.sin(elapsed * 1.4 + i) * 0.28 * fx;
+        const mScale = 6.0 + 6.0 * fx + flowMag * 6.5;
         sp.scale.set(mScale * 1.4, mScale * 0.78, 1);
+        const baseOp = (this.graphics.realisticMode ? 0.38 : 0.15) * fx;
+        (sp.material as THREE.SpriteMaterial).opacity = baseOp + Math.sin(elapsed * 2.0 + i * 0.8) * 0.04 * fx;
+        continue;
       } else {
         sp.visible = this.hydro.primaryDam.gorgeBypassFlowM3s > 0.15;
         if (!sp.visible) continue;
@@ -8177,20 +8682,20 @@ export class DamEngine {
       u.uLightningFlash.value = this.lightningFlash;
     }
 
-    // Secondary Dam Penstock & Generator Pipe Hall acrylic sight-glass uniforms
-    let activeSecTurbines = 0;
+    // Secondary Dam Penstock & Generator Pipe Hall acrylic sight-glass uniforms (gradual decay to 0)
+    let secFlowSum = 0;
     for (let i = 0; i < this.world.penstockFlowUniforms.length; i++) {
       const tb = this.turbines[i];
       const u = this.world.penstockFlowUniforms[i];
-      const running = Boolean(tb && tb.active && tb.health > 20);
-      if (running) activeSecTurbines++;
+      const flowRatio = tb ? (tb.flowRatio ?? (tb.active && tb.health > 20 ? 1 : 0)) : 0;
+      secFlowSum += flowRatio;
       u.uTime.value = elapsed;
-      u.uFlow.value = running ? THREE.MathUtils.clamp(tb.flowM3s / 12.0, 0.25, 1.0) : 0.0;
+      u.uFlow.value = flowRatio > 0.01 ? THREE.MathUtils.clamp((tb.flowM3s || 9.0) / 12.0 * flowRatio, 0.02, 1.0) : 0.0;
     }
     for (let i = 0; i < this.world.pipeHallFlowUniforms.length; i++) {
       const u = this.world.pipeHallFlowUniforms[i];
       u.uTime.value = elapsed;
-      u.uFlow.value = THREE.MathUtils.clamp(activeSecTurbines / 5 * 0.65 + this.hydro.level330.totalDischargeM3s / 12, 0.05, 1.0);
+      u.uFlow.value = THREE.MathUtils.clamp((secFlowSum / 5) * 0.65 + this.hydro.level330.totalDischargeM3s / 12, 0.0, 1.0);
     }
 
     // Level-330 EMV Handwheels, Rising Threaded Stems, Pipe Vibration, Sight-Glasses & Downstream Outlet Jets
@@ -8284,14 +8789,49 @@ export class DamEngine {
       }
     }
 
-    // Sync Vehicle Fleet 3D Transforms, Helicopter Rotors, Security/Shelter Doors, Schooling Fish & X-Ray Section Colors
+    // Sync Vehicle Fleet 3D Transforms, Speed Boat Wakes/Props, Helicopter Rotors & Doors
     const fac = this.world.facilities;
-    (['truck', 'forklift', 'excavator', 'helicopter', 'submarine', 'submarine_deep', 'submarine_secondary', 'boat'] as const).forEach((vt) => {
+    (['truck', 'forklift', 'excavator', 'helicopter', 'submarine', 'submarine_deep', 'submarine_secondary', 'boat', 'boat_primary', 'boat_deep_lake', 'boat_ocean'] as const).forEach((vt) => {
       const grp = fac.fleetGroups[vt];
       const st = this.vehicleStates[vt];
       if (grp && st) {
-        grp.position.copy(st.pos);
-        grp.rotation.y = st.yaw;
+        if (this.isBoatVehicle(vt)) {
+          const dyn = this.boatDynamics[vt];
+          const surf = this.getLocalWaterSurfaceY(st.pos.x, st.pos.y, st.pos.z);
+          if (this.activeVehicle !== vt) {
+            st.speedKmh = 0;
+            dyn.speedMs = 0;
+            dyn.rollRad = THREE.MathUtils.damp(dyn.rollRad, Math.sin(elapsed * 1.7 + st.pos.x) * 0.03, 5, dt);
+            dyn.pitchRad = THREE.MathUtils.damp(dyn.pitchRad, Math.cos(elapsed * 1.4 + st.pos.z) * 0.02, 5, dt);
+            st.pos.y = surf + 0.08 + Math.sin(elapsed * 2.1 + st.pos.x * 0.15) * 0.07;
+          }
+          grp.position.copy(st.pos);
+          grp.rotation.order = 'YXZ';
+          grp.rotation.y = st.yaw;
+          grp.rotation.x = dyn.pitchRad;
+          grp.rotation.z = dyn.rollRad;
+          const props = grp.userData.props as THREE.Group[] | undefined;
+          if (props) {
+            const propSpin = (0.8 + st.speedKmh * 0.65) * dt;
+            for (let pi = 0; pi < props.length; pi++) {
+              props[pi].rotation.z += propSpin * (pi === 0 ? 1 : -1);
+            }
+          }
+          const wakeGroup = grp.userData.wakeGroup as THREE.Group | undefined;
+          const wakeMat = grp.userData.wakeMat as THREE.MeshBasicMaterial | undefined;
+          if (wakeGroup && wakeMat) {
+            const activeWake = st.speedKmh > 2;
+            wakeGroup.visible = activeWake;
+            if (activeWake) {
+              const wScale = THREE.MathUtils.clamp(st.speedKmh / 65, 0.3, 1.85);
+              wakeGroup.scale.set(0.75 + wScale * 0.55, 1, 0.6 + wScale * 1.25 + Math.sin(elapsed * 14) * 0.08);
+              wakeMat.opacity = THREE.MathUtils.clamp(0.18 + wScale * 0.42, 0.15, 0.72);
+            }
+          }
+        } else {
+          grp.position.copy(st.pos);
+          grp.rotation.y = st.yaw;
+        }
       }
     });
     const heliSpinSpd =
@@ -8418,9 +8958,13 @@ export class DamEngine {
     this.oceanEco.update(dt, elapsed, activeProbePos, mobileMode);
 
     this.world.deepLake.update(elapsed, this.camera.position, deepLakeSurfaceY);
+    this.world.vortarixIsland.update(elapsed);
+    const chernobogFear = this.aetherChernobog.getFearSource();
     const activePrimaryTurbineRatio =
-      this.hydro.primaryDam.turbines.filter((t) => t.active && t.health > 10).length /
-      Math.max(1, this.hydro.primaryDam.turbines.length);
+      this.hydro.primaryDam.turbines.reduce(
+        (sum, t) => sum + THREE.MathUtils.clamp(t.effectIntensity ?? (t.active && t.health > 10 ? 1 : 0), 0, 1),
+        0
+      ) / Math.max(1, this.hydro.primaryDam.turbines.length);
     const acousticEvents = this.fortyCreatures.update({
       dt,
       elapsed,
@@ -8429,10 +8973,16 @@ export class DamEngine {
       playerPos: this.playerPos,
       playerMovingSpeed: this.currentPlayerMoveSpeed,
       boatActive:
-        this.activeVehicle === 'boat' ||
+        this.isBoatVehicle(this.activeVehicle) ||
         this.vehicleStates.boat.speedKmh > 1 ||
+        this.vehicleStates.boat_primary.speedKmh > 1 ||
+        this.vehicleStates.boat_deep_lake.speedKmh > 1 ||
         (inPrimaryBounds && activeProbePos.y >= this.world.upperWaterMesh.position.y - 2.5 && this.currentPlayerMoveSpeed > 5),
-      boatSpeedKmh: this.vehicleStates.boat.speedKmh,
+      boatSpeedKmh: Math.max(
+        this.vehicleStates.boat.speedKmh,
+        this.vehicleStates.boat_primary.speedKmh,
+        this.vehicleStates.boat_deep_lake.speedKmh
+      ),
       deepLakeWaterY: deepLakeSurfaceY,
       primaryWaterY: this.world.upperWaterMesh.position.y,
       secondaryWaterY: this.world.secondaryWaterMesh.position.y,
@@ -8445,6 +8995,7 @@ export class DamEngine {
       isStorm: this.weatherState.telemetry.stormActive || this.weatherState.condition === 'rain',
       adaptiveScale: this.renderScale,
       mobileMode,
+      chernobog: chernobogFear,
       conduitTransfer: {
         enabled: true,
         lakeCupFlowM3s: this.hydro.primaryDam.lakeCupFlowM3s,
@@ -8497,6 +9048,7 @@ export class DamEngine {
         probeInDeepLake: probeInTiamatZone,
         visionModeActive: this.aquaticVisionMode,
         acousticTestBoost: this.tiamatAcousticBoost,
+        chernobog: chernobogFear,
         conduitTransfer: {
           enabled: true,
           lakeCupFlowM3s: this.hydro.primaryDam.lakeCupFlowM3s,
@@ -8519,6 +9071,103 @@ export class DamEngine {
       this.fortyCreatures.deepLakeManager.creatures
     );
     this.tiamatAcousticBoost = false;
+
+    const prevChernDiscovered = this.lastChernobogResult.discovered;
+    const prevChernAwake = this.lastChernobogResult.awakened;
+    this.lastChernobogResult = this.aetherChernobog.update(
+      {
+        dt,
+        elapsed,
+        probePos: activeProbePos,
+        deepLakeWaterY: deepLakeSurfaceY,
+        primaryWaterY: this.world.upperWaterMesh.position.y,
+        secondaryWaterY: this.world.secondaryWaterMesh.position.y,
+        visionModeActive: this.aquaticVisionMode,
+        conduitTransfer: {
+          enabled: true,
+          lakeCupFlowM3s: this.hydro.primaryDam.lakeCupFlowM3s,
+          primaryCupFlowM3s: this.hydro.morningGlory.flowRateM3s,
+          lakeCupCenter: this.world.morningGlory.conduits[0].funnelCenter,
+          lakeOutletPos: this.world.morningGlory.conduits[0].outletPos,
+          lakeCurve: this.world.morningGlory.lakeConduitCurve,
+          primaryCupCenter: this.world.morningGlory.conduits[1].funnelCenter,
+          primaryOutletPos: this.world.morningGlory.conduits[1].outletPos,
+          primaryCurve: this.world.morningGlory.primaryConduitCurve,
+          onChernobogTransited: (fromZone, toZone, dir) => {
+            const zName = (z: 'deep_lake' | 'primary_reservoir' | 'secondary_reservoir') =>
+              z === 'deep_lake' ? 'Deep Lake' : z === 'primary_reservoir' ? 'Primary Reservoir' : 'Secondary Reservoir';
+            this.showAlert(`AETHER-CHERNOBOG SHRANK & TRANSITED 29m CUP CONDUIT (${dir === 1 ? 'OPEN→EXIT' : 'EXIT→OPEN'}) → ${zName(toZone)}!`);
+          },
+        },
+      },
+      this.fortyCreatures.deepLakeManager.creatures
+    );
+    if (!prevChernDiscovered && this.lastChernobogResult.discovered && !this.lastChernobogResult.awakened) {
+      this.sound.playSonarPing();
+      this.showAlert('COLOSSAL UNKNOWN TITAN DISCOVERED AT 150,000 FT — TABLET DOSSIER UNLOCKED!');
+      this.pushRadio('OPS', 'HADAL-DISCOVERY', 'Manual deep dive confirmed a colossal dormant thermonuclear titan in the 150,000-ft cavern. Dossier Screen 23 unlocked.');
+    }
+    if (!prevChernAwake && this.lastChernobogResult.awakened) {
+      this.sound.playTiamatInfrasound(5.0, 0.95);
+      this.seismicShake = Math.max(this.seismicShake, 0.72);
+      this.showAlert('AETHER-CHERNOBOG AWAKENED AT 150,000 FT — ALL RESERVOIR CREATURES FLEEING!');
+      this.pushRadio('OPS', 'HADAL-ALERT', '150,000-ft Hadal Sovereign Aether-Chernobog awakened! Magneto-Plasma Barrier & Cherenkov core surging.');
+    }
+    this.world.hadalCavern.update(elapsed, this.camera.position, this.lastChernobogResult.cherenkovOutputPct / 100);
+    this.world.primordialExpanse.update(elapsed, this.camera.position);
+
+    // Step VORAXIS — THE CATACLYSMIC APEX (2x Chernobog, 15-state AI, 12 abilities, drains & forces Chernobog retreat on awakening!)
+    const prevVoraxisDiscovered = this.lastVoraxisResult.discovered;
+    const prevVoraxisAwake = this.lastVoraxisResult.awakened;
+    this.lastVoraxisResult = this.voraxis.update(
+      {
+        dt,
+        elapsed,
+        probePos: activeProbePos,
+        probeSpeed: this.currentPlayerMoveSpeed,
+        visionModeActive: this.aquaticVisionMode,
+        chernobogAwakened: this.aetherChernobog.state.awakened,
+        chernobogInRetreat: Boolean(this.aetherChernobog.state.voraxisSuppressedRetreat),
+      },
+      this.camera.position
+    );
+    if (this.lastVoraxisResult.drainChernobogNow) {
+      this.aetherChernobog.forceDrainAndRetreat();
+      this.showAlert('VORAXIS AWAKENED! CHERNOBOG DRAINED ENERGYLESS & FORCED BACK TO 150,000-FT CAVERN!');
+      this.pushRadio(
+        'OPS',
+        'APEX-ALERT',
+        'Cataclysmic Apex VORAXIS intercepted Aether-Chernobog! Null-Core Shield drained Chernobog to 0% energy and forced retreat.'
+      );
+    }
+    if (!prevVoraxisDiscovered && this.lastVoraxisResult.discovered) {
+      this.sound.playVoraxisSoundEvent('predator_sonar');
+      this.showAlert('COLOSSAL UNKNOWN TITAN VORAXIS DISCOVERED IN PRIMORDIAL EXPANSE!');
+    }
+    if (!prevVoraxisAwake && this.lastVoraxisResult.awakened && !this.lastVoraxisResult.drainChernobogNow) {
+      this.showAlert('VORAXIS — THE CATACLYSMIC APEX HAS AWAKENED!');
+    }
+    for (let s = 0; s < this.lastVoraxisResult.triggeredSounds.length; s++) {
+      this.sound.playVoraxisSoundEvent(this.lastVoraxisResult.triggeredSounds[s]);
+    }
+    if (this.lastVoraxisResult.cameraShake > 0) {
+      this.seismicShake = Math.max(this.seismicShake, this.lastVoraxisResult.cameraShake);
+    }
+    if (activeProbePos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ) {
+      const pv = this.lastVoraxisResult.pushVector;
+      if (this.isSubmarineVehicle(this.activeVehicle) && this.activeVehicle) {
+        this.vehicleStates[this.activeVehicle].pos.x += pv.x * dt;
+        this.vehicleStates[this.activeVehicle].pos.y += pv.y * dt;
+        this.vehicleStates[this.activeVehicle].pos.z += pv.z * dt;
+      } else if (!this.inVehicle) {
+        this.playerPos.x += pv.x * dt;
+        this.playerPos.z += pv.z * dt;
+      }
+      if (this.lastVoraxisResult.playerDamageDelta > 0 && this.previewStage === 'playing') {
+        this.health = Math.max(10, this.health - this.lastVoraxisResult.playerDamageDelta * 0.45);
+      }
+    }
+
     if (this.lastTiamatResult.intakeStrikeDelta > 0 && this.previewStage === 'playing') {
       this.damIntegrity = Math.max(12, this.damIntegrity - this.lastTiamatResult.intakeStrikeDelta * 0.45);
       this.seismicShake = Math.max(this.seismicShake, 0.55);
@@ -8698,10 +9347,31 @@ export class DamEngine {
       },
       {
         id: 'boat',
-        name: 'Emergency Rescue Boat',
+        name: 'Secondary / Downstream Speed Boat',
         status: this.activeVehicle === 'boat' ? 'OPERATING' : 'PARKED',
-        location: 'Giant Downstream Water Bodies',
+        location: 'Secondary Reservoir & Downstream Basin',
         speedKmh: this.vehicleStates.boat.speedKmh,
+      },
+      {
+        id: 'boat_primary',
+        name: 'Primary Reservoir Speed Boat',
+        status: this.activeVehicle === 'boat_primary' ? 'OPERATING' : 'PARKED',
+        location: 'Primary Reservoir Jetty',
+        speedKmh: this.vehicleStates.boat_primary.speedKmh,
+      },
+      {
+        id: 'boat_deep_lake',
+        name: 'Deep Lake Speed Boat',
+        status: this.activeVehicle === 'boat_deep_lake' ? 'OPERATING' : 'PARKED',
+        location: 'Deep Lake North Crest Jetty',
+        speedKmh: this.vehicleStates.boat_deep_lake.speedKmh,
+      },
+      {
+        id: 'boat_ocean',
+        name: 'Marine Ocean Interceptor Boat',
+        status: this.activeVehicle === 'boat_ocean' ? 'OPERATING' : 'PARKED',
+        location: 'Marine Ocean Coastal Pier',
+        speedKmh: this.vehicleStates.boat_ocean.speedKmh,
       },
     ];
 
@@ -8771,10 +9441,21 @@ export class DamEngine {
         lastAnnouncement: this.lastAnnouncement,
         radioFeed: this.radioFeed,
       },
-      underwater: {
-        oxygenPct: Math.round(this.oxygenPct),
-        waterPressureBar: Number((1.0 + underDepth * 0.1).toFixed(2)),
-        depthM: Number(underDepth.toFixed(1)),
+      underwater: (() => {
+        const probePos = this.rovPiloting
+          ? this.rovPos
+          : this.isSubmarineVehicle(this.activeVehicle)
+          ? this.getActiveSubmarinePos()
+          : this.playerPos;
+        const inDeepZone = probePos.z <= -340;
+        const lakeSurf = this.world.expansion.upperCatchmentWater.position.y;
+        const deepProf = inDeepZone ? getDeepLakeDepthProfile(probePos.y, lakeSurf, probePos.z) : null;
+        return {
+          oxygenPct: Math.round(this.oxygenPct),
+          waterPressureBar: Number((1.0 + (deepProf ? deepProf.depthM : underDepth) * 0.1).toFixed(2)),
+          depthM: deepProf ? deepProf.depthM : Number(underDepth.toFixed(1)),
+          depthFt: deepProf ? deepProf.depthFt : Math.round(underDepth * 3.28084),
+          depthTierLabel: deepProf?.tierLabel,
         visibilityM: Math.round(
           this.lastPrimaryHazardResult.visibilityOverrideM !== null
             ? this.lastPrimaryHazardResult.visibilityOverrideM
@@ -8797,7 +9478,8 @@ export class DamEngine {
         primaryReservoir: this.ecoMetrics.primaryReservoir,
         secondaryReservoir: this.ecoMetrics.secondaryReservoir,
         foodWeb: this.ecoMetrics.foodWeb,
-      },
+        };
+      })(),
       vehicles: fleet,
       activeVehicle: this.activeVehicle,
       constructedBarriers: builtBarriersCount,
@@ -8851,6 +9533,7 @@ export class DamEngine {
       ammo: this.ammo,
       reserveAmmo: this.reserveAmmo,
       role: this.role,
+      selectedSpawnDam: this.selectedSpawnDam,
       equippedTool: this.equippedTool,
       inventory: [...this.inventory],
       unlockedRoles: [...this.unlockedRoles],
@@ -8999,16 +9682,45 @@ export class DamEngine {
           ? this.getActiveSubmarinePos()
           : this.playerPos
       ),
-      visionMode: {
-        enabled: this.aquaticVisionMode,
-        trackedCount: this.fortyCreatures.getAllCreatures().length + 1,
-        alertCount: this.visionBlipsScratch.filter((b) => b.severity !== 'info').length,
-        nearestTargetLabel:
-          this.visionBlipsScratch.length > 0
-            ? `${this.visionBlipsScratch[0].name} · ${this.visionBlipsScratch[0].distanceM}m`
-            : null,
-        blips: this.visionBlipsScratch.map((b) => ({ ...b })),
-      },
+      aetherChernobog: this.aetherChernobog.getTelemetry(
+        this.rovPiloting
+          ? this.rovPos
+          : this.isSubmarineVehicle(this.activeVehicle)
+          ? this.getActiveSubmarinePos()
+          : this.playerPos,
+        this.world.expansion.upperCatchmentWater.position.y
+      ),
+      voraxis: this.voraxis.getTelemetry(
+        this.rovPiloting
+          ? this.rovPos
+          : this.isSubmarineVehicle(this.activeVehicle)
+          ? this.getActiveSubmarinePos()
+          : this.playerPos
+      ),
+      visionMode: (() => {
+        const probePosV = this.rovPiloting
+          ? this.rovPos
+          : this.isSubmarineVehicle(this.activeVehicle)
+          ? this.getActiveSubmarinePos()
+          : this.playerPos;
+        const senseUnknownInDeepLake =
+          this.aquaticVisionMode && probePosV.z <= -340 && probePosV.y <= 105;
+        const chernTracked = this.aetherChernobog.state.discovered || senseUnknownInDeepLake ? 1 : 0;
+        const voraxisTracked =
+          this.voraxis.state.discovered || (this.aquaticVisionMode && probePosV.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ)
+            ? 1
+            : 0;
+        return {
+          enabled: this.aquaticVisionMode,
+          trackedCount: this.fortyCreatures.getAllCreatures().length + 1 + chernTracked + voraxisTracked,
+          alertCount: this.visionBlipsScratch.filter((b) => b.severity !== 'info').length,
+          nearestTargetLabel:
+            this.visionBlipsScratch.length > 0
+              ? `${this.visionBlipsScratch[0].name} · ${this.visionBlipsScratch[0].distanceM}m`
+              : null,
+          blips: this.visionBlipsScratch.map((b) => ({ ...b })),
+        };
+      })(),
       weaponAnim: {
         reloading: this.reloadTimer > 0,
         reloadProgressPct:
@@ -9150,6 +9862,63 @@ export class DamEngine {
       true
     );
 
+    const cTel = this.aetherChernobog.getTelemetry(
+      probePos,
+      this.world.expansion.upperCatchmentWater.position.y
+    );
+    const senseUnknownInDeep =
+      this.aquaticVisionMode && probePos.z <= -340 && probePos.y <= 105;
+    if (cTel.discovered) {
+      pushBlip(
+        'aether-chernobog',
+        'AETHER-CHERNOBOG [150,000-FT SOVEREIGN]',
+        cTel.currentZone === 'primary_reservoir'
+          ? 'Primary Reservoir'
+          : cTel.currentZone === 'secondary_reservoir'
+          ? 'Secondary Reservoir'
+          : '150,000-ft Hadal Cavern',
+        this.aetherChernobog.rig.root.position,
+        cTel.depthM,
+        cTel.behaviorState.replace(/_/g, ' '),
+        cTel.beamFiring
+          ? 'GAMMA-PLASMA BEAM FIRING'
+          : cTel.barrierActive
+          ? 'HEXAGONAL BARRIER ACTIVE'
+          : 'HADAL DORMANCY',
+        cTel.awakened ? 'critical' : 'warn',
+        true
+      );
+    } else if (senseUnknownInDeep) {
+      pushBlip(
+        'unknown-abyssal-signature',
+        'UNKNOWN ABYSSAL BIO-SIGNATURE',
+        '150,000-ft Subterranean Trench',
+        this.aetherChernobog.rig.root.position,
+        cTel.depthM,
+        'DEEP BIO-RESONANCE',
+        'ANOMALOUS MASS DETECTED — DESCEND TO INVESTIGATE',
+        'warn',
+        true
+      );
+    }
+
+    const vTel = this.voraxis.getTelemetry(probePos);
+    if (vTel.discovered || (this.aquaticVisionMode && probePos.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ)) {
+      pushBlip(
+        'voraxis-apex',
+        'VORAXIS [THE CATACLYSMIC APEX]',
+        'The Primordial Expanse',
+        this.voraxis.rig.root.position,
+        vTel.depthM,
+        vTel.behaviorState.replace(/_/g, ' '),
+        vTel.activeAbilityIds.length > 0
+          ? vTel.activeAbilityIds[0].replace(/_/g, ' ')
+          : `${vTel.realm.toUpperCase()} REALM · ${vTel.energyPct}% EN`,
+        vTel.awakened ? 'critical' : 'warn',
+        true
+      );
+    }
+
     const all = this.fortyCreatures.getAllCreatures();
     for (let i = 0; i < all.length; i++) {
       const c = all[i];
@@ -9207,6 +9976,23 @@ export class DamEngine {
     this.onTelemetry(snap);
   }
 
+  public triggerVoraxisAbility(abilityId: VoraxisAbilityId): boolean {
+    const ok = this.voraxis.triggerAbility(abilityId);
+    if (ok) {
+      if (abilityId === 'SEISMIC_ROAR') this.sound.playVoraxisSoundEvent('seismic_roar');
+      else if (abilityId === 'PREDATOR_SONAR') this.sound.playVoraxisSoundEvent('predator_sonar');
+      else if (abilityId === 'CATACLYSM_PULSE') this.sound.playVoraxisSoundEvent('cataclysm_pulse');
+      else if (abilityId === 'STORM_WINGS' || abilityId === 'THERMAL_FLIGHT') this.sound.playVoraxisSoundEvent('storm_wings');
+      else if (abilityId === 'NULL_CORE_SHIELD') this.sound.playVoraxisSoundEvent('null_shield');
+      else if (abilityId === 'HYDROKINETIC_SURGE' || abilityId === 'ABYSSAL_PRESSURE_CONTROL') this.sound.playVoraxisSoundEvent('hydro_surge');
+      else this.sound.playVoraxisSoundEvent('titan_strike');
+      this.seismicShake = Math.max(this.seismicShake, abilityId === 'CATACLYSM_PULSE' ? 0.9 : 0.42);
+      this.showAlert(`VORAXIS ACTIVATED: ${abilityId.replace(/_/g, ' ')}`);
+      this.emitTelemetry();
+    }
+    return ok;
+  }
+
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
@@ -9252,7 +10038,12 @@ export class DamEngine {
     this.oceanEco.dispose();
     this.fortyCreatures.dispose();
     this.tiamatPrime.dispose();
+    this.aetherChernobog.dispose();
+    this.voraxis.dispose();
     this.world.deepLake.dispose();
+    this.world.vortarixIsland.dispose();
+    this.world.hadalCavern.dispose();
+    this.world.primordialExpanse.dispose();
     this.texLib.dispose();
     this.monitors.dispose();
     this.boltCoreGeo.dispose();

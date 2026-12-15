@@ -32,6 +32,7 @@ export function buildPrimarySpillwayGatesAndDualGalleries(
     darkSteelMat: THREE.Material;
     roadMat: THREE.Material;
     floorTileMat: THREE.Material;
+    waterMaterial?: THREE.Material;
   },
   floors: FloorZone[],
   ramps: RampZone[],
@@ -128,7 +129,10 @@ export function buildPrimarySpillwayGatesAndDualGalleries(
 
   // Divide piers supporting Crest Bridge Deck above the 5 Spillway Bays (Y=92.8..101.0)
   for (const px of pierXs) {
-    addBox(2.4, 8.2, 15.5, px, 96.9, -418.25, cleanConcreteMat, true);
+    addBox(2.4, 8.2, 15.5, px, 96.9, -418.25, cleanConcreteMat, px !== 90);
+    if (px === 90) {
+      walls.push({ minX: 90.0, maxX: 91.2, minY: 92.8, maxY: 101.0, minZ: -426.0, maxZ: -410.5 });
+    }
     addBox(2.6, 0.8, 16.0, px, 100.8, -418.25, darkSteelMat, false);
   }
   addSign(['PRIMARY SPILLWAY BAY', '5 RADIAL TAINTER GATES (PG-SG1..5)'], 14, 1.4, 110, 102.6, -411.4, 0, '#091221', '#facc15');
@@ -136,15 +140,16 @@ export function buildPrimarySpillwayGatesAndDualGalleries(
   // Chute toe plunge apron & cyan discharge illumination for Primary Spillway PG-SG1..5
   const primarySpillwayPool = new THREE.Mesh(
     new THREE.PlaneGeometry(42, 26),
-    new THREE.MeshStandardMaterial({
-      color: 0x064e63,
-      emissive: 0x083344,
-      emissiveIntensity: 0.45,
-      roughness: 0.18,
-      metalness: 0.15,
-      transparent: true,
-      opacity: 0.88,
-    })
+    mats.waterMaterial ??
+      new THREE.MeshStandardMaterial({
+        color: 0x064e63,
+        emissive: 0x083344,
+        emissiveIntensity: 0.45,
+        roughness: 0.18,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.88,
+      })
   );
   primarySpillwayPool.rotation.x = -Math.PI / 2;
   primarySpillwayPool.position.set(110, 74.68, -371.5);

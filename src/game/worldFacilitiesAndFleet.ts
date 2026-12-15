@@ -8,6 +8,7 @@ import {
   WallBox,
 } from './worldBuilder';
 import { CctvCameraPreset, StructuralSectionId, VehicleType } from './types';
+import { createOutboardBoat } from './entities';
 
 export interface ConstructedBarrierSlot {
   id: string;
@@ -316,7 +317,7 @@ export function buildFacilitiesAndFleet(
   addBox(0.6, 6.2, 20.6, 103.2, 11.1, 24.3, cleanConcreteMat, true); // E wall (W face X=76.5 wide open to Treatment road!)
   addBox(27, 0.5, 21, 90, 14.4, 24.3, darkSteelMat, true); // Roof
   // Tool benches & Spare Turbine Shaft props inside Workshop
-  addBox(2.0, 1.1, 8.0, 101.2, 8.55, 19.0, workshopOrangeMat, true);
+  addBox(1.2, 1.1, 8.0, 100.6, 8.55, 19.0, workshopOrangeMat, true);
   const spareShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 5.2, 12), steelMat);
   spareShaft.rotation.z = Math.PI / 2;
   spareShaft.position.set(97.5, 8.65, 29.0);
@@ -466,28 +467,87 @@ export function buildFacilitiesAndFleet(
   // D. Stealth Ducted VTOL Gunship / Hydro Interceptor (Helipad at X=104, Y=8.0, Z=-18)
   const helicopterGroup = new THREE.Group();
   helicopterGroup.position.set(104, 8.0, -18);
-  const hHull = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.65, 5.4), darkSteelMat);
-  hHull.position.y = 1.65;
-  const hNose = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.15, 1.8), cyanGlassMat);
-  hNose.position.set(0, 1.65, 3.0);
-  const hBoom = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.55, 4.8), steelMat);
-  hBoom.position.set(0, 1.85, -4.4);
-  for (const sx of [-1.25, 1.25]) {
-    const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 4.4, 6), steelMat);
+  const vtolBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    roughness: 0.34,
+    metalness: 0.78,
+  });
+  const vtolTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.42,
+    metalness: 0.65,
+  });
+  const vtolIntakeDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x090d14,
+    roughness: 0.55,
+    metalness: 0.72,
+  });
+  const hHull = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.25, 4.9), vtolBodyMat);
+  hHull.position.set(0, 1.52, 0);
+  hHull.castShadow = true;
+  const hSpine = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.42, 3.8), vtolTrimMat);
+  hSpine.position.set(0, 2.28, -0.35);
+  const hNose = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.96, 1.85), cyanGlassMat);
+  hNose.position.set(0, 1.56, 2.65);
+  hNose.rotation.x = 0.22;
+  const hChinSensor = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), darkSteelMat);
+  hChinSensor.position.set(0, 0.88, 2.65);
+  const hBoom = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 4.7), vtolBodyMat);
+  hBoom.position.set(0, 1.82, -4.15);
+  const hTailWing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 0.68), vtolTrimMat);
+  hTailWing.position.set(0, 2.04, -6.0);
+  for (const sx of [-1, 1]) {
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.05, 0.85), vtolBodyMat);
+    fin.position.set(sx * 1.15, 2.48, -6.05);
+    fin.rotation.z = -sx * 0.22;
+    const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 4.3, 8), steelMat);
     skid.rotation.x = Math.PI / 2;
-    skid.position.set(sx, 0.14, 0.3);
-    const wingStub = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.18, 1.3), darkSteelMat);
-    wingStub.position.set(sx * 1.4, 1.9, 0.4);
-    const ductRing = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.1, 8, 16), cyanCoreMat);
-    ductRing.rotation.x = Math.PI / 2;
-    ductRing.position.set(sx * 2.1, 1.9, 0.4);
-    helicopterGroup.add(skid, wingStub, ductRing);
+    skid.position.set(sx * 1.05, 0.14, 0.25);
+    const strutF = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.92, 6), steelMat);
+    strutF.position.set(sx * 0.88, 0.54, 1.35);
+    strutF.rotation.z = sx * 0.36;
+    const strutR = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.92, 6), steelMat);
+    strutR.position.set(sx * 0.88, 0.54, -0.95);
+    strutR.rotation.z = sx * 0.36;
+    const wingStub = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.18, 1.18), vtolBodyMat);
+    wingStub.position.set(sx * 1.48, 1.86, 0.32);
+    const navStrip = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.06, 0.1), cyanCoreMat);
+    navStrip.position.set(sx * 1.48, 1.96, 0.88);
+    // Enclosed ducted fan nacelle (anodized shroud, recessed stator barrel, hub & 4 fan blades)
+    const nacelle = new THREE.Group();
+    nacelle.position.set(sx * 2.55, 1.86, 0.32);
+    const ductBarrel = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.84, 0.84, 0.48, 18, 1, true),
+      vtolTrimMat
+    );
+    const ductInner = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.76, 0.76, 0.46, 18, 1, true),
+      vtolIntakeDarkMat
+    );
+    ductInner.material.side = THREE.BackSide;
+    const ductLip = new THREE.Mesh(new THREE.TorusGeometry(0.8, 0.08, 8, 18), steelMat);
+    ductLip.rotation.x = Math.PI / 2;
+    ductLip.position.y = 0.22;
+    const ductAccent = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.035, 6, 18), cyanCoreMat);
+    ductAccent.rotation.x = Math.PI / 2;
+    const fanHub = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.36, 10), steelMat);
+    const bladeA = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.04, 0.16), darkSteelMat);
+    const bladeB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 1.38), darkSteelMat);
+    const exhaustCone = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 0.55, 10), darkSteelMat);
+    exhaustCone.rotation.x = Math.PI / 2;
+    exhaustCone.position.set(sx * 0.92, 1.84, -2.55);
+    nacelle.add(ductBarrel, ductInner, ductLip, ductAccent, fanHub, bladeA, bladeB);
+    helicopterGroup.add(fin, skid, strutF, strutR, wingStub, navStrip, nacelle, exhaustCone);
   }
-  const heliMainRotor = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.1, 0.38), cyanCoreMat);
-  heliMainRotor.position.set(0, 2.95, 0.2);
-  const heliTailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.7, 0.25), cyanCoreMat);
-  heliTailRotor.position.set(0.35, 2.1, -6.5);
-  helicopterGroup.add(hHull, hNose, hBoom, heliMainRotor, heliTailRotor);
+  const heliMainRotor = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.08, 0.28), steelMat);
+  heliMainRotor.position.set(0, 2.72, 0.2);
+  const crossBlade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 8.8), steelMat);
+  const rotorHub = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.32, 0.36, 10), cyanCoreMat);
+  rotorHub.position.y = -0.1;
+  heliMainRotor.add(crossBlade, rotorHub);
+  const heliTailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.45, 0.22), cyanCoreMat);
+  heliTailRotor.position.set(0.32, 2.02, -6.35);
+  helicopterGroup.add(hHull, hSpine, hNose, hChinSensor, hBoom, hTailWing, heliMainRotor, heliTailRotor);
   scene.add(helicopterGroup);
   dynamicObjects.push(helicopterGroup);
   interactives.push({
@@ -649,28 +709,142 @@ export function buildFacilitiesAndFleet(
     radius: 8.5,
   });
 
-  // F. Downstream Hydrofoil Plasma Rescue Craft (Downstream Boat Dock X=-36, Y=0.25, Z=12)
-  const boatGroup = new THREE.Group();
-  boatGroup.position.set(-36, 0.25, 12);
-  const bHull = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 6.4), darkSteelMat);
-  bHull.position.y = 0.45;
-  const bRail = new THREE.Mesh(new THREE.BoxGeometry(2.72, 0.14, 6.45), cyanCoreMat);
-  bRail.position.y = 0.92;
-  const bCabin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.3, 2.2), steelMat);
-  bCabin.position.set(0, 1.4, 0.4);
-  const bGlass = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.65, 0.15), cyanGlassMat);
-  bGlass.position.set(0, 1.65, 1.5);
-  boatGroup.add(bHull, bRail, bCabin, bGlass);
+  // F. High-Detail Speed Boats Across All Four Navigable Water Bodies
+  const addJettyBox = (
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+    collide = false
+  ) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    scene.add(m);
+    if (collide) {
+      walls.push({
+        minX: x - w / 2,
+        maxX: x + w / 2,
+        minY: y - h / 2,
+        maxY: y + h / 2,
+        minZ: z - d / 2,
+        maxZ: z + d / 2,
+      });
+    }
+    return m;
+  };
+  const jettyDeckMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.78, metalness: 0.12 });
+
+  // F1. Secondary Reservoir & Downstream Basin Speed Boat (Downstream Boat Dock X=-36, Y=0.15, Z=12)
+  const boatGroup = createOutboardBoat(0x0284c7, 0x38bdf8);
+  boatGroup.position.set(-36, 0.15, 12);
+  boatGroup.rotation.y = Math.PI;
   scene.add(boatGroup);
   dynamicObjects.push(boatGroup);
   interactives.push({
     id: 'board_patrol_boat',
-    label: 'Hydrofoil Rescue Craft',
-    actionText: 'Pilot Hydrofoil Rescue Craft (Downstream Basin)',
+    label: 'Secondary / Downstream Speed Boat',
+    actionText: 'Drive Speed Boat (Secondary Reservoir & Downstream Basin)',
     type: 'vehicle',
     extraId: 'boat',
     position: new THREE.Vector3(-36, 1.0, 12),
-    radius: 6.5,
+    radius: 7.5,
+  });
+
+  // F2. Primary Reservoir Speed Boat & Floating Pier (off Gorge Diffuser Deck X=-55..-48.05, Z=-248..-228)
+  addJettyBox(6.95, 0.5, 6.0, -51.52, 61.25, -245.0, steelMat, false);
+  floors.push({ minX: -55.0, maxX: -48.05, minZ: -248.0, maxZ: -242.0, y: 61.5, name: 'Primary Boat Dock Approach' });
+  const primRamp = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.45, 5.2), steelMat);
+  primRamp.position.set(-52.0, 60.05, -240.0);
+  primRamp.rotation.x = 0.56;
+  scene.add(primRamp);
+  ramps.push({ minX: -55.0, maxX: -49.0, minZ: -242.0, maxZ: -238.0, startY: 61.5, endY: 58.6, axis: 'z', name: 'Primary Boat Dock Ramp' });
+  addJettyBox(6.0, 0.6, 10.0, -52.0, 58.3, -233.0, jettyDeckMat, false);
+  floors.push({ minX: -55.0, maxX: -49.0, minZ: -238.0, maxZ: -228.0, y: 58.6, name: 'Primary Reservoir Speed Boat Pier' });
+  for (const px of [-54.6, -49.4]) {
+    for (const pz of [-237.2, -228.8]) {
+      const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 10, 8), darkSteelMat);
+      pile.position.set(px, 55.2, pz);
+      scene.add(pile);
+    }
+  }
+  const primaryBoatGroup = createOutboardBoat(0x0f766e, 0x2dd4bf);
+  primaryBoatGroup.position.set(-59, 58.15, -234);
+  primaryBoatGroup.rotation.y = 0;
+  scene.add(primaryBoatGroup);
+  dynamicObjects.push(primaryBoatGroup);
+  interactives.push({
+    id: 'board_boat_primary',
+    label: 'Primary Reservoir Speed Boat',
+    actionText: 'Drive Primary Reservoir Speed Boat (21 Creatures & Spillway Basin)',
+    type: 'vehicle',
+    extraId: 'boat_primary',
+    position: new THREE.Vector3(-56, 58.8, -234),
+    radius: 8.5,
+  });
+
+  // F3. Deep Lake Speed Boat & North Crest Boarding Jetty (X=-31..-25, Z=-442..-426.05)
+  const deepRamp = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.45, 5.0), steelMat);
+  deepRamp.position.set(-28.0, 99.9, -428.2);
+  deepRamp.rotation.x = -0.45;
+  scene.add(deepRamp);
+  ramps.push({ minX: -31.0, maxX: -25.0, minZ: -430.5, maxZ: -426.0, startY: 98.8, endY: 101.0, axis: 'z', name: 'Deep Lake Boat Jetty Ramp' });
+  addJettyBox(6.0, 0.6, 11.5, -28.0, 98.5, -436.25, jettyDeckMat, false);
+  floors.push({ minX: -31.0, maxX: -25.0, minZ: -442.0, maxZ: -430.5, y: 98.8, name: 'Deep Lake Speed Boat Jetty' });
+  for (const px of [-30.6, -25.4]) {
+    for (const pz of [-431.2, -441.2]) {
+      const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 14, 8), darkSteelMat);
+      pile.position.set(px, 93.8, pz);
+      scene.add(pile);
+    }
+  }
+  const deepLakeBoatGroup = createOutboardBoat(0xd97706, 0xfacc15);
+  deepLakeBoatGroup.position.set(-34, 98.15, -451);
+  deepLakeBoatGroup.rotation.y = Math.PI;
+  scene.add(deepLakeBoatGroup);
+  dynamicObjects.push(deepLakeBoatGroup);
+  interactives.push({
+    id: 'board_boat_deep_lake',
+    label: 'Deep Lake Speed Boat',
+    actionText: 'Drive Deep Lake Speed Boat (9 Abyssal Giants & Primordial Rift)',
+    type: 'vehicle',
+    extraId: 'boat_deep_lake',
+    position: new THREE.Vector3(-31, 98.8, -443),
+    radius: 10.5,
+  });
+
+  // F4. Marine Ocean Speed Boat & Coastal Headland Pier (X=-3..3, Z=472..502)
+  const oceanRamp = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.45, 9.5), jettyDeckMat);
+  oceanRamp.position.set(0, 0.2, 476.0);
+  oceanRamp.rotation.x = 0.29;
+  scene.add(oceanRamp);
+  ramps.push({ minX: -2.8, maxX: 2.8, minZ: 471.5, maxZ: 480.5, startY: 1.5, endY: -1.2, axis: 'z', name: 'Marine Ocean Boat Pier Ramp' });
+  addJettyBox(6.0, 0.6, 21.5, 0, -1.5, 491.25, jettyDeckMat, false);
+  floors.push({ minX: -3.0, maxX: 3.0, minZ: 480.5, maxZ: 502.0, y: -1.2, name: 'Marine Ocean Speed Boat Pier' });
+  for (const px of [-2.6, 2.6]) {
+    for (const pz of [482, 491, 500]) {
+      const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 8, 8), darkSteelMat);
+      pile.position.set(px, -4.2, pz);
+      scene.add(pile);
+    }
+  }
+  const oceanBoatGroup = createOutboardBoat(0x1d4ed8, 0x60a5fa);
+  oceanBoatGroup.position.set(5.8, -1.85, 504);
+  oceanBoatGroup.rotation.y = 0;
+  scene.add(oceanBoatGroup);
+  dynamicObjects.push(oceanBoatGroup);
+  interactives.push({
+    id: 'board_boat_ocean',
+    label: 'Marine Ocean Interceptor Boat',
+    actionText: 'Drive Marine Ocean Speed Boat (11 Ocean Habitats)',
+    type: 'vehicle',
+    extraId: 'boat_ocean',
+    position: new THREE.Vector3(3.5, -1.2, 502),
+    radius: 9.0,
   });
 
   // =========================================================
@@ -910,6 +1084,9 @@ export function buildFacilitiesAndFleet(
       submarine_deep: deepSubmarineGroup,
       submarine_secondary: secondarySubmarineGroup,
       boat: boatGroup,
+      boat_primary: primaryBoatGroup,
+      boat_deep_lake: deepLakeBoatGroup,
+      boat_ocean: oceanBoatGroup,
     },
     heliMainRotor,
     heliTailRotor,

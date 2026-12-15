@@ -287,6 +287,13 @@ export function createRelocatableBuilding(
     });
   };
 
+  const initialTransform: RelocatableTransform = {
+    x: spec.centerX,
+    z: spec.centerZ,
+    rotDeg,
+    scale: 1,
+  };
+
   const addLocalBox = (
     bw: number,
     bh: number,
@@ -304,23 +311,30 @@ export function createRelocatableBuilding(
     m.receiveShadow = true;
     rootGroup.add(m);
     if (collide) {
+      const lMinX = lx - bw * 0.5;
+      const lMaxX = lx + bw * 0.5;
+      const lMinY = ly - bh * 0.5;
+      const lMaxY = ly + bh * 0.5;
+      const lMinZ = lz - bd * 0.5;
+      const lMaxZ = lz + bd * 0.5;
+      const wb = computeRotatedLocalBoundsXZ(lMinX, lMaxX, lMinZ, lMaxZ, initialTransform);
       const box: WallBox = {
-        minX: lx - bw * 0.5,
-        maxX: lx + bw * 0.5,
-        minY: ly - bh * 0.5,
-        maxY: ly + bh * 0.5,
-        minZ: lz - bd * 0.5,
-        maxZ: lz + bd * 0.5,
+        minX: wb.minX,
+        maxX: wb.maxX,
+        minY: spec.baseY + lMinY,
+        maxY: spec.baseY + lMaxY,
+        minZ: wb.minZ,
+        maxZ: wb.maxZ,
       };
       walls.push(box);
       wallBindings.push({
         box,
-        localMinX: lx - bw * 0.5,
-        localMaxX: lx + bw * 0.5,
-        localMinY: ly - bh * 0.5,
-        localMaxY: ly + bh * 0.5,
-        localMinZ: lz - bd * 0.5,
-        localMaxZ: lz + bd * 0.5,
+        localMinX: lMinX,
+        localMaxX: lMaxX,
+        localMinY: lMinY,
+        localMaxY: lMaxY,
+        localMinZ: lMinZ,
+        localMaxZ: lMaxZ,
       });
     }
     return m;
@@ -338,13 +352,14 @@ export function createRelocatableBuilding(
     radius = 3.6
   ): InteractiveZone => {
     const localPos = new THREE.Vector3(lx, ly, lz);
+    const wp = transformPointXZ(lx, lz, initialTransform);
     const zone: InteractiveZone = {
       id,
       label,
       actionText,
       type,
       extraId,
-      position: new THREE.Vector3(spec.centerX + lx, spec.baseY + ly, spec.centerZ + lz),
+      position: new THREE.Vector3(wp.x, spec.baseY + ly, wp.z),
       radius,
     };
     interactives.push(zone);
@@ -505,13 +520,15 @@ export function createRelocatableBuilding(
   buildSideWall('east', spec.doorSide === 'east');
   buildSideWall('west', spec.doorSide === 'west');
 
-  const teleportLocal = new THREE.Vector3(0, 0.25, 0);
-  const defaultTransform: RelocatableTransform = {
-    x: spec.centerX,
-    z: spec.centerZ,
-    rotDeg,
-    scale: 1,
-  };
+  const teleportLocal =
+    spec.doorSide === 'north'
+      ? new THREE.Vector3(0, 0.25, -hd + 2.1)
+      : spec.doorSide === 'south'
+      ? new THREE.Vector3(0, 0.25, hd - 2.1)
+      : spec.doorSide === 'west'
+      ? new THREE.Vector3(-hw + 2.1, 0.25, 0)
+      : new THREE.Vector3(hw - 2.1, 0.25, 0);
+  const defaultTransform: RelocatableTransform = { ...initialTransform };
   const runtime: RelocatableBuildingRuntime = {
     id: spec.id,
     name: spec.name,
@@ -534,7 +551,7 @@ export function createRelocatableBuilding(
     teleportLocal,
   };
 
-  const tpWorld = transformPointXZ(0, 0, defaultTransform);
+  const tpWorld = transformPointXZ(teleportLocal.x, teleportLocal.z, defaultTransform);
   const record: FacilityRecord = {
     id: `fac_${spec.id}`,
     categoryId: spec.categoryId,

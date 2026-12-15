@@ -1932,18 +1932,44 @@ export class MonitorScreenRenderer {
       t.turbines.forEach((tb, idx) => {
         const cx = 64 + idx * 128;
         const cy = 192;
+        const rpmRatio = tb.rpmRatio ?? (tb.active && tb.health > 20 ? 1 : 0);
+        const status =
+          tb.status ??
+          (tb.health <= 20 || tb.jammed ? 'JAMMED' : tb.active ? 'RUNNING' : 'STOPPED');
+        const accentHex =
+          status === 'RUNNING'
+            ? '#00f0ff'
+            : status === 'RESTARTING'
+            ? '#34d399'
+            : status === 'SHUTTING_DOWN'
+            ? '#f59e0b'
+            : status === 'JAMMED'
+            ? '#f43f5e'
+            : '#64748b';
+        const bladeHex =
+          status === 'RUNNING'
+            ? '#38bdf8'
+            : status === 'RESTARTING'
+            ? '#6ee7b7'
+            : status === 'SHUTTING_DOWN'
+            ? '#fbbf24'
+            : status === 'JAMMED'
+            ? '#fda4af'
+            : '#475569';
+        const spinPhase = rpmRatio > 0.001 ? nowSec * (1.2 + rpmRatio * 5.2) + idx * 0.7 : idx * 0.7;
+
         ctx.fillStyle = '#e0f2fe';
         ctx.font = '800 19px "Chakra Petch", sans-serif';
         ctx.fillText(`BAY-0${tb.id}`, cx, 118);
 
-        ctx.strokeStyle = tb.active && tb.health > 25 ? '#00f0ff' : '#f43f5e';
+        ctx.strokeStyle = accentHex;
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.arc(cx, cy, 44, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = tb.active && tb.health > 25 ? '#38bdf8' : '#fda4af';
+        ctx.fillStyle = bladeHex;
         for (let b = 0; b < 7; b++) {
-          const a = (b / 7) * Math.PI * 2;
+          const a = spinPhase + (b / 7) * Math.PI * 2;
           ctx.beginPath();
           ctx.moveTo(cx + Math.cos(a) * 10, cy + Math.sin(a) * 10);
           ctx.quadraticCurveTo(
@@ -1961,10 +1987,11 @@ export class MonitorScreenRenderer {
         ctx.arc(cx, cy, 10, 0, Math.PI * 2);
         ctx.fill();
 
-        const isJammed = !tb.active || tb.health <= 25;
-        ctx.fillStyle = isJammed ? '#f43f5e' : '#00f0ff';
-        ctx.font = '900 22px "Chakra Petch", sans-serif';
-        ctx.fillText(isJammed ? 'OFFLINE' : 'ONLINE', cx, 290);
+        const shortLabel =
+          status === 'SHUTTING_DOWN' ? 'COASTING' : status === 'RESTARTING' ? 'SPIN UP' : status;
+        ctx.fillStyle = accentHex;
+        ctx.font = '900 18px "Chakra Petch", sans-serif';
+        ctx.fillText(shortLabel, cx, 290);
       });
       this.turbineScreenTex.needsUpdate = true;
     } else if (slot === 3) {

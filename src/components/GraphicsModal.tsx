@@ -67,7 +67,12 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-zinc-950 border border-white/15 rounded-lg p-5 shadow-2xl">
         <div className="flex items-center justify-between mb-4">
           <div>
@@ -79,11 +84,13 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+            className="px-2.5 py-1.5 rounded-md bg-zinc-900 hover:bg-red-700 border border-white/15 text-zinc-200 hover:text-white cursor-pointer flex items-center gap-1 text-xs font-bold"
             aria-label="Close graphics settings"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
+            <span>EXIT</span>
           </button>
         </div>
 

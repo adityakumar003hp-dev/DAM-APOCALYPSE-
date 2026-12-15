@@ -362,21 +362,22 @@ export function buildWorldExpansion(
   // =========================================================
   // 2. NATURAL LAKE, COLOSSAL PRIMARY DAM & OUTLET GORGE
   // =========================================================
-  // Natural / Deep Lake Water Sheet upstream of the Primary Dam (Z = -660..-424, Y ~ 98)
-  const upperCatchWaterGeo = new THREE.PlaneGeometry(272, 240, 40, 40);
+  // Natural / Deep Lake Water Sheet upstream of the Primary Dam (X=-316..316, Z=-1062..-426.2, flush with dam batter)
+  const upperCatchWaterGeo = new THREE.PlaneGeometry(632, 635.8, 72, 76);
   upperCatchWaterGeo.rotateX(-Math.PI / 2);
   const upperCatchmentWater = new THREE.Mesh(upperCatchWaterGeo, waterMaterial);
-  upperCatchmentWater.position.set(-12, 98.0, -544);
+  upperCatchmentWater.position.set(0, 98.0, -744.1);
   upperCatchmentWater.receiveShadow = true;
+  upperCatchmentWater.renderOrder = 2;
   scene.add(upperCatchmentWater);
   dynamicObjects.push(upperCatchmentWater);
 
-  // Northern Catchment Feeding Waterfall Mesh
+  // Northern Catchment Feeding Waterfall Mesh at expanded Deep Lake northern gorge (behind Vortarix Island)
   const catchmentFall = new THREE.Mesh(
-    new THREE.PlaneGeometry(34, 42, 8, 12),
+    new THREE.PlaneGeometry(46, 46, 8, 12),
     jetMat
   );
-  catchmentFall.position.set(-12, 118, -654);
+  catchmentFall.position.set(-12, 118, -1056);
   catchmentFall.rotation.x = 0.24;
   scene.add(catchmentFall);
 
@@ -483,9 +484,9 @@ export function buildWorldExpansion(
   buildPrimaryDamMonolith(42, 111, { topY: 92.8, downstreamHaunch: false, collide: false });
   buildPrimaryDamMonolith(10, 137, { topY: 101.0, downstreamHaunch: true });
 
-  // Wing Foundation Aprons (Y = 32..37)
-  addStaticBox(86, 5, 22, -115, 34.5, -418.25, cleanConcreteMat, true);
-  addStaticBox(86, 5, 22, 99, 34.5, -418.25, cleanConcreteMat, true);
+  // Wing Foundation Aprons cleanly beneath Y=32 monoliths (Y = 27..32)
+  addStaticBox(86, 5, 22, -115, 29.5, -418.25, cleanConcreteMat, true);
+  addStaticBox(86, 5, 22, 99, 29.5, -418.25, cleanConcreteMat, true);
 
   // Darkened Wet Concrete Waterline Band mounted flush along full 300m sloped upstream Deep-Lake face (X=-158..+142)
   const primWetWaterlineMat = new THREE.MeshStandardMaterial({
@@ -499,14 +500,15 @@ export function buildWorldExpansion(
   fullWaterBand.rotation.x = primWetSlopeAngle;
   scene.add(fullWaterBand);
 
-  // Sculpted Sloped Concrete Buttress Ribs with Steel Expansion Spines (kept clear of 5 Spillway Bays X=90..132)
+  // Sculpted Sloped Concrete Buttress Ribs with Steel Expansion Spines (kept clear of 5 Spillway Bays X=90..132 & Plaza Deck Y>=85)
   for (const bx of [-143, -119, -95, -76, -58, 64, 86, 136]) {
     const baseY = 37.0;
+    const ribTopY = bx === 64 ? 85.0 : 101.0;
     const ribShape = new THREE.Shape();
     ribShape.moveTo(0.0, baseY);
     ribShape.lineTo(6.2, baseY);
-    ribShape.lineTo(2.4, 101.0);
-    ribShape.lineTo(0.0, 101.0);
+    ribShape.lineTo(2.4, ribTopY);
+    ribShape.lineTo(0.0, ribTopY);
     ribShape.lineTo(2.4, 58.0);
     ribShape.lineTo(0.0, 56.0);
     ribShape.closePath();
@@ -525,8 +527,8 @@ export function buildWorldExpansion(
     rib.receiveShadow = true;
     scene.add(rib);
 
-    walls.push({ minX: bx - 1.8, maxX: bx + 1.8, minY: baseY, maxY: 101.0, minZ: -410.5, maxZ: -404.3 });
-    addStaticBox(8.5, 5.0, 10.5, bx, 34.5, -402.5, cleanConcreteMat, true);
+    walls.push({ minX: bx - 1.8, maxX: bx + 1.8, minY: baseY, maxY: ribTopY, minZ: -410.5, maxZ: -404.3 });
+    addStaticBox(8.5, 5.0, 10.5, bx, 34.5, -399.05, cleanConcreteMat, true);
 
     const slopeLen = Math.hypot(6.2 - 2.4, 101.0 - baseY) - 0.8;
     const slopeAngle = Math.atan2(6.2 - 2.4, 101.0 - baseY);
@@ -685,10 +687,10 @@ export function buildWorldExpansion(
     scene.add(emblem);
   }
 
-  // Keyed Granite/Concrete Canyon Thrust Abutment Blocks anchoring Primary Dam into mountain flanks
-  for (const abx of [-152, 136]) {
+  // Keyed Granite/Concrete Canyon Thrust Abutment Blocks flush outside Primary Dam ends (X=-176..-158 & +142..+160)
+  for (const abx of [-167, 151]) {
     addStaticBox(18, 72, 24, abx, 68, -418, damConcreteMat, true);
-    addStaticBox(20, 4.5, 26, abx, 34, -418, cleanConcreteMat, true);
+    addStaticBox(20, 4.5, 26, abx, 29.75, -418, cleanConcreteMat, true);
   }
 
   // Vertical Bronze Monolith Contraction Joint Seals & Concrete Pilasters aligned along battered downstream face
@@ -1599,11 +1601,11 @@ export function buildWorldExpansion(
   dynamicObjects.push(primaryAlarmBeacon);
 
   // --- ROOM 3: PRIMARY DAM LOBBY (X=36.0..55.5, Z=-396.0..-384.5, Y=88.0..94.2) ---
-  // Grounded concrete pad & foundation piers under East 4-Room Complex (Control, Lobby, Meeting, Cafeteria, Break Room)
-  addStaticBox(36, 3.0, 16.5, 38, 86.5, -402.25, cleanConcreteMat, true);
-  addStaticBox(12, 3.0, 15.25, 62, 86.5, -401.625, cleanConcreteMat, true);
-  addStaticBox(37.5, 1.2, 23.5, 37.0, 87.4, -384.25, cleanConcreteMat, true); // Under X=18.5..55.5, Z=-396..-372.5
-  addStaticBox(14.0, 1.2, 28.0, 62.5, 87.4, -398.0, cleanConcreteMat, true); // Arrival Plaza joining Canyon Service Highway (X=55.5..69.5, Z=-412..-384)
+  // Grounded concrete pad & foundation piers under East 4-Room Complex (flush edge-to-edge, zero overlaps!)
+  addStaticBox(36, 3.0, 14.5, 38, 86.5, -403.25, cleanConcreteMat, true); // X=20..56, Z=-410.5..-396
+  addStaticBox(13.5, 3.0, 14.5, 62.75, 86.5, -403.25, cleanConcreteMat, true); // X=56..69.5, Z=-410.5..-396
+  addStaticBox(37.0, 1.2, 23.5, 37.0, 87.4, -384.25, cleanConcreteMat, true); // X=18.5..55.5, Z=-396..-372.5
+  addStaticBox(14.0, 1.2, 12.0, 62.5, 87.4, -390.0, cleanConcreteMat, true); // X=55.5..69.5, Z=-396..-384
   for (const [px, pz] of [[21, -375], [37, -375], [53, -375], [21, -392], [53, -392]] as Array<[number, number]>) {
     const ty = getTerrainHeight ? getTerrainHeight(px, pz) : 58.0;
     const pH = Math.max(4.0, 87.0 - (ty - 1.5));
@@ -1806,16 +1808,21 @@ export function buildWorldExpansion(
 
   const connectingRiverMeshes: THREE.Mesh[] = [primTailraceWater];
   const segCount = 6;
+  const riverZStart = -361.5;
+  const riverZEnd = -245.0;
+  const riverSpanZ = riverZEnd - riverZStart; // 116.5m
+  const segZLen = riverSpanZ / segCount;
+  const segPlaneLen = Math.hypot(segZLen, (80.0 - 58.0) / segCount);
+  const initPitch = -Math.PI / 2 + Math.atan2(80.0 - 58.0, riverSpanZ);
   for (let s = 0; s < segCount; s++) {
     const t = (s + 0.5) / segCount;
-    const sz = THREE.MathUtils.lerp(-368, -242, t);
-    const sy = THREE.MathUtils.lerp(79.2, 58.0, t);
-    const segLen = 132 / segCount + 2;
+    const sz = THREE.MathUtils.lerp(riverZStart, riverZEnd, t);
+    const sy = THREE.MathUtils.lerp(80.0, 58.0, t);
     const riverSeg = new THREE.Mesh(
-      new THREE.PlaneGeometry(46, segLen + 2, 18, 16),
+      new THREE.PlaneGeometry(46, segPlaneLen, 18, 16),
       waterMaterial
     );
-    riverSeg.rotation.x = -Math.PI / 2 + 0.165;
+    riverSeg.rotation.x = initPitch;
     riverSeg.position.set(-12, sy, sz);
     riverSeg.receiveShadow = true;
     riverSeg.renderOrder = 2;
@@ -2128,7 +2135,8 @@ export function buildWorldExpansion(
     gPipe.castShadow = true;
     scene.add(gPipe);
     walls.push({ minX: gpx - 0.9, maxX: gpx + 0.9, minY: 56.5, maxY: 85.8, minZ: -404.0, maxZ: -328.2 });
-    walls.push({ minX: gpx - 0.9, maxX: gpx + 0.9, minY: 56.5, maxY: 70.5, minZ: -321.8, maxZ: -244.0 });
+    walls.push({ minX: gpx - 0.9, maxX: gpx + 0.9, minY: 56.5, maxY: 70.5, minZ: -321.8, maxZ: -248.2 });
+    walls.push({ minX: gpx - 0.9, maxX: gpx + 0.9, minY: 56.5, maxY: 60.2, minZ: -248.2, maxZ: -245.8 });
 
     // Bolted steel flanges & concrete thrust saddles down the canyon slope
     for (let si = 0; si <= 6; si++) {
@@ -2542,10 +2550,11 @@ export function buildWorldExpansion(
     );
     basinWall.position.set(cx, 9.1, cz);
     scene.add(basinWall);
-    // Solid octant containment collision so player cannot walk through clarifier tanks
+    // Solid octagonal containment collision without self-overlapping WallBoxes
     walls.push(
       { minX: cx - 6.8, maxX: cx + 6.8, minY: 8.0, maxY: 11.2, minZ: cz - 4.6, maxZ: cz + 4.6 },
-      { minX: cx - 4.6, maxX: cx + 4.6, minY: 8.0, maxY: 11.2, minZ: cz - 6.8, maxZ: cz + 6.8 }
+      { minX: cx - 4.6, maxX: cx + 4.6, minY: 8.0, maxY: 11.2, minZ: cz - 6.8, maxZ: cz - 4.6 },
+      { minX: cx - 4.6, maxX: cx + 4.6, minY: 8.0, maxY: 11.2, minZ: cz + 4.6, maxZ: cz + 6.8 }
     );
 
     const holoRim = new THREE.Mesh(

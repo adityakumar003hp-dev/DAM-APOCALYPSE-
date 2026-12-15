@@ -1,18 +1,81 @@
 import * as THREE from 'three';
+import { getVortarixIslandElevation } from './vortarixIsland';
 
 export const DEEP_LAKE_BOUNDS = {
-  minX: -145,
-  maxX: 120,
-  minZ: -658,
+  minX: -310,
+  maxX: 310,
+  minZ: -1060,
   maxZ: -424,
   waterSurfaceY: 98.0,
   /**
-   * Maps world elevation Y (4..98m) to simulated abyssal habitat depth (400..820m)
-   * while maintaining exact 1:1 world clearance for creatures and player/ROV/sub.
+   * Maps world elevation across upper basin (0–900 ft), 900-ft Sunken Plain,
+   * Descending Abyssal Shaft, and 150,000-ft (45.7 km) Hadal Subterranean Cavern.
    */
   simulatedMinDepthM: 400,
-  simulatedMaxDepthM: 820,
+  simulatedMaxDepthM: 45720,
 } as const;
+
+export const ABYSSAL_SHAFT_CENTER = {
+  x: -12,
+  z: -568,
+  radius: 38, // 76m wide colossal tunnel portal
+  innerShaftRadius: 34,
+} as const;
+
+export const SUNKEN_PLAIN_BOUNDS = {
+  minX: -195,
+  maxX: 165,
+  minZ: -715,
+  maxZ: -440,
+  floorY: -42,
+  ceilingY: 2,
+} as const;
+
+export const HADAL_CAVERN_BOUNDS = {
+  minX: -240,
+  maxX: 220,
+  minZ: -820,
+  maxZ: -340,
+  floorY: -420,
+  ceilingY: -245,
+  loreDepthFt: 150000,
+  loreDepthM: 45720,
+} as const;
+
+export const PRIMORDIAL_TUNNEL_BOUNDS = {
+  centerX: -10,
+  halfWidth: 58,
+  minX: -68,
+  maxX: 48,
+  minZ: -1100,
+  maxZ: -870,
+  ceilingY: 56,
+  floorY: -310,
+} as const;
+
+export const PRIMORDIAL_EXPANSE_BOUNDS = {
+  minX: -620,
+  maxX: 620,
+  minZ: -2420,
+  maxZ: -1080,
+  waterSurfaceY: -175,
+  floorY: -410,
+  ceilingY: 480,
+} as const;
+
+export const VORAXIS_NEST_POS = {
+  x: -12,
+  y: -156,
+  z: -2060,
+} as const;
+
+export type DeepLakeVerticalTier =
+  | 'upper_deep_lake'
+  | 'sunken_plain_900ft'
+  | 'descending_shaft'
+  | 'hadal_cavern_150kft'
+  | 'primordial_tunnel'
+  | 'primordial_expanse';
 
 export const DEEP_LAKE_FEATURES = {
   centralChasm: { x: -12, y: 10, z: -542 },
@@ -24,12 +87,96 @@ export const DEEP_LAKE_FEATURES = {
   rockslideChute: { x: 42, y: 26, z: -566 },
   northernFissures: { x: -6, y: 34, z: -616 },
   westernBasin: { x: -94, y: 18, z: -552 },
+  abyssalShaftPortal: { x: ABYSSAL_SHAFT_CENTER.x, y: -42, z: ABYSSAL_SHAFT_CENTER.z },
+  hadalCavernCenter: { x: -12, y: -408, z: -568 },
+  primordialPortalNorth: { x: -10, y: 12, z: -900 },
+  primordialNest: VORAXIS_NEST_POS,
 } as const;
 
 /**
- * Deterministic bathymetric elevation for the Deep Lake behind the Primary Dam.
+ * Deterministic continuous heightfield for The Primordial Expanse (X: -620..620, Z: -2420..-1080).
+ * Combines an enormous underground ocean basin (below Y=-175 down to -405),
+ * vast rocky mountain ranges & valleys, ancient forested terraces, geothermal calderas,
+ * underwater passages, and Voraxis's elevated sanctuary caldera.
+ */
+export function getPrimordialExpanseGroundY(worldX: number, worldZ: number): number {
+  const oceanLevel = PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY; // -175
+
+  // Smooth transition from the Northern Rift Tunnel (-1080..-1160) into the underground ocean
+  if (worldZ > -1155 && Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < 76) {
+    const portalT = THREE.MathUtils.clamp((-1080 - worldZ) / 75.0, 0, 1);
+    const channelWall = THREE.MathUtils.clamp(
+      (Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) - 42) / 34,
+      0,
+      1
+    );
+    const channelBed = THREE.MathUtils.lerp(-225, -315, portalT) + channelWall * channelWall * 85;
+    if (channelWall < 0.72) {
+      return channelBed;
+    }
+  }
+
+  // Broad central underground ocean trough (deepest around Z = -1620, X = 10)
+  const basinDist = Math.hypot((worldX - 10) / 360, (worldZ + 1620) / 460);
+  let y = THREE.MathUtils.lerp(-395, oceanLevel + 28, THREE.MathUtils.clamp(basinDist, 0, 1.35));
+
+  // Massive Western & Eastern Rocky Mountain Ridges + Northern Escarpment
+  const westMtn = Math.max(0, (-worldX - 245) / 360);
+  const eastMtn = Math.max(0, (worldX - 255) / 360);
+  const northMtn = Math.max(0, (-worldZ - 2160) / 260);
+  const southWall = Math.max(0, (worldZ + 1160) / 140) * (Math.abs(worldX + 10) > 62 ? 1.0 : 0.15);
+
+  const mtnLift =
+    Math.pow(westMtn, 1.28) * 235 +
+    Math.pow(eastMtn, 1.28) * 225 +
+    Math.pow(northMtn, 1.25) * 210 +
+    Math.pow(southWall, 1.2) * 185;
+  y += mtnLift;
+
+  // Ancient Underground Forest Terraces (West & East Mid-Elevation Valleys Y ~ -164..-112)
+  const westForestDist = Math.hypot((worldX + 350) / 115, (worldZ + 1430) / 160);
+  if (westForestDist < 1.1) {
+    const fBlend = 1.0 - THREE.MathUtils.clamp(westForestDist, 0, 1);
+    y = THREE.MathUtils.lerp(y, -150 + Math.sin(worldX * 0.03) * 6, fBlend * 0.85);
+  }
+  const eastForestDist = Math.hypot((worldX - 365) / 115, (worldZ + 1480) / 165);
+  if (eastForestDist < 1.1) {
+    const fBlend = 1.0 - THREE.MathUtils.clamp(eastForestDist, 0, 1);
+    y = THREE.MathUtils.lerp(y, -146 + Math.cos(worldZ * 0.03) * 6, fBlend * 0.85);
+  }
+
+  // Geothermal Caldera Bowls (West X~-345, Z~-1800; East X~395, Z~-1880)
+  const geoWest = Math.hypot((worldX + 345) / 85, (worldZ + 1800) / 95);
+  if (geoWest < 1.0) {
+    y -= (1.0 - geoWest * geoWest) * 44;
+  }
+  const geoEast = Math.hypot((worldX - 395) / 90, (worldZ + 1880) / 95);
+  if (geoEast < 1.0) {
+    y -= (1.0 - geoEast * geoEast) * 42;
+  }
+
+  // Voraxis Sanctuary & Nesting Island Plateau (X=-12, Z=-2060, broad walkable/landable caldera at Y~-156)
+  const nestDist = Math.hypot((worldX - VORAXIS_NEST_POS.x) / 148, (worldZ - VORAXIS_NEST_POS.z) / 138);
+  if (nestDist < 1.2) {
+    const plateau = 1.0 - THREE.MathUtils.clamp((nestDist - 0.55) / 0.65, 0, 1);
+    const rim = Math.exp(-Math.pow((nestDist - 0.78) / 0.16, 2)) * 18;
+    y = THREE.MathUtils.lerp(y, VORAXIS_NEST_POS.y, plateau * plateau * (3 - 2 * plateau)) + rim;
+  }
+
+  // Multi-octave rocky relief
+  const ridge =
+    Math.sin(worldX * 0.018) * Math.cos(worldZ * 0.019) * 14 +
+    Math.sin(worldX * 0.044 + worldZ * 0.037) * 6.5 +
+    Math.cos(worldX * 0.09 - worldZ * 0.08) * 2.4;
+
+  return THREE.MathUtils.clamp(y + ridge * (nestDist < 0.6 ? 0.15 : 0.72), -408, 120);
+}
+
+/**
+ * Deterministic bathymetric elevation for the 3x Deep Lake behind the Primary Dam.
  * Keeps bedrock at Z = -426..-432 firmly supporting the dam wall before plunging
- * into the deep central chasm, canyons, mud flats, and northern fissure gorge.
+ * into the deep central chasm, sunken plain portal (-12, -568), canyons, and
+ * northern abyssal rift passage leading to The Primordial Expanse.
  */
 export function getDeepLakeBedHeight(worldX: number, worldZ: number): number {
   const edgeDist = Math.min(
@@ -38,7 +185,7 @@ export function getDeepLakeBedHeight(worldX: number, worldZ: number): number {
     worldZ - DEEP_LAKE_BOUNDS.minZ,
     DEEP_LAKE_BOUNDS.maxZ - worldZ
   );
-  const bank = THREE.MathUtils.clamp(1.0 - edgeDist / 22.0, 0, 1);
+  const bank = THREE.MathUtils.clamp(1.0 - edgeDist / 26.0, 0, 1);
 
   // Dam upstream abutment shelf (Z = -424..-442): seats dam toe solidly, slopes down to intake shelf (~58m)
   if (worldZ > -444) {
@@ -51,7 +198,7 @@ export function getDeepLakeBedHeight(worldX: number, worldZ: number): number {
   const abyssT = THREE.MathUtils.clamp((-444 - worldZ) / 48.0, 0, 1);
   let baseDepth = THREE.MathUtils.lerp(56.0, 26.0, abyssT * abyssT * (3 - 2 * abyssT));
 
-  // Deep Central Chasm (X = -46..+22, Z = -496..-584) plunging to Y ~ 7..11m (820m sim zone)
+  // Deep Central Chasm (X = -46..+22, Z = -496..-584)
   const chasmDist = Math.hypot((worldX + 12) * 0.78, (worldZ + 542) * 0.85);
   const chasmFactor = THREE.MathUtils.clamp(1.0 - chasmDist / 48.0, 0, 1);
   baseDepth -= chasmFactor * chasmFactor * 18.5;
@@ -67,13 +214,19 @@ export function getDeepLakeBedHeight(worldX: number, worldZ: number): number {
     baseDepth += (1.0 - eastCanyonDist / 34) * 4.5;
   }
 
-  // Northern Gorge & Vertical Rock Fissures (Z = -592..-648)
-  if (worldZ < -588) {
-    const northT = THREE.MathUtils.clamp((-588 - worldZ) / 60.0, 0, 1);
-    baseDepth = THREE.MathUtils.lerp(baseDepth, 32.0, northT * 0.68);
-    // Deep center cleft cutting through the northern gorge
-    const cleft = Math.exp(-Math.pow((worldX + 6) / 14.0, 2));
-    baseDepth -= cleft * 12.0;
+  // Expanded Mid-North Abyssal Basin (Z = -588..-845) & Western/Eastern Shelf Extensions
+  if (worldZ < -588 && worldZ >= -850) {
+    const northMidT = THREE.MathUtils.clamp((-588 - worldZ) / 190.0, 0, 1);
+    baseDepth = THREE.MathUtils.lerp(baseDepth, 21.0, northMidT * 0.74);
+    const cleft = Math.exp(-Math.pow((worldX + 10) / 24.0, 2));
+    baseDepth -= cleft * 10.5;
+  }
+
+  // Far Northern Abyssal Trench & Underwater Rift Portal to The Primordial Expanse (Z < -850)
+  if (worldZ < -850) {
+    const portalT = THREE.MathUtils.clamp((-850 - worldZ) / 84.0, 0, 1);
+    const cleft = Math.exp(-Math.pow((worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) / 42.0, 2));
+    baseDepth = THREE.MathUtils.lerp(24.0, 44.0, portalT * (1 - cleft * 0.75)) - cleft * 38.0;
   }
 
   // Natural rocky relief & canyon ridges
@@ -81,20 +234,289 @@ export function getDeepLakeBedHeight(worldX: number, worldZ: number): number {
     Math.sin(worldX * 0.075) * Math.cos(worldZ * 0.068) * 2.4 +
     Math.sin(worldX * 0.16 + worldZ * 0.12) * 0.95;
 
-  return THREE.MathUtils.clamp(baseDepth + relief * (1 - bank * 0.7) + bank * bank * 34.0, 6.0, 108.0);
+  let surfaceBed = THREE.MathUtils.clamp(
+    baseDepth + relief * (1 - bank * 0.7) + bank * bank * 34.0,
+    -24.0,
+    108.0
+  );
+
+  // Carve smooth submerged underwater portal at the far north end (Z <= -875, X around -10)
+  if (worldZ <= -870 && Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < 52) {
+    const lateral = THREE.MathUtils.clamp(
+      Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) / 52,
+      0,
+      1
+    );
+    const depthDip = THREE.MathUtils.lerp(4.0, -48.0, THREE.MathUtils.clamp((-870 - worldZ) / 64, 0, 1));
+    surfaceBed = Math.min(surfaceBed, THREE.MathUtils.lerp(depthDip, surfaceBed, lateral * lateral));
+  }
+
+  // Colossal 76m-wide Central Sinkhole Opening (-12, -568) opening straight into the 900-ft Sunken Plain
+  const shaftDist = Math.hypot(worldX - ABYSSAL_SHAFT_CENTER.x, worldZ - ABYSSAL_SHAFT_CENTER.z);
+  const portalOuterRadius = ABYSSAL_SHAFT_CENTER.radius + 18;
+  if (shaftDist < portalOuterRadius) {
+    const t = THREE.MathUtils.clamp(
+      (shaftDist - ABYSSAL_SHAFT_CENTER.innerShaftRadius) /
+        (portalOuterRadius - ABYSSAL_SHAFT_CENTER.innerShaftRadius),
+      0,
+      1
+    );
+    const smoothT = t * t * (3 - 2 * t);
+    surfaceBed = THREE.MathUtils.lerp(SUNKEN_PLAIN_BOUNDS.floorY, surfaceBed, smoothT);
+  }
+
+  // Blend Vortarix Island submerged shoals, coastal beaches, sea cave floor, and alpine ridge smoothly
+  const islandY = getVortarixIslandElevation(worldX, worldZ);
+  if (islandY > -90) {
+    surfaceBed = Math.max(surfaceBed, islandY - 0.06);
+  }
+
+  return surfaceBed;
+}
+
+export function getDeepLakeVerticalTier(
+  worldY: number,
+  worldZ: number = -568
+): DeepLakeVerticalTier {
+  if (worldZ < PRIMORDIAL_EXPANSE_BOUNDS.maxZ) return 'primordial_expanse';
+  if (worldZ < -885 && worldY < 58) return 'primordial_tunnel';
+  if (worldY > 4.0) return 'upper_deep_lake';
+  if (worldY >= SUNKEN_PLAIN_BOUNDS.floorY - 6.0) return 'sunken_plain_900ft';
+  if (worldY > HADAL_CAVERN_BOUNDS.ceilingY) return 'descending_shaft';
+  return 'hadal_cavern_150kft';
+}
+
+export interface SubterraneanTierBounds {
+  tier: DeepLakeVerticalTier;
+  floorY: number;
+  ceilingY: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
 }
 
 /**
- * Converts a world Y coordinate inside the Deep Lake into the calibrated
- * simulated abyssal depth reading (400–820m for deep basin, 0–400m upper layer).
+ * Computes exact playable 3D floor/ceiling and lateral bounds for submarines, ROV, scuba divers,
+ * aircraft, and camera across all subterranean vertical tiers and The Primordial Expanse.
+ */
+export function getSubterraneanFloorAndBounds(
+  worldX: number,
+  currentY: number,
+  worldZ: number
+): SubterraneanTierBounds {
+  // 1. Inside The Primordial Expanse (X: -620..620, Z: -2420..-1080, Ceiling Y=480)
+  if (worldZ <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ) {
+    const canExitSouth = Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 4 &&
+      currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY;
+    return {
+      tier: 'primordial_expanse',
+      floorY: getPrimordialExpanseGroundY(worldX, worldZ),
+      ceilingY: PRIMORDIAL_EXPANSE_BOUNDS.ceilingY - 8,
+      minX: PRIMORDIAL_EXPANSE_BOUNDS.minX + 10,
+      maxX: PRIMORDIAL_EXPANSE_BOUNDS.maxX - 10,
+      minZ: PRIMORDIAL_EXPANSE_BOUNDS.minZ + 12,
+      maxZ: canExitSouth ? -870 : PRIMORDIAL_EXPANSE_BOUNDS.maxZ,
+    };
+  }
+
+  // 2. Inside the Northern Underwater Rift Tunnel connecting 3x Deep Lake -> Primordial Expanse
+  const inTunnelCorridor =
+    worldZ <= PRIMORDIAL_TUNNEL_BOUNDS.maxZ &&
+    worldZ > PRIMORDIAL_EXPANSE_BOUNDS.maxZ &&
+    Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth &&
+    currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY + 4;
+  if (inTunnelCorridor) {
+    const t = THREE.MathUtils.clamp(
+      (PRIMORDIAL_TUNNEL_BOUNDS.maxZ - worldZ) /
+        (PRIMORDIAL_TUNNEL_BOUNDS.maxZ - PRIMORDIAL_EXPANSE_BOUNDS.maxZ),
+      0,
+      1
+    );
+    const tunnelFloor = THREE.MathUtils.lerp(-24, -295, t);
+    const tunnelCeil = THREE.MathUtils.lerp(
+      DEEP_LAKE_BOUNDS.waterSurfaceY - 0.6,
+      PRIMORDIAL_TUNNEL_BOUNDS.ceilingY,
+      Math.min(1, t * 1.4)
+    );
+    return {
+      tier: 'primordial_tunnel',
+      floorY: tunnelFloor,
+      ceilingY: tunnelCeil,
+      minX: PRIMORDIAL_TUNNEL_BOUNDS.minX + 2,
+      maxX: PRIMORDIAL_TUNNEL_BOUNDS.maxX - 2,
+      minZ: PRIMORDIAL_EXPANSE_BOUNDS.minZ + 12,
+      maxZ: DEEP_LAKE_BOUNDS.maxZ - 2,
+    };
+  }
+
+  const tier = getDeepLakeVerticalTier(currentY, worldZ);
+
+  if (tier === 'upper_deep_lake') {
+    const canEnterTunnel =
+      worldZ < -850 &&
+      Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 4 &&
+      currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY;
+    return {
+      tier,
+      floorY: getDeepLakeBedHeight(worldX, worldZ),
+      ceilingY: DEEP_LAKE_BOUNDS.waterSurfaceY - 0.6,
+      minX: DEEP_LAKE_BOUNDS.minX + 4,
+      maxX: DEEP_LAKE_BOUNDS.maxX - 4,
+      minZ: canEnterTunnel ? PRIMORDIAL_TUNNEL_BOUNDS.minZ : DEEP_LAKE_BOUNDS.minZ + 4,
+      maxZ: DEEP_LAKE_BOUNDS.maxZ - 2,
+    };
+  }
+
+  const distFromShaft = Math.hypot(worldX - ABYSSAL_SHAFT_CENTER.x, worldZ - ABYSSAL_SHAFT_CENTER.z);
+
+  if (tier === 'sunken_plain_900ft') {
+    // Over the central shaft hole, floor drops straight through into the Descending Shaft
+    const overShaft = distFromShaft <= ABYSSAL_SHAFT_CENTER.innerShaftRadius;
+    const plainRelief =
+      Math.sin(worldX * 0.045) * Math.cos(worldZ * 0.045) * 1.15 +
+      Math.sin(worldX * 0.11 - worldZ * 0.09) * 0.45;
+    return {
+      tier,
+      floorY: overShaft ? HADAL_CAVERN_BOUNDS.floorY : SUNKEN_PLAIN_BOUNDS.floorY + plainRelief,
+      ceilingY: overShaft ? DEEP_LAKE_BOUNDS.waterSurfaceY - 0.6 : SUNKEN_PLAIN_BOUNDS.ceilingY,
+      minX: SUNKEN_PLAIN_BOUNDS.minX,
+      maxX: SUNKEN_PLAIN_BOUNDS.maxX,
+      minZ: SUNKEN_PLAIN_BOUNDS.minZ,
+      maxZ: SUNKEN_PLAIN_BOUNDS.maxZ,
+    };
+  }
+
+  if (tier === 'descending_shaft') {
+    const r = ABYSSAL_SHAFT_CENTER.radius - 1.5;
+    return {
+      tier,
+      floorY: HADAL_CAVERN_BOUNDS.floorY,
+      ceilingY: SUNKEN_PLAIN_BOUNDS.ceilingY,
+      minX: ABYSSAL_SHAFT_CENTER.x - r,
+      maxX: ABYSSAL_SHAFT_CENTER.x + r,
+      minZ: ABYSSAL_SHAFT_CENTER.z - r,
+      maxZ: ABYSSAL_SHAFT_CENTER.z + r,
+    };
+  }
+
+  // 150,000-ft Hadal Subterranean Cavern Dome (460m x 480m x 175m tall)
+  const cavernRelief =
+    Math.sin(worldX * 0.032) * Math.cos(worldZ * 0.036) * 1.8 +
+    Math.cos(worldX * 0.08 + worldZ * 0.07) * 0.65;
+  const underShaft = distFromShaft <= ABYSSAL_SHAFT_CENTER.innerShaftRadius;
+  return {
+    tier: 'hadal_cavern_150kft',
+    floorY: HADAL_CAVERN_BOUNDS.floorY + cavernRelief,
+    ceilingY: underShaft ? SUNKEN_PLAIN_BOUNDS.ceilingY : HADAL_CAVERN_BOUNDS.ceilingY,
+    minX: HADAL_CAVERN_BOUNDS.minX,
+    maxX: HADAL_CAVERN_BOUNDS.maxX,
+    minZ: HADAL_CAVERN_BOUNDS.minZ,
+    maxZ: HADAL_CAVERN_BOUNDS.maxZ,
+  };
+}
+
+export interface DeepLakeDepthProfile {
+  tier: DeepLakeVerticalTier;
+  tierLabel: string;
+  depthFt: number;
+  depthM: number;
+}
+
+/**
+ * Calibrated depth mapping:
+ *  - Y = 98..4    -> 0 .. 900 ft   (0 .. 274 m)  Upper Deep Lake Basin
+ *  - Y = 4..-42   -> 900 .. 1,050 ft (274 .. 320 m) 900-ft Sunken Plain & Wrecks
+ *  - Y = -42..-245-> 1,050 .. 115,000 ft (320 .. 35,052 m) Descending Abyssal Shaft
+ *  - Y = -245..-420 -> 115,000 .. 150,000 ft (35,052 .. 45,720 m) 150,000-ft Hadal Cavern Dome
+ */
+export function getDeepLakeDepthProfile(
+  worldY: number,
+  waterSurfaceY: number = DEEP_LAKE_BOUNDS.waterSurfaceY,
+  worldZ: number = -568
+): DeepLakeDepthProfile {
+  const tier = getDeepLakeVerticalTier(worldY, worldZ);
+  let depthFt = 0;
+
+  if (tier === 'primordial_expanse') {
+    const oceanSurf = PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY;
+    depthFt =
+      worldY >= oceanSurf
+        ? Math.max(0, Math.round((PRIMORDIAL_EXPANSE_BOUNDS.ceilingY - worldY) * 3.28))
+        : Math.round(9000 + Math.max(0, oceanSurf - worldY) * 42);
+    const depthM = Math.round(depthFt * 0.3048);
+    return {
+      tier,
+      tierLabel:
+        worldY < oceanSurf
+          ? 'Primordial Expanse — Underground Ocean'
+          : 'Primordial Expanse — Colossal Cavern Realm',
+      depthFt,
+      depthM,
+    };
+  }
+
+  if (tier === 'primordial_tunnel') {
+    const t = THREE.MathUtils.clamp(
+      (PRIMORDIAL_TUNNEL_BOUNDS.maxZ - worldZ) /
+        (PRIMORDIAL_TUNNEL_BOUNDS.maxZ - PRIMORDIAL_EXPANSE_BOUNDS.maxZ),
+      0,
+      1
+    );
+    depthFt = Math.round(THREE.MathUtils.lerp(900, 9000, t));
+    return {
+      tier,
+      tierLabel: 'Northern Abyssal Rift Tunnel → Primordial Expanse',
+      depthFt,
+      depthM: Math.round(depthFt * 0.3048),
+    };
+  }
+
+  if (worldY >= 4.0) {
+    const t = THREE.MathUtils.clamp((waterSurfaceY - worldY) / Math.max(1, waterSurfaceY - 4.0), 0, 1);
+    depthFt = Math.round(t * 900);
+  } else if (worldY >= SUNKEN_PLAIN_BOUNDS.floorY) {
+    const t = THREE.MathUtils.clamp((4.0 - worldY) / (4.0 - SUNKEN_PLAIN_BOUNDS.floorY), 0, 1);
+    depthFt = Math.round(THREE.MathUtils.lerp(900, 1050, t));
+  } else if (worldY >= HADAL_CAVERN_BOUNDS.ceilingY) {
+    const t = THREE.MathUtils.clamp(
+      (SUNKEN_PLAIN_BOUNDS.floorY - worldY) /
+        (SUNKEN_PLAIN_BOUNDS.floorY - HADAL_CAVERN_BOUNDS.ceilingY),
+      0,
+      1
+    );
+    depthFt = Math.round(THREE.MathUtils.lerp(1050, 115000, t));
+  } else {
+    const t = THREE.MathUtils.clamp(
+      (HADAL_CAVERN_BOUNDS.ceilingY - worldY) /
+        (HADAL_CAVERN_BOUNDS.ceilingY - HADAL_CAVERN_BOUNDS.floorY),
+      0,
+      1
+    );
+    depthFt = Math.round(THREE.MathUtils.lerp(115000, HADAL_CAVERN_BOUNDS.loreDepthFt, t));
+  }
+
+  const depthM = Math.round(depthFt * 0.3048);
+  const tierLabel =
+    tier === 'upper_deep_lake'
+      ? 'Upper Deep Lake Basin (3x Expanded)'
+      : tier === 'sunken_plain_900ft'
+      ? '900-ft Sunken Plain & Wrecks'
+      : tier === 'descending_shaft'
+      ? 'Descending Abyssal Shaft (900 → 150,000 ft)'
+      : '150,000-ft Hadal Cavern Dome (45.7 km)';
+
+  return { tier, tierLabel, depthFt, depthM };
+}
+
+/**
+ * Converts a world Y coordinate inside the Deep Lake into calibrated meters depth.
  */
 export function getDeepLakeSimulatedDepthM(
   worldY: number,
   waterSurfaceY: number = DEEP_LAKE_BOUNDS.waterSurfaceY
 ): number {
-  const worldDepth = Math.max(0, waterSurfaceY - worldY);
-  // 0..92m world depth smoothly maps to 0..820m abyssal profile
-  return Math.round(THREE.MathUtils.clamp((worldDepth / 90.0) * 820.0, 0, 840));
+  return getDeepLakeDepthProfile(worldY, waterSurfaceY).depthM;
 }
 
 export interface DeepLakeExpansionRefs {
@@ -272,14 +694,14 @@ export function buildDeepLakeExpansion(
     root.add(crys);
   }
 
-  // 6. Abyssal Suspended Particulate / Bioluminescent Detritus (Single draw call THREE.Points)
-  const pCount = 260;
+  // 6. Abyssal Suspended Particulate / Bioluminescent Detritus (Single draw call THREE.Points across 3x Deep Lake)
+  const pCount = 340;
   const pPos = new Float32Array(pCount * 3);
   const pSeed = new Float32Array(pCount * 2);
   for (let i = 0; i < pCount; i++) {
-    pPos[i * 3] = -132 + ((i * 37) % 240);
+    pPos[i * 3] = DEEP_LAKE_BOUNDS.minX + 12 + ((i * 53) % (DEEP_LAKE_BOUNDS.maxX - DEEP_LAKE_BOUNDS.minX - 24));
     pPos[i * 3 + 1] = 14 + ((i * 19) % 78);
-    pPos[i * 3 + 2] = -645 + ((i * 29) % 205);
+    pPos[i * 3 + 2] = DEEP_LAKE_BOUNDS.minZ + 18 + ((i * 47) % (DEEP_LAKE_BOUNDS.maxZ - DEEP_LAKE_BOUNDS.minZ - 32));
     pSeed[i * 2] = (i % 64) * 0.1;
     pSeed[i * 2 + 1] = i % 6 === 0 ? 1.0 : 0.0; // 1/6 subtle deep bioluminescent specks
   }
@@ -343,7 +765,10 @@ export function buildDeepLakeExpansion(
     root,
     update: (elapsed: number, cameraPos: THREE.Vector3, waterSurfaceY: number) => {
       const inDeepLakeView =
-        cameraPos.z <= -420 && cameraPos.z >= -665 && cameraPos.x >= -165 && cameraPos.x <= 140;
+        cameraPos.z <= -420 &&
+        cameraPos.z >= DEEP_LAKE_BOUNDS.minZ - 15 &&
+        cameraPos.x >= DEEP_LAKE_BOUNDS.minX - 20 &&
+        cameraPos.x <= DEEP_LAKE_BOUNDS.maxX + 20;
       abyssalPoints.visible = inDeepLakeView;
       if (inDeepLakeView) {
         snowUniforms.uTime.value = elapsed;

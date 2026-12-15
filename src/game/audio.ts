@@ -108,13 +108,20 @@ export class SoundEngine {
     this.masterFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.14);
   }
 
-  public updateAmbience(activeTurbines: number, rainActive: boolean, isCritical: boolean, primaryTurbinesActive = 3): void {
+  public updateAmbience(
+    turbineSpinSum: number,
+    rainActive: boolean,
+    isCritical: boolean,
+    primarySpinSum = 3
+  ): void {
     if (!this.ctx || !this.hydroGain || !this.rainGain || !this.turbineGain) return;
     const t = this.ctx.currentTime;
-    const hydroTarget = 0.12 + ((activeTurbines + primaryTurbinesActive) / 8) * 0.24;
-    this.hydroGain.gain.setTargetAtTime(hydroTarget, t, 0.3);
+    const hydroTarget = 0.08 + ((turbineSpinSum + primarySpinSum) / 10) * 0.24;
+    this.hydroGain.gain.setTargetAtTime(hydroTarget, t, 0.28);
     this.rainGain.gain.setTargetAtTime(rainActive ? 0.08 : 0.01, t, 0.4);
-    this.turbineGain.gain.setTargetAtTime(0.02 + (activeTurbines + primaryTurbinesActive * 0.5) * 0.014, t, 0.25);
+    const weightedSpin = turbineSpinSum + primarySpinSum * 0.65;
+    const turbineTarget = weightedSpin <= 0.01 ? 0.0 : weightedSpin * 0.016;
+    this.turbineGain.gain.setTargetAtTime(turbineTarget, t, 0.22);
 
     if (isCritical && !this.muted && t - this.lastAlarmTime > 2.2) {
       this.lastAlarmTime = t;
@@ -542,6 +549,88 @@ export class SoundEngine {
     lfo.start(now);
     carrier.stop(now + 1.42);
     lfo.stop(now + 1.42);
+  }
+
+  public playVoraxisSoundEvent(
+    kind:
+      | 'seismic_roar'
+      | 'predator_sonar'
+      | 'cataclysm_pulse'
+      | 'storm_wings'
+      | 'null_shield'
+      | 'hydro_surge'
+      | 'titan_strike'
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (kind === 'seismic_roar' || kind === 'cataclysm_pulse') {
+      // Titanic dual-oscillator sub-bass roar & thermonuclear pulse boom
+      const oscA = this.ctx.createOscillator();
+      const oscB = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      oscA.type = 'sawtooth';
+      oscB.type = 'triangle';
+      const dur = kind === 'cataclysm_pulse' ? 2.1 : 1.55;
+      oscA.frequency.setValueAtTime(kind === 'cataclysm_pulse' ? 68 : 54, now);
+      oscA.frequency.exponentialRampToValueAtTime(18, now + dur);
+      oscB.frequency.setValueAtTime(kind === 'cataclysm_pulse' ? 112 : 84, now);
+      oscB.frequency.exponentialRampToValueAtTime(24, now + dur);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(kind === 'cataclysm_pulse' ? 420 : 240, now);
+      filter.frequency.exponentialRampToValueAtTime(75, now + dur);
+      gain.gain.setValueAtTime(kind === 'cataclysm_pulse' ? 0.58 : 0.44, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      oscA.connect(filter);
+      oscB.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      oscA.start(now);
+      oscB.start(now);
+      oscA.stop(now + dur + 0.04);
+      oscB.stop(now + dur + 0.04);
+    } else if (kind === 'predator_sonar') {
+      // Deep abyssal resonant dual-harmonic sonar sweep
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(920, now);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.72);
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.78);
+    } else if (kind === 'null_shield') {
+      // High-energy phase-inversion barrier hum
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(180, now);
+      osc.frequency.linearRampToValueAtTime(310, now + 0.35);
+      osc.frequency.exponentialRampToValueAtTime(92, now + 0.85);
+      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.92);
+    } else {
+      // Storm Wings / Hydro Surge / Titan Strike heavy impact whoosh
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(kind === 'titan_strike' ? 92 : 140, now);
+      osc.frequency.exponentialRampToValueAtTime(26, now + 0.65);
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.72);
+    }
   }
 
   public dispose(): void {

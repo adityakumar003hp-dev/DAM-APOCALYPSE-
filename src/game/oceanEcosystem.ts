@@ -185,6 +185,7 @@ export class OceanEcosystem {
     this.oceanWaterUniforms.uDeepColor.value.set('#022c54');
     this.oceanWaterUniforms.uTurbidity.value = 0.05;
     this.oceanWaterUniforms.uAlgaeTint.value = 0.0;
+    this.oceanWaterUniforms.uHasEnvMap.value = cubeEnvMap ? 1.0 : 0.0;
     if (cubeEnvMap) this.oceanWaterUniforms.uEnvMap.value = cubeEnvMap as THREE.CubeTexture;
 
     const oceanGeo = new THREE.PlaneGeometry(760, 540, 48, 36);

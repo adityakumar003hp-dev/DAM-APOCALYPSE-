@@ -20,6 +20,7 @@ export interface WaterUniforms {
   uTurbidity: THREE.IUniform<number>;
   uAlgaeTint: THREE.IUniform<number>;
   uMobileMode: THREE.IUniform<number>;
+  uHasEnvMap: THREE.IUniform<number>;
   uEnvMap: THREE.IUniform<THREE.CubeTexture | null>;
 }
 
@@ -46,6 +47,7 @@ export function createReservoirWaterMaterial(): {
     uTurbidity: { value: 0.14 },
     uAlgaeTint: { value: 0.12 },
     uMobileMode: { value: 0.0 },
+    uHasEnvMap: { value: 0.0 },
     uEnvMap: { value: null },
   };
 
@@ -106,6 +108,7 @@ export function createReservoirWaterMaterial(): {
       uniform float uTurbidity;
       uniform float uAlgaeTint;
       uniform float uMobileMode;
+      uniform float uHasEnvMap;
       uniform samplerCube uEnvMap;
 
       varying vec3 vWorldPos;
@@ -227,19 +230,19 @@ export function createReservoirWaterMaterial(): {
         vec3 horizonSky = mix(uSkyColor * 1.25, vec3(0.46, 0.76, 0.98), 0.28 + uRealisticMode * 0.24) + lightningTint;
         vec3 envRefl = mix(horizonSky, zenithSky, smoothstep(0.0, 0.65, R.y));
 
-        if ((uRayTracedReflections > 0.5 || uRealisticMode > 0.5) && uMobileMode < 0.5) {
-          vec3 cubeSample = textureCube(uEnvMap, R).rgb + lightningTint * 0.45;
-          envRefl = mix(envRefl, cubeSample * (1.10 + uRealisticMode * 0.22), 0.70 + uRealisticMode * 0.24);
+        if (uHasEnvMap > 0.5 && (uRayTracedReflections > 0.5 || uRealisticMode > 0.5) && uMobileMode < 0.5) {
+          vec3 cubeSample = clamp(textureCube(uEnvMap, R).rgb, 0.0, 2.0) + lightningTint * 0.45;
+          envRefl = mix(envRefl, cubeSample * (1.06 + uRealisticMode * 0.16), 0.65 + uRealisticMode * 0.20);
         }
 
         // Dual-lobe sun/moon + lightning specular (sharp mirror glint + soft shimmer)
         vec3 L = normalize(uSunDir);
         vec3 H = normalize(L + V);
-        float NdotH = max(dot(N, H), 0.0);
+        float NdotH = max(dot(N, H), 0.0001);
         float flashGain = 1.0 + uLightningFlash * 1.75;
         float tightPow = uMobileMode > 0.5 ? 96.0 : mix(170.0, 520.0, uRealisticMode);
-        float specTight = min(1.85, pow(NdotH, tightPow) * (1.38 + uRealisticMode * 2.05) * flashGain);
-        float specBroad = pow(NdotH, 32.0) * (0.16 + uRealisticMode * 0.18) * flashGain;
+        float specTight = min(1.5, pow(NdotH, tightPow) * (1.25 + uRealisticMode * 1.45) * flashGain);
+        float specBroad = min(0.45, pow(NdotH, 32.0) * (0.14 + uRealisticMode * 0.16) * flashGain);
 
         // Physical Beer-Lambert Depth, Stilling-Basin Clarity & Crystalline Turquoise Translucency
         float isUpstream = step(vWorldPos.z, -40.0);
@@ -868,12 +871,14 @@ export function createRealisticPuddleMaterial(): {
   uniforms: {
     uTime: THREE.IUniform<number>;
     uSkyColor: THREE.IUniform<THREE.Color>;
+    uHasEnvMap: THREE.IUniform<number>;
     uEnvMap: THREE.IUniform<THREE.CubeTexture | null>;
   };
 } {
   const uniforms = {
     uTime: { value: 0 },
     uSkyColor: { value: new THREE.Color('#3b5575') },
+    uHasEnvMap: { value: 0 },
     uEnvMap: { value: null },
   };
 
@@ -896,6 +901,7 @@ export function createRealisticPuddleMaterial(): {
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform vec3 uSkyColor;
+      uniform float uHasEnvMap;
       uniform samplerCube uEnvMap;
       varying vec2 vUv;
       varying vec3 vWorldPos;
@@ -918,7 +924,10 @@ export function createRealisticPuddleMaterial(): {
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 R = reflect(-V, N);
         float fresnel = pow(1.0 - max(dot(N, V), 0.001), 3.2);
-        vec3 refl = mix(uSkyColor * 0.75, textureCube(uEnvMap, R).rgb, 0.65);
+        vec3 skyGrad = mix(uSkyColor * 0.78, vec3(0.42, 0.68, 0.92), clamp(R.y * 0.8 + 0.25, 0.0, 1.0));
+        vec3 refl = uHasEnvMap > 0.5
+          ? mix(skyGrad, clamp(textureCube(uEnvMap, R).rgb, 0.0, 1.8), 0.65)
+          : skyGrad;
         vec3 wetEdge = vec3(0.06, 0.09, 0.14);
         vec3 col = mix(wetEdge, refl, clamp(0.45 + fresnel * 0.55, 0.0, 1.0));
         col += vec3(0.7, 0.85, 1.0) * max(0.0, rip1 + rip2) * 0.22;
@@ -1590,22 +1599,22 @@ export function createPipeFlowMaterial(colorHex = 0x38bdf8): {
       }
 
       void main() {
-        float active = clamp(uFlow, 0.0, 1.6);
-        float speed = 1.2 + active * 7.5;
+        float flowLevel = clamp(uFlow, 0.0, 1.6);
+        float speed = flowLevel > 0.01 ? (0.4 + flowLevel * 7.5) : 0.0;
         vec2 flowUv1 = vec2(vUv.x * 6.0 - uTime * speed, vUv.y * 8.0);
         vec2 flowUv2 = vec2(vUv.x * 14.0 - uTime * speed * 1.45, vUv.y * 16.0 + 2.3);
         float stream = noise(flowUv1) * 0.62 + noise(flowUv2) * 0.45;
-        float bubbles = smoothstep(0.66, 0.92, noise(flowUv2 * 1.8));
+        float bubbles = smoothstep(0.66, 0.92, noise(flowUv2 * 1.8)) * clamp(flowLevel * 1.25, 0.0, 1.0);
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(abs(dot(normalize(vWorldNormal), V)), 0.001), 2.4);
 
         vec3 stagnantCol = vec3(0.04, 0.16, 0.28);
         vec3 activeCol = mix(uColor * 0.55, vec3(0.88, 0.98, 1.0), clamp(stream * 0.72 + bubbles * 0.65, 0.0, 1.0));
-        vec3 col = mix(stagnantCol, activeCol, clamp(0.18 + active * 0.85, 0.0, 1.0));
-        col += vec3(0.65, 0.9, 1.0) * fresnel * 0.45;
+        vec3 col = mix(stagnantCol, activeCol, clamp(0.12 + flowLevel * 0.88, 0.0, 1.0));
+        col += vec3(0.65, 0.9, 1.0) * fresnel * (0.28 + flowLevel * 0.22);
 
-        float alpha = clamp(0.32 + fresnel * 0.35 + bubbles * 0.28 * clamp(active, 0.0, 1.0), 0.28, 0.88);
+        float alpha = clamp(0.28 + fresnel * 0.30 + bubbles * 0.28 * clamp(flowLevel, 0.0, 1.0), 0.24, 0.88);
         gl_FragColor = vec4(col, alpha);
       }
     `,

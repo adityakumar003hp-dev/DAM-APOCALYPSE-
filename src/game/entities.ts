@@ -298,50 +298,166 @@ export function animateCharacterRig(
   }
 }
 
-export function createOutboardBoat(hullColor = 0x1e293b): THREE.Group {
-  // Futuristic Hydrofoil Plasma Skimmer
+export function createOutboardBoat(hullColor = 0x1e293b, accentColor = 0x00f0ff): THREE.Group {
+  // High-Detail Twin-Outboard V-Hull Speed Boat
   const boat = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: hullColor, roughness: 0.28, metalness: 0.75 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.85 });
-  const cyanMat = new THREE.MeshStandardMaterial({
-    color: 0x00f0ff,
-    emissive: 0x00f0ff,
-    emissiveIntensity: 1.9,
+  const hullMat = new THREE.MeshStandardMaterial({ color: hullColor, roughness: 0.24, metalness: 0.72 });
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.32, metalness: 0.25 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.28, metalness: 0.86 });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.15 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.22, metalness: 0.92 });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: accentColor,
+    emissive: accentColor,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.35,
+    roughness: 0.08,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.72,
   });
 
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.68, 5.4), hullMat);
-  hull.position.y = 0.24;
-  hull.castShadow = true;
-  hull.receiveShadow = true;
-  boat.add(hull);
+  // Lower V-hull keel & deep chine hull
+  const lowerKeel = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.44, 5.2), hullMat);
+  lowerKeel.position.set(0, 0.14, 0.05);
+  lowerKeel.castShadow = true;
+  lowerKeel.receiveShadow = true;
+  boat.add(lowerKeel);
 
-  const bow = new THREE.Mesh(new THREE.ConeGeometry(1.35, 2.1, 4), hullMat);
+  const upperHull = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.54, 5.5), hullMat);
+  upperHull.position.set(0, 0.44, -0.05);
+  upperHull.castShadow = true;
+  upperHull.receiveShadow = true;
+  boat.add(upperHull);
+
+  // Recessed nonslip deck & bow foredeck
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.12, 4.9), deckMat);
+  deck.position.set(0, 0.68, -0.05);
+  deck.receiveShadow = true;
+  boat.add(deck);
+
+  // Flared pointed bow & stem cap
+  const bow = new THREE.Mesh(new THREE.ConeGeometry(1.45, 2.35, 4), hullMat);
   bow.rotation.x = Math.PI / 2;
   bow.rotation.y = Math.PI / 4;
-  bow.scale.set(1.2, 1, 0.55);
-  bow.position.set(0, 0.28, 3.4);
+  bow.scale.set(1.28, 1.0, 0.48);
+  bow.position.set(0, 0.42, 3.65);
+  bow.castShadow = true;
   boat.add(bow);
 
-  // Side Hydrofoil Wings & Neon Rails
-  for (const sx of [-1.42, 1.42]) {
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 3.2), trimMat);
-    fin.position.set(sx, 0.2, 0.2);
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 4.6), cyanMat);
-    rail.position.set(sx * 0.88, 0.62, 0.1);
-    boat.add(fin, rail);
+  const bowCap = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.14, 1.8), deckMat);
+  bowCap.position.set(0, 0.69, 3.05);
+  boat.add(bowCap);
+
+  // Gunwale rub-rails & accent hull stripes
+  for (const sx of [-1.34, 1.34]) {
+    const sponson = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 4.8), trimMat);
+    sponson.position.set(sx, 0.38, -0.1);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.09, 4.95), accentMat);
+    stripe.position.set(sx * 0.99, 0.66, 0.02);
+    boat.add(sponson, stripe);
   }
 
-  // Twin Ion Hydro-Jet Pods at stern
-  for (const jx of [-0.58, 0.58]) {
-    const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.8, 12), trimMat);
-    pod.rotation.x = Math.PI / 2;
-    pod.position.set(jx, 0.44, -2.85);
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.12, 10), cyanMat);
-    core.rotation.x = Math.PI / 2;
-    core.position.set(jx, 0.44, -3.26);
-    boat.add(pod, core);
+  // Curved tinted windshield & helm console + steering wheel
+  const consoleBase = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.55, 0.72), trimMat);
+  consoleBase.position.set(0, 0.95, 1.15);
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.58, 0.1), glassMat);
+  windshield.position.set(0, 1.38, 1.32);
+  windshield.rotation.x = -0.52;
+  const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.03, 8, 16), trimMat);
+  wheelRim.position.set(0.45, 1.14, 0.78);
+  wheelRim.rotation.x = -0.35;
+  boat.add(consoleBase, windshield, wheelRim);
+
+  // Twin bucket helm seats & aft lounge bench
+  for (const sx of [-0.52, 0.52]) {
+    const seatBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.24, 0.56), seatMat);
+    seatBase.position.set(sx, 0.84, 0.18);
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.64, 0.16), seatMat);
+    seatBack.position.set(sx, 1.16, -0.05);
+    boat.add(seatBase, seatBack);
+  }
+  const aftBench = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.34, 0.72), seatMat);
+  aftBench.position.set(0, 0.88, -1.75);
+  const aftBack = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.42, 0.18), trimMat);
+  aftBack.position.set(0, 1.18, -2.08);
+  boat.add(aftBench, aftBack);
+
+  // Navigation Lights (Port Red, Starboard Green, Stern Mast White)
+  const portLight = new THREE.Mesh(
+    new THREE.SphereGeometry(0.08, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 })
+  );
+  portLight.position.set(-1.12, 0.82, 2.25);
+  const stbdLight = new THREE.Mesh(
+    new THREE.SphereGeometry(0.08, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0x22c55e })
+  );
+  stbdLight.position.set(1.12, 0.82, 2.25);
+  const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.95, 6), trimMat);
+  mastPole.position.set(0.88, 1.42, -2.42);
+  const mastLamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.09, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfef08a })
+  );
+  mastLamp.position.set(0.88, 1.92, -2.42);
+  boat.add(portLight, stbdLight, mastPole, mastLamp);
+
+  // Twin Transom Outboard Motors + Spinning 3-Blade Propellers
+  const props: THREE.Group[] = [];
+  for (const jx of [-0.56, 0.56]) {
+    const cowling = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.54, 0.68), trimMat);
+    cowling.position.set(jx, 0.92, -2.95);
+    const cowlAccent = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.08, 0.62), accentMat);
+    cowlAccent.position.set(jx, 1.08, -2.95);
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.72, 0.28), hullMat);
+    leg.position.set(jx, 0.34, -3.02);
+    const propGroup = new THREE.Group();
+    propGroup.position.set(jx, 0.04, -3.22);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.05, 0.18, 8), brassMat);
+    hub.rotation.x = Math.PI / 2;
+    propGroup.add(hub);
+    for (let bi = 0; bi < 3; bi++) {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.24, 0.03), brassMat);
+      blade.rotation.z = (bi * Math.PI * 2) / 3;
+      blade.position.set(Math.sin(-blade.rotation.z) * 0.11, Math.cos(blade.rotation.z) * 0.11, -0.02);
+      propGroup.add(blade);
+    }
+    props.push(propGroup);
+    boat.add(cowling, cowlAccent, leg, propGroup);
   }
 
+  // Pre-allocated Animated 3D Stern Wake V-Plume (zero-GC)
+  const wakeGroup = new THREE.Group();
+  wakeGroup.position.set(0, 0.04, -3.25);
+  wakeGroup.visible = false;
+  const wakeMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f2fe,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+  });
+  const wakeLeft = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.06, 6.2), wakeMat);
+  wakeLeft.position.set(-1.35, 0.02, -2.9);
+  wakeLeft.rotation.y = 0.38;
+  const wakeRight = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.06, 6.2), wakeMat);
+  wakeRight.position.set(1.35, 0.02, -2.9);
+  wakeRight.rotation.y = -0.38;
+  const wakeCenter = new THREE.Mesh(new THREE.ConeGeometry(0.85, 5.2, 8), wakeMat);
+  wakeCenter.rotation.x = -Math.PI / 2;
+  wakeCenter.scale.set(1.0, 1.0, 0.18);
+  wakeCenter.position.set(0, 0.03, -2.6);
+  wakeGroup.add(wakeLeft, wakeRight, wakeCenter);
+  boat.add(wakeGroup);
+
+  boat.userData.props = props;
+  boat.userData.wakeGroup = wakeGroup;
+  boat.userData.wakeMat = wakeMat;
   return boat;
 }
 

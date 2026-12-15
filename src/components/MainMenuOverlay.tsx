@@ -13,8 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DamSpawnTarget,
   GameModeId,
   GraphicsSettings,
+  MOD_FRACTION_CATEGORIES,
   ROLE_CONFIG,
   TeamRole,
 } from '../game/types';
@@ -36,13 +38,14 @@ interface MainMenuOverlayProps {
   stage: AppStage;
   graphics: GraphicsSettings;
   selectedRole: TeamRole;
+  selectedSpawnDam: DamSpawnTarget;
   selectedGameMode: GameModeId;
   unlockedRoles: TeamRole[];
   points: number;
   onSkipIntro: () => void;
   onPlayFromMenu: () => void;
   onGraphicsChange: (next: GraphicsSettings) => void;
-  onSelectRole: (role: TeamRole) => void;
+  onSelectRole: (role: TeamRole, spawnDam: DamSpawnTarget) => void;
   onSelectGameMode: (mode: GameModeId) => void;
   onStartGame: () => void;
   onBackToMenu: () => void;
@@ -52,6 +55,7 @@ export const MainMenuOverlay: React.FC<MainMenuOverlayProps> = ({
   stage,
   graphics,
   selectedRole,
+  selectedSpawnDam,
   selectedGameMode,
   unlockedRoles,
   points,
@@ -113,6 +117,7 @@ export const MainMenuOverlay: React.FC<MainMenuOverlayProps> = ({
             Twin-Dam Hydro Complex · Upstream Basin Flyover
           </div>
           <button
+            type="button"
             onClick={onSkipIntro}
             className="px-4 py-1.5 rounded bg-slate-950/90 hover:bg-slate-800 border border-white/25 text-xs font-semibold text-white cursor-pointer"
           >
@@ -242,7 +247,12 @@ export const MainMenuOverlay: React.FC<MainMenuOverlayProps> = ({
         </div>
 
         {subModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setSubModal(null);
+            }}
+          >
             <div className="w-full max-w-md bg-zinc-950 border border-white/20 rounded-xl p-5 shadow-2xl">
               <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-3">
                 <h3 className="font-display text-lg font-bold text-white uppercase">
@@ -253,10 +263,13 @@ export const MainMenuOverlay: React.FC<MainMenuOverlayProps> = ({
                     : 'VIP Dam Clearance'}
                 </h3>
                 <button
+                  type="button"
                   onClick={() => setSubModal(null)}
-                  className="p-1.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
+                  className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-red-700/80 border border-white/15 text-zinc-200 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                  aria-label="Close modal"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
+                  <span>EXIT</span>
                 </button>
               </div>
 
@@ -315,8 +328,9 @@ export const MainMenuOverlay: React.FC<MainMenuOverlayProps> = ({
             </p>
           </div>
           <button
+            type="button"
             onClick={onBackToMenu}
-            className="px-3 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs text-zinc-200 cursor-pointer"
+            className="px-3 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-zinc-200 cursor-pointer"
           >
             ← Back to Menu
           </button>
@@ -418,42 +432,61 @@ export const MainMenuOverlay: React.FC<MainMenuOverlayProps> = ({
           </div>
         </div>
 
-        {/* Step 3: Division Selection */}
+        {/* Step 3: MOD FRACTION Selection (Dam 1 / Dam 2 Spawn Deployment) */}
         <div className="mb-5">
           <div className="flex items-center gap-2 text-xs font-display font-bold uppercase tracking-wider text-emerald-300 mb-2">
             <Users className="w-4 h-4" />
-            Step 3 · Choose Starting Team / Division
+            Step 3 · MOD FRACTION (Select Division &amp; Dam 1 / Dam 2 Spawn)
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {(Object.keys(ROLE_CONFIG) as TeamRole[]).map((role) => {
-              const cfg = ROLE_CONFIG[role];
-              const unlocked = unlockedRoles.includes(role);
-              const active = selectedRole === role;
-              return (
-                <button
-                  key={role}
-                  disabled={!unlocked && points < cfg.unlockCost}
-                  onClick={() => onSelectRole(role)}
-                  className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                    active
-                      ? 'bg-zinc-800 border-sky-400 ring-1 ring-sky-400'
-                      : 'bg-zinc-900/90 border-white/10 hover:border-white/30'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span
-                      className="font-display font-bold text-xs"
-                      style={{ color: cfg.accentColor }}
-                    >
-                      {cfg.name}
-                    </span>
-                    {role.startsWith('admin') && <Shield className="w-3.5 h-3.5 text-sky-300" />}
-                  </div>
-                  <p className="text-[10px] text-zinc-400 mt-0.5 line-clamp-2">{cfg.description}</p>
-                </button>
-              );
-            })}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {MOD_FRACTION_CATEGORIES.map((group) => (
+              <div
+                key={group.category}
+                className="p-2 rounded-lg bg-zinc-900/90 border border-white/10 flex flex-col gap-1.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span
+                    className="font-display font-extrabold text-[11px] tracking-wider"
+                    style={{ color: group.accentColor }}
+                  >
+                    {group.category}
+                  </span>
+                  {(group.category === 'ADMIN GOD MODE' || group.category === 'ADMIN SECURITY') && (
+                    <Shield className="w-3.5 h-3.5 text-sky-300" />
+                  )}
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {group.entries.map((entry) => {
+                    const cfg = ROLE_CONFIG[entry.role];
+                    const unlocked = unlockedRoles.includes(entry.role);
+                    const active =
+                      selectedRole === entry.role && selectedSpawnDam === entry.spawnDam;
+                    return (
+                      <button
+                        key={entry.id}
+                        disabled={!unlocked && points < cfg.unlockCost}
+                        onClick={() => onSelectRole(entry.role, entry.spawnDam)}
+                        className={`px-2.5 py-1.5 rounded border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                          active
+                            ? 'bg-zinc-800 border-sky-400 ring-1 ring-sky-400'
+                            : 'bg-zinc-950/90 border-white/10 hover:border-white/30'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-display font-bold text-xs text-white">
+                            {entry.label}
+                          </span>
+                          <span className="text-[10px] font-mono-num text-zinc-400">
+                            {!unlocked ? `${cfg.unlockCost} pts` : entry.spawnDam === 'dam1' ? 'D1' : 'D2'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
 

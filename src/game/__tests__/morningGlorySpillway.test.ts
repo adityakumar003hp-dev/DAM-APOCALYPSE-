@@ -78,6 +78,10 @@ describe('Morning Glory Spillway Hydro Conservation & Geometry', () => {
     });
     hydro.primaryDam.turbines.forEach((pt) => {
       pt.active = false;
+      pt.rpmRatio = 0;
+      pt.flowRatio = 0;
+      pt.effectIntensity = 0;
+      pt.status = 'STOPPED';
     });
     hydro.connectingRiverBuffer = 0;
 

@@ -58,7 +58,26 @@ import {
   DEEP_LAKE_BOUNDS,
   DeepLakeExpansionRefs,
   getDeepLakeBedHeight,
+  getDeepLakeVerticalTier,
+  getSubterraneanFloorAndBounds,
 } from './deepLakeExpansion';
+import {
+  buildHadalCavernExpansion,
+  HadalCavernExpansionRefs,
+} from './hadalCavernExpansion';
+import {
+  buildVortarixIsland,
+  isInsideVortarixCave,
+  VORTARIX_CAVE_BOUNDS,
+  VORTARIX_ISLAND_BOUNDS,
+  VORTARIX_JETTY_POS,
+  VORTARIX_SUMMIT_POS,
+  VortarixIslandRefs,
+} from './vortarixIsland';
+import {
+  buildPrimordialExpanse,
+  PrimordialExpanseRefs,
+} from './primordialExpanse';
 import { DamFacilitiesBundle } from './facilityRegistry';
 import { buildPrimarySpillwayGatesAndDualGalleries } from './galleriesAndPrimaryGates';
 import { buildFacilitiesPartA } from './facilityBuildersA';
@@ -176,6 +195,8 @@ export interface DamWorld {
   secondaryBoilRings: THREE.Mesh[];
   secondaryWakeFans: THREE.Mesh[];
   secondaryNozzleMistSprites: THREE.Sprite[];
+  waterfallBoilRings: THREE.Mesh[];
+  waterfallBoilUniforms: TurbineJetUniforms[];
   dischargeLight: THREE.PointLight;
   penstockFlowUniforms: PipeFlowUniforms[];
   pipeHallFlowUniforms: PipeFlowUniforms[];
@@ -222,6 +243,9 @@ export interface DamWorld {
   compositeDam: CompositeDamFeatureRefs;
   largeDamWater: LargeDamWaterSystemRefs;
   deepLake: DeepLakeExpansionRefs;
+  hadalCavern: HadalCavernExpansionRefs;
+  primordialExpanse: PrimordialExpanseRefs;
+  vortarixIsland: VortarixIslandRefs;
   facilitiesBundle: DamFacilitiesBundle;
   evacCenter: EvacCenterRefs;
   hologramMaterials: THREE.ShaderMaterial[];
@@ -434,11 +458,11 @@ export function buildDamWorld(
   waterMesh.renderOrder = 2;
   scene.add(waterMesh);
 
-  // Primary Reservoir AFTER the Primary Dam and BEFORE the Secondary Dam (Z = -245..-43, dynamically rises Y=52..66)
-  const upperWaterGeo = new THREE.PlaneGeometry(250, 202, 56, 44);
+  // Primary Reservoir AFTER the Primary Dam and BEFORE the Secondary Dam (Z = -245..-46.1, flush against upstream dam batter)
+  const upperWaterGeo = new THREE.PlaneGeometry(250, 198.9, 56, 44);
   upperWaterGeo.rotateX(-Math.PI / 2);
   const upperWaterMesh = new THREE.Mesh(upperWaterGeo, waterMaterial);
-  upperWaterMesh.position.set(-10, 58, -144);
+  upperWaterMesh.position.set(-10, 58, -145.55);
   upperWaterMesh.receiveShadow = true;
   upperWaterMesh.renderOrder = 2;
   scene.add(upperWaterMesh);
@@ -451,12 +475,13 @@ export function buildDamWorld(
     return r1 * r1 * 22.0 + r2 * r2 * 9.5 + r3 * 3.8;
   };
 
-  // Secondary Reservoir AFTER the Secondary Dam. It is a separate surface from the
-  // downstream giant water bodies so each region can be navigated and simulated clearly.
-  const secondaryWaterGeo = new THREE.PlaneGeometry(240, 213, 64, 56);
+  // Secondary Reservoir AFTER the Secondary Dam (X = -130..+12, Z = -5.8..+205):
+  // stays flush against the powerhouse tailrace apron and 100% clear of the East Plaza,
+  // Cryo-Medical, Treatment Plant, Operator Wing, and Special Unit foundations.
+  const secondaryWaterGeo = new THREE.PlaneGeometry(142, 210.8, 44, 56);
   secondaryWaterGeo.rotateX(-Math.PI / 2);
   const secondaryWaterMesh = new THREE.Mesh(secondaryWaterGeo, waterMaterial);
-  secondaryWaterMesh.position.set(-10, 0, 98.5);
+  secondaryWaterMesh.position.set(-59, 0, 99.6);
   secondaryWaterMesh.receiveShadow = true;
   secondaryWaterMesh.renderOrder = 2;
   scene.add(secondaryWaterMesh);
@@ -515,11 +540,11 @@ export function buildDamWorld(
     } else {
       const canyonDist = Math.max(0, Math.abs(vx + 10) - 88);
       const sideLift = Math.pow(canyonDist, 1.04) * 0.92;
-      const catchmentNorthLift = worldZ < -645 ? Math.pow(-645 - worldZ, 1.08) * 1.15 : 0;
+      const catchmentNorthLift = worldZ < -1060 ? Math.pow(-1060 - worldZ, 1.08) * 1.15 : 0;
       const ridge = ridgedFbm(vx, vz) - 8.5;
       h = Math.max(-2.5, sideLift + catchmentNorthLift + ridge * (0.45 + Math.min(1, canyonDist / 45) * 0.65));
 
-      if (worldZ <= -242 && worldZ >= -675) {
+      if (worldZ <= -242 && worldZ >= -1085) {
         const northBase = worldZ < -422 ? 96 : THREE.MathUtils.lerp(48, 86, THREE.MathUtils.clamp((-242 - worldZ) / 180, 0, 1));
         h = Math.max(northBase, sideLift + northBase + ridge * 0.65);
       } else if (worldZ < -40 && worldZ > -242) {
@@ -580,14 +605,14 @@ export function buildDamWorld(
     return h;
   };
 
-  // High-Resolution Sculpted Two-Dam Alpine Valley Terrain (160 x 192 grid covering Z = -680..+410)
-  const terrainGeo = new THREE.PlaneGeometry(760, 1090, 160, 192);
+  // High-Resolution Sculpted Two-Dam Alpine Valley Terrain (184 x 224 grid covering Z = -1110..+410)
+  const terrainGeo = new THREE.PlaneGeometry(980, 1520, 184, 224);
   terrainGeo.rotateX(-Math.PI / 2);
   const posAttr = terrainGeo.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
     const vx = posAttr.getX(i);
     const vz = posAttr.getZ(i);
-    posAttr.setY(i, getTerrainHeight(vx, vz - 135));
+    posAttr.setY(i, getTerrainHeight(vx, vz - 350));
   }
   terrainGeo.computeVertexNormals();
   const normAttr = terrainGeo.attributes.normal;
@@ -631,14 +656,19 @@ export function buildDamWorld(
   });
   applyRealisticSurfaceWeathering(terrainMat, weatherUniforms, 'terrain');
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
-  terrainMesh.position.set(0, 0, -135);
+  terrainMesh.position.set(0, 0, -350);
   terrainMesh.receiveShadow = true;
   scene.add(terrainMesh);
 
   const deepLake = buildDeepLakeExpansion(scene, getTerrainHeight);
+  const vortarixIsland = buildVortarixIsland(scene, tex, floors, ramps, walls, interactives);
+  const hadalCavern = buildHadalCavernExpansion(scene);
+  const primordialExpanse = buildPrimordialExpanse(scene);
 
   // 2 Cascading Northern Mountain Waterfalls feeding the Lake (shader-driven fluid chutes)
   const waterfalls: THREE.Mesh[] = [];
+  const waterfallBoilRings: THREE.Mesh[] = [];
+  const waterfallBoilUniforms: TurbineJetUniforms[] = [];
   const breakWaveUniforms: DamBreakWaveUniforms[] = [];
   const wfNappe = createSpillwayNappeMaterial(false);
   breakWaveUniforms.push(wfNappe.uniforms);
@@ -661,13 +691,15 @@ export function buildDamWorld(
     scene.add(wf);
     waterfalls.push(wf);
 
-    const plungeRing = new THREE.Mesh(
-      new THREE.RingGeometry(wWidth * 0.45, wWidth * 1.25, 22),
-      new THREE.MeshBasicMaterial({ color: 0xf0f9ff, transparent: true, opacity: 0.54, side: THREE.DoubleSide })
-    );
-    plungeRing.rotation.x = -Math.PI / 2;
-    plungeRing.position.set(wx, 54.6, wz + 8);
-    scene.add(plungeRing);
+    const wfBoil = createTurbineBoilRingMaterial('secondary');
+    waterfallBoilUniforms.push(wfBoil.uniforms);
+    const wfBoilGeo = new THREE.PlaneGeometry(wWidth * 1.9, wWidth * 1.9);
+    wfBoilGeo.rotateX(-Math.PI / 2);
+    const wfBoilMesh = new THREE.Mesh(wfBoilGeo, wfBoil.material);
+    wfBoilMesh.position.set(wx, 58.14, wz + 8);
+    wfBoilMesh.renderOrder = 3;
+    scene.add(wfBoilMesh);
+    waterfallBoilRings.push(wfBoilMesh);
   }
 
   // =========================================================
@@ -865,9 +897,8 @@ export function buildDamWorld(
     addBox(0.65, 44.0, 0.48, jx, 45.6, -31.85, cleanConcreteMat, false, false);
     addBox(0.2, 44.0, 0.56, jx, 45.6, -31.78, secBronzeMat, false, false);
   }
-  for (const abx of [-132, 108]) {
-    addBox(12.0, 68.0, 22.0, abx, 34.0, -37.5, damConcreteMat, true);
-  }
+  // Flush west flank canyon thrust abutment joining monoliths cleanly to Aux spillway
+  addBox(4.0, 68.0, 22.0, -132.0, 34.0, -37.5, damConcreteMat, true);
 
   // 4 Upstream Hydro Intake Gate Towers clear of battered upstream wall (Z=-54.8)
   for (const [towerIdx, ix] of [-75, -35, 15, 55].entries()) {
@@ -2751,7 +2782,7 @@ export function buildDamWorld(
       sg.add(bus);
     }
     scene.add(sg);
-    walls.push({ minX: 5.1, maxX: 7.3, minY: 8.0, maxY: 10.6, minZ: gz - 1.0, maxZ: gz + 1.0 });
+    walls.push({ minX: 5.1, maxX: 7.3, minY: 9.05, maxY: 10.6, minZ: gz - 1.0, maxZ: gz + 1.0 });
   }
   addBox(7.2, 0.42, 0.75, 6.2, 14.9, -26.0, genCopperMat, false, false);
   addWallSign(['TURBINE & GENERATOR ROOM', 'SG-1 & SG-2 SYNCHRONOUS UNITS'], 2.0, 13.6, -31.4, 0, 5.6, 1.3, '#0f172a', '#38bdf8');
@@ -3097,7 +3128,7 @@ export function buildDamWorld(
   addBox(36, 0.75, 1.2, -85, 17.3, -2.2, drainYellowMat, false, false); // Yellow overhead hoist gantry beam
   addBox(36, 14, 1.5, -85, 7, -7.45, damConcreteMat, true);  // Rear dark back wall (flush south of Crane Yard Z=-8.2!)
   for (const px of [-102, -91, -79, -68]) {
-    addBox(2.4, 14.8, 7.2, px, 7.4, -4.6, cleanConcreteMat, true);
+    addBox(2.4, 14.8, 5.7, px, 7.4, -3.85, cleanConcreteMat, true);
     addBox(1.1, 0.75, 1.1, px, 16.575, -2.2, drainYellowMat, false, false);
   }
   // 3 Massive Recessed Steel Grating + Ribbed Gate Leaves inside the ΔP Spillway Bays
@@ -3789,7 +3820,7 @@ export function buildDamWorld(
 
   // Oil Inc Guard Tower, Raised Open Boom Barriers, Solid Oil Drums, Tank & Raider Humvee
   addBox(4.2, 14, 4.2, 13.5, 15.0, 140, darkSteelMat, true);
-  addBox(5.2, 2.8, 5.2, 13.5, 22.8, 140, cleanConcreteMat, true);
+  addBox(5.2, 2.8, 5.2, 13.5, 23.4, 140, cleanConcreteMat, true);
   for (const bx of [21.5, 36.5]) {
     const oBoom = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.25, 0.24), new THREE.MeshStandardMaterial({ map: tex.redBoomStripe }));
     oBoom.position.set(bx, 11.2, 133);
@@ -4593,6 +4624,7 @@ export function buildDamWorld(
       darkSteelMat,
       roadMat,
       floorTileMat,
+      waterMaterial,
     },
     floors,
     ramps,
@@ -4653,6 +4685,9 @@ export function buildDamWorld(
   // 9. GROUND HEIGHT & LOCATION QUERY HELPERS
   // =========================================================
   const getGroundHeight = (x: number, currentY: number, z: number): number => {
+    if (z <= -1080 || (currentY < 6.0 && z <= -340)) {
+      return getSubterraneanFloorAndBounds(x, currentY, z).floorY;
+    }
     // Check ramps first
     for (const r of ramps) {
       if (x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ) {
@@ -4678,8 +4713,8 @@ export function buildDamWorld(
     }
     if (found) return bestY;
 
-    // Continuous terrain fallback across canyon hills, shorelines & reservoirs (downstream river bed stays < -0.5 for swimming)
-    return Math.max(-2.2, Math.min(130, getTerrainHeight(x, z)));
+    // Continuous terrain fallback across canyon hills, Vortarix Island beaches/trails & reservoirs
+    return Math.max(-2.2, Math.min(140, getTerrainHeight(x, z)));
   };
 
   const getLocationName = (x: number, y: number, z: number): string => {
@@ -4694,13 +4729,49 @@ export function buildDamWorld(
     if (x >= -158 && x <= -124 && z >= -114 && z <= 64 && y < 22) {
       return x >= -136 ? 'Primary Conduit Interior Tour Gallery' : 'Primary Middle Outlet Tunnel (29m Bore)';
     }
+    if (z <= -1080) {
+      if (y < -175) return 'Primordial Expanse — Underground Ocean';
+      if (Math.hypot(x + 12, z + 2060) < 165) return 'Voraxis Sanctuary & Nesting Caldera';
+      if (Math.hypot(x + 345, z + 1800) < 110 || Math.hypot(x - 395, z + 1880) < 110) {
+        return 'Primordial Expanse — Geothermal Chamber';
+      }
+      if (Math.abs(x) > 250 && z > -1650 && z < -1250) {
+        return 'Primordial Expanse — Ancient Underground Forest';
+      }
+      return 'The Primordial Expanse';
+    }
+    if (z <= -340 && y < 4.0) {
+      const tier = getDeepLakeVerticalTier(y, z);
+      if (tier === 'primordial_tunnel') return 'Northern Abyssal Rift Tunnel → Primordial Expanse';
+      if (tier === 'sunken_plain_900ft') return '900-ft Sunken Plain & Wrecks';
+      if (tier === 'descending_shaft') return 'Descending Abyssal Shaft (900 → 150,000 ft)';
+      return '150,000-ft Hadal Cavern Dome';
+    }
     if (
       z < -426 &&
       z >= DEEP_LAKE_BOUNDS.minZ &&
       x > DEEP_LAKE_BOUNDS.minX &&
       x < DEEP_LAKE_BOUNDS.maxX
     ) {
-      return y < 48 ? 'Deep Lake Abyssal Chasm' : 'Lake';
+      if (isInsideVortarixCave(x, y, z)) {
+        return 'Vortarix Island · Coastal Basalt Sea Cave';
+      }
+      if (Math.hypot(x - VORTARIX_JETTY_POS.x, z - VORTARIX_JETTY_POS.z) < 11) {
+        return 'Vortarix Island · Research Jetty';
+      }
+      if (Math.hypot(x - VORTARIX_SUMMIT_POS.x, z - VORTARIX_SUMMIT_POS.z) < 18 && y >= 129) {
+        return 'Vortarix Island · Summit Research Outpost';
+      }
+      if (
+        x >= VORTARIX_ISLAND_BOUNDS.minX &&
+        x <= VORTARIX_ISLAND_BOUNDS.maxX &&
+        z >= VORTARIX_ISLAND_BOUNDS.minZ &&
+        z <= VORTARIX_ISLAND_BOUNDS.maxZ &&
+        getTerrainHeight(x, z) >= VORTARIX_ISLAND_BOUNDS.waterlineY - 0.15
+      ) {
+        return y >= 114 ? 'Vortarix Island · Highland Ridge' : 'Vortarix Island · Coastal Shoreline';
+      }
+      return y < 48 ? 'Deep Lake Abyssal Chasm (3x)' : 'Deep Lake (3x Expanded)';
     }
     if (z >= -426 && z <= -394 && x >= 56 && x <= 90 && z >= -421 && z <= -415.5) {
       if (y >= 87.5 && y < 93.0) return 'Primary Dam Inspection Gallery';
@@ -4862,6 +4933,7 @@ export function buildDamWorld(
     ...mistSprites,
     ...secondaryNozzleMistSprites,
     ...turbineJets,
+    ...waterfallBoilRings,
     ...expansion.dynamicObjects,
     ...facilities.dynamicObjects,
     ...outpost.dynamicObjects,
@@ -4871,6 +4943,7 @@ export function buildDamWorld(
     ...largeDamWater.dynamicObjects,
     ...facilitiesBundle.dynamicObjects,
     ...evacCenter.dynamicObjects,
+    ...vortarixIsland.dynamicObjects,
   ]);
   scene.traverse((obj) => {
     let isDyn = dynamicRoots.has(obj);
@@ -4904,6 +4977,8 @@ export function buildDamWorld(
     secondaryBoilRings,
     secondaryWakeFans,
     secondaryNozzleMistSprites,
+    waterfallBoilRings,
+    waterfallBoilUniforms,
     dischargeLight,
     penstockFlowUniforms,
     pipeHallFlowUniforms,
@@ -4950,6 +5025,9 @@ export function buildDamWorld(
     compositeDam,
     largeDamWater,
     deepLake,
+    hadalCavern,
+    primordialExpanse,
+    vortarixIsland,
     facilitiesBundle,
     evacCenter,
     hologramMaterials: [

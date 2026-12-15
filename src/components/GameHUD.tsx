@@ -51,6 +51,10 @@ interface GameHUDProps {
   onCycleVizMode: () => void;
   onExitCctv: () => void;
   onExitVehicle: () => void;
+  onExitRov: () => void;
+  onExitOcean: () => void;
+  onExitBoat: () => void;
+  onExitToMenu: () => void;
   onInteract: () => void;
   onReload: () => void;
   onJump: () => void;
@@ -138,6 +142,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCycleVizMode,
   onExitCctv,
   onExitVehicle,
+  onExitRov,
+  onExitOcean,
+  onExitBoat,
+  onExitToMenu,
   onInteract,
   onReload,
   onJump,
@@ -193,7 +201,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* AQUATIC BIO-SONAR VISION OVERLAY (Projected Creature Distance, Depth, Behaviour & Alerts) */}
       {telemetry.visionMode.enabled && (
         <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded bg-slate-950/90 border border-cyan-400/70 text-[10px] font-mono tabular-nums text-cyan-200 flex items-center gap-2.5">
+          <div className="pointer-events-auto absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded bg-slate-950/90 border border-cyan-400/70 text-[10px] font-mono tabular-nums text-cyan-200 flex items-center gap-2.5">
             <Radar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
             <span>BIO-SONAR VISION ACTIVE</span>
             <span className="text-zinc-400">·</span>
@@ -206,8 +214,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </span>
               </>
             )}
-            <span className="text-zinc-400">·</span>
-            <span>[N] TOGGLE</span>
+            <button
+              type="button"
+              onClick={onToggleVisionMode}
+              className="px-2 py-0.5 rounded bg-red-700 hover:bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+              title="Exit Bio-Sonar Vision [N]"
+            >
+              EXIT [N]
+            </button>
           </div>
 
           {telemetry.visionMode.blips.map((b) => {
@@ -307,6 +321,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={onToggleCinematicPip}
                 className="px-2.5 py-1.5 rounded bg-sky-700 hover:bg-sky-600 border border-sky-400/60 text-[11px] font-bold text-white flex items-center gap-1 cursor-pointer"
                 title="Switch to Live Picture-in-Picture (B) & Regain Camera"
@@ -315,12 +330,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <span>[B] Live PiP</span>
               </button>
               <button
+                type="button"
                 onClick={onSkipCinematic}
-                className="px-2.5 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-white/25 text-[11px] font-bold text-white flex items-center gap-1 cursor-pointer"
-                title="Skip Fullscreen Flyover (Space)"
+                className="px-2.5 py-1.5 rounded bg-zinc-800 hover:bg-red-700 border border-white/25 text-[11px] font-bold text-white flex items-center gap-1 cursor-pointer"
+                title="Exit Fullscreen Flyover (Space / Esc)"
               >
                 <SkipForward className="w-3.5 h-3.5" />
-                <span>[Space] Skip</span>
+                <span>EXIT FLYOVER</span>
               </button>
             </div>
           </div>
@@ -361,6 +377,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
+                type="button"
                 onClick={onToggleCinematicPip}
                 className="p-1 rounded bg-zinc-800 hover:bg-sky-700 text-zinc-200 cursor-pointer"
                 title="Expand Full Flyover (B)"
@@ -369,6 +386,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <Maximize2 className="w-3 h-3" />
               </button>
               <button
+                type="button"
                 onClick={onDismissCinematic}
                 className="p-1 rounded bg-zinc-800 hover:bg-red-700 text-zinc-200 cursor-pointer"
                 title="Dismiss Director Cam"
@@ -617,9 +635,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </span>
             </div>
           )}
+          {telemetry.aetherChernobog.discovered &&
+            (telemetry.aetherChernobog.awakened || telemetry.aetherChernobog.activeAlert) && (
+            <div className="mt-1.5 px-3 py-1.5 rounded bg-sky-950/95 border border-cyan-400 text-xs font-mono tabular-nums font-bold text-cyan-100 flex items-center gap-2 shadow-lg">
+              <AlertTriangle className="w-4 h-4 text-violet-300 shrink-0" />
+              <span>
+                AETHER-CHERNOBOG: {telemetry.aetherChernobog.activeAlert ?? telemetry.aetherChernobog.behaviorState.replace(/_/g, ' ')} · {telemetry.aetherChernobog.depthFt.toLocaleString()} ft · {telemetry.aetherChernobog.cherenkovOutputPct}% Cherenkov
+              </span>
+            </div>
+          )}
+          {telemetry.voraxis.discovered &&
+            (telemetry.voraxis.awakened || telemetry.voraxis.activeAlert) && (
+            <div className="mt-1.5 px-3 py-1.5 rounded bg-rose-950/95 border border-rose-400 text-xs font-mono tabular-nums font-bold text-rose-100 flex items-center gap-2 shadow-lg">
+              <AlertTriangle className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span>
+                VORAXIS [{telemetry.voraxis.realm.toUpperCase()}]: {telemetry.voraxis.activeAlert ?? telemetry.voraxis.behaviorState.replace(/_/g, ' ')} · HP {telemetry.voraxis.healthPct}% · EN {telemetry.voraxis.energyPct}%{telemetry.voraxis.activeAbilityIds.length > 0 ? ` · ${telemetry.voraxis.activeAbilityIds.slice(0, 2).map((a) => a.replace(/_/g, ' ')).join(' + ')}` : ''}
+              </span>
+            </div>
+          )}
           {telemetry.locationName.startsWith('Ocean') && (
-            <div className="mt-1 px-3 py-1 rounded bg-sky-950/95 border border-sky-400/70 text-[11px] font-mono tabular-nums text-sky-100">
-              OCEAN EXPEDITION · {telemetry.oceanEcosystem.activeHabitatName} · {telemetry.oceanEcosystem.salinityPsu} PSU · {telemetry.oceanEcosystem.temperatureC}°C · Light {telemetry.oceanEcosystem.lightPct}%
+            <div className="pointer-events-auto mt-1 px-3 py-1 rounded bg-sky-950/95 border border-sky-400/70 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono tabular-nums text-sky-100">
+              <span>
+                OCEAN EXPEDITION · {telemetry.oceanEcosystem.activeHabitatName} · {telemetry.oceanEcosystem.salinityPsu} PSU · {telemetry.oceanEcosystem.temperatureC}°C · Light {telemetry.oceanEcosystem.lightPct}%
+              </span>
+              <button
+                type="button"
+                onClick={onExitOcean}
+                className="px-2 py-0.5 rounded bg-red-700 hover:bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+              >
+                EXIT OCEAN
+              </button>
             </div>
           )}
 
@@ -665,6 +710,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     CUTAWAY
                   </button>
                   <button
+                    type="button"
                     onClick={() => onSetSpillwayInspection('off')}
                     className="px-2 py-0.5 rounded bg-red-700 hover:bg-red-600 text-white text-[10px] font-bold cursor-pointer"
                   >
@@ -720,6 +766,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 LIVE CCTV FEED · CAM-0{telemetry.activeCctvId}
               </span>
               <button
+                type="button"
                 onClick={onExitCctv}
                 className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] cursor-pointer"
               >
@@ -729,9 +776,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
 
           {telemetry.rov.piloting && (
-            <div className="mt-1.5 px-3 py-1 rounded bg-sky-950/90 border border-sky-400 text-xs font-bold text-sky-200">
-              ROV SUBMERSIBLE ACTIVE · WASD Dive/Steer · Space Up · Shift Down · [E] Seal Leak / Exit
-              {telemetry.rov.nearestLeakDist !== null && ` · Nearest Leak ${telemetry.rov.nearestLeakDist}m`}
+            <div className="pointer-events-auto mt-1.5 px-3 py-1 rounded bg-sky-950/90 border border-sky-400 flex flex-wrap items-center justify-center gap-2 text-xs font-bold text-sky-200">
+              <span>
+                ROV SUBMERSIBLE ACTIVE · WASD Dive/Steer · Space Up · Shift Down · [E] Seal Leak
+                {telemetry.rov.nearestLeakDist !== null && ` · Nearest Leak ${telemetry.rov.nearestLeakDist}m`}
+              </span>
+              <button
+                type="button"
+                onClick={onExitRov}
+                className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer"
+              >
+                EXIT ROV
+              </button>
             </div>
           )}
 
@@ -746,11 +802,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   ? 'LITTORAL MICRO-SUB · WASD Steer · Space/Up Ascend · Shift/C/Down Dive'
                   : telemetry.activeVehicle === 'submarine'
                   ? 'PRIMARY CYBER-SUBMARINE · WASD Dive · Space/Up Ascend · Shift/C/Down Dive'
+                  : telemetry.activeVehicle === 'boat_deep_lake'
+                  ? 'DEEP LAKE SPEED BOAT · W/S Throttle · A/D Steer · Shift Boost'
+                  : telemetry.activeVehicle === 'boat_primary'
+                  ? 'PRIMARY RESERVOIR SPEED BOAT · W/S Throttle · A/D Steer · Shift Boost'
+                  : telemetry.activeVehicle === 'boat_ocean'
+                  ? 'MARINE OCEAN INTERCEPTOR · W/S Throttle · A/D Steer · Shift Boost'
+                  : telemetry.activeVehicle === 'boat'
+                  ? 'SECONDARY / DOWNSTREAM SPEED BOAT · W/S Throttle · A/D Steer · Shift Boost'
                   : `${telemetry.activeVehicle.toUpperCase()} CYBER-UNIT · WASD Drive`}
               </span>
               {telemetry.activeVehicle === 'helicopter' && (
                 <>
                   <button
+                    type="button"
                     onClick={() => onHeliAction('winch')}
                     className={`px-2 py-0.5 rounded text-[10px] cursor-pointer border ${
                       telemetry.helicopterOps.winchActive
@@ -761,6 +826,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     {telemetry.helicopterOps.winchActive ? 'WINCH: DOWN' : 'DEPLOY WINCH'}
                   </button>
                   <button
+                    type="button"
                     onClick={() => onHeliAction('fire_drop')}
                     className="px-2 py-0.5 rounded bg-sky-700 hover:bg-sky-600 border border-sky-300 text-white text-[10px] cursor-pointer"
                   >
@@ -771,10 +837,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </>
               )}
               <button
+                type="button"
                 onClick={onExitVehicle}
-                className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/20 text-white text-[10px] cursor-pointer"
+                className="px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-500 border border-red-300/60 text-white text-[10px] font-bold cursor-pointer"
               >
-                [E] EXIT
+                [E] EXIT VEHICLE
               </button>
             </div>
           )}
@@ -783,7 +850,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="mt-1.5 px-3 py-1 rounded bg-cyan-950/90 border border-cyan-400/60 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono-num font-bold text-cyan-200">
               <Droplets className="w-3.5 h-3.5 text-cyan-300" />
               <span>O₂: {telemetry.underwater.oxygenPct}%</span>
-              <span>· Depth: {telemetry.underwater.depthM}m</span>
+              <span>
+                · Depth: {telemetry.underwater.depthFt ? `${telemetry.underwater.depthFt.toLocaleString()} ft (${telemetry.underwater.depthM.toLocaleString()}m)` : `${telemetry.underwater.depthM}m`}
+              </span>
+              {telemetry.underwater.depthTierLabel && (
+                <span className="text-sky-300">· {telemetry.underwater.depthTierLabel}</span>
+              )}
               <span>· {telemetry.underwater.waterPressureBar} bar</span>
               <span>· Vis: {telemetry.underwater.visibilityM}m</span>
               <span>· Reef: {telemetry.underwater.reefLuminancePct}% ({telemetry.underwater.reefStatus})</span>
@@ -932,8 +1004,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
 
           {telemetry.boardedBoatId !== null && (
-            <div className="mt-1.5 px-3 py-1 rounded-sm bg-emerald-800/90 border border-emerald-300 text-xs font-bold text-white">
-              ABOARD EVAC BOAT #{telemetry.boardedBoatId} · Transiting Tunnel to 3-Floor Emergency Evacuation Center
+            <div className="pointer-events-auto mt-1.5 px-3 py-1 rounded-sm bg-emerald-800/90 border border-emerald-300 flex items-center gap-2 text-xs font-bold text-white">
+              <span>
+                ABOARD EVAC BOAT #{telemetry.boardedBoatId} · Transiting Tunnel to 3-Floor Emergency Evacuation Center
+              </span>
+              <button
+                type="button"
+                onClick={onExitBoat}
+                className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer"
+              >
+                EXIT BOAT
+              </button>
             </div>
           )}
 
@@ -953,18 +1034,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             )}
         </div>
 
-        {/* TOP RIGHT: HEALTH + CHOOSE TEAM + AUDIO + GIFT + CAMERA */}
+        {/* TOP RIGHT: HEALTH + EXIT MENU + CHOOSE TEAM + AUDIO + GIFT + CAMERA */}
         <div className="pointer-events-auto flex flex-col items-end gap-2">
-          <div className="w-32 sm:w-40 h-4 bg-zinc-900/90 border border-white/25 rounded-full overflow-hidden p-0.5">
-            <div
-              className={`h-full rounded-full transition-all ${
-                hpPct > 55 ? 'bg-[#3be827]' : hpPct > 25 ? 'bg-amber-400' : 'bg-red-500'
-              }`}
-              style={{ width: `${hpPct}%` }}
-            />
+          <div className="flex items-center gap-1.5">
+            <div className="w-28 sm:w-36 h-4 bg-zinc-900/90 border border-white/25 rounded-full overflow-hidden p-0.5">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  hpPct > 55 ? 'bg-[#3be827]' : hpPct > 25 ? 'bg-amber-400' : 'bg-red-500'
+                }`}
+                style={{ width: `${hpPct}%` }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onExitToMenu}
+              className="px-2 py-1 rounded-sm bg-zinc-900/90 hover:bg-red-700 border border-white/25 text-[10px] font-display font-bold text-zinc-100 cursor-pointer transition-colors"
+              title="Exit to Main Menu"
+            >
+              MENU
+            </button>
           </div>
 
           <button
+            type="button"
             onClick={onOpenTeam}
             className="w-16 h-16 flex flex-col items-center justify-center rounded-sm bg-zinc-700/85 hover:bg-zinc-600 border border-white/25 text-white text-xs font-semibold leading-tight cursor-pointer"
           >
@@ -1129,7 +1221,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* BOTTOM SECTION */}
       <div className="relative z-10 flex flex-col items-center gap-2">
         {!showTouch && (
-          <div className="fixed bottom-4 left-4 z-10">
+          <div className="hidden md:block fixed bottom-4 left-4 z-10">
             <TacticalMinimap telemetry={telemetry} />
           </div>
         )}
@@ -1162,8 +1254,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         {/* Hotbar + Ammo Counter */}
-        <div className="w-full flex items-end justify-center relative">
-          <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="w-full flex items-end justify-center relative px-1">
+          <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5">
             {telemetry.inventory.map((tool, index) => {
               const active = telemetry.equippedTool === tool;
               return (
@@ -1173,17 +1265,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     onEquipTool(tool);
                     if (tool === 'tablet') onOpenTablet();
                   }}
-                  className={`relative w-14 h-14 sm:w-16 sm:h-16 flex flex-col items-center justify-center rounded-sm border transition-colors cursor-pointer ${
+                  className={`relative w-11 h-12 sm:w-16 sm:h-16 flex flex-col items-center justify-center rounded-sm border transition-colors cursor-pointer ${
                     active
                       ? 'bg-cyan-950/95 border-2 border-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.4)]'
                       : 'bg-slate-950/85 border-cyan-500/25 hover:bg-slate-900/95'
                   }`}
                 >
-                  <span className="absolute top-0.5 left-1 text-[10px] font-mono-num text-zinc-400">
+                  <span className="absolute top-0.5 left-1 text-[9px] sm:text-[10px] font-mono-num text-zinc-400">
                     {index + 1}
                   </span>
                   <ToolIcon tool={tool} />
-                  <span className="text-[10px] font-medium text-zinc-200 mt-0.5 truncate max-w-[54px]">
+                  <span className="text-[8px] sm:text-[10px] font-medium text-zinc-200 mt-0.5 truncate max-w-[40px] sm:max-w-[54px]">
                     {TOOL_LABELS[tool]}
                   </span>
                 </button>

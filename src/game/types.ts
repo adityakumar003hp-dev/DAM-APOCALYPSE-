@@ -8,6 +8,30 @@ export type TeamRole =
   | 'admin_dam'
   | 'admin_security';
 
+export type DamSpawnTarget = 'dam1' | 'dam2';
+
+export interface ModFractionEntry {
+  id: string;
+  label: string;
+  role: TeamRole;
+  spawnDam: DamSpawnTarget;
+  description: string;
+}
+
+export interface ModFractionCategory {
+  category:
+    | 'ENGINEER'
+    | 'RAIDERS'
+    | 'OPERATORS'
+    | 'OIL RAIDERS'
+    | 'SECURITY'
+    | 'SPECIAL RAIDERS'
+    | 'ADMIN GOD MODE'
+    | 'ADMIN SECURITY';
+  accentColor: string;
+  entries: ModFractionEntry[];
+}
+
 export type GraphicsPreset = 'high_performance' | 'pc_ultra_rt' | 'mobile_60fps';
 
 export type TimeOfDay = 'dusk' | 'storm' | 'daylight' | 'night';
@@ -203,6 +227,13 @@ export interface ToolInfo {
   description: string;
 }
 
+export type TurbineOperationalStatus =
+  | 'RUNNING'
+  | 'SHUTTING_DOWN'
+  | 'STOPPED'
+  | 'JAMMED'
+  | 'RESTARTING';
+
 export interface TurbineState {
   id: number; // 1..5
   health: number; // 0..100
@@ -211,6 +242,11 @@ export interface TurbineState {
   powerOutput: number; // MW
   rpm: number;
   flowM3s: number;
+  status?: TurbineOperationalStatus;
+  rpmRatio?: number;
+  flowRatio?: number;
+  effectIntensity?: number;
+  jammed?: boolean;
 }
 
 export interface TurretState {
@@ -243,6 +279,11 @@ export interface PrimaryTurbineState {
   flowM3s: number;
   powerOutput: number; // MW
   intakeSubmerged: boolean;
+  status?: TurbineOperationalStatus;
+  rpmRatio?: number;
+  flowRatio?: number;
+  effectIntensity?: number;
+  jammed?: boolean;
 }
 
 export interface PrimaryDamState {
@@ -737,6 +778,8 @@ export interface UnderwaterTelemetry {
   oxygenPct: number;
   waterPressureBar: number;
   depthM: number;
+  depthFt?: number;
+  depthTierLabel?: string;
   visibilityM: number;
   samplesCollected: number;
   lastSampleTurbidityNtu: number;
@@ -754,7 +797,19 @@ export interface UnderwaterTelemetry {
 }
 
 // Part 18 & 19 — Vehicles & CCTV
-export type VehicleType = 'atv' | 'truck' | 'excavator' | 'forklift' | 'helicopter' | 'submarine' | 'submarine_deep' | 'submarine_secondary' | 'boat';
+export type VehicleType =
+  | 'atv'
+  | 'truck'
+  | 'excavator'
+  | 'forklift'
+  | 'helicopter'
+  | 'submarine'
+  | 'submarine_deep'
+  | 'submarine_secondary'
+  | 'boat'
+  | 'boat_primary'
+  | 'boat_deep_lake'
+  | 'boat_ocean';
 
 export interface VehicleFleetItem {
   id: VehicleType;
@@ -1132,6 +1187,7 @@ export interface DamTelemetry {
   ammo: number;
   reserveAmmo: number;
   role: TeamRole;
+  selectedSpawnDam: DamSpawnTarget;
   equippedTool: ToolId;
   inventory: ToolId[];
   unlockedRoles: TeamRole[];
@@ -1194,6 +1250,8 @@ export interface DamTelemetry {
     lastSavedIso: string | null;
   };
   tiamatPrime: TiamatPrimeTelemetry;
+  aetherChernobog: AetherChernobogTelemetry;
+  voraxis: VoraxisTelemetry;
   visionMode: VisionModeTelemetry;
   weaponAnim: WeaponAnimationTelemetry;
   facilitiesOverview: Array<{
@@ -1234,7 +1292,8 @@ export type TiamatBehaviorState =
   | 'FEEDING_VORTEX'
   | 'TERRITORIAL_PULSE'
   | 'CONDUIT_SUCTION_TRANSIT'
-  | 'CONDUIT_REVERSE_SUCTION';
+  | 'CONDUIT_REVERSE_SUCTION'
+  | 'TITAN_FEAR_RETREAT';
 
 export interface TiamatPrimeTelemetry {
   specimenCode: string;
@@ -1251,6 +1310,105 @@ export interface TiamatPrimeTelemetry {
   standardSonarStatus: string;
   seismicSensorStatus: string;
   coords: [number, number, number];
+  activeAlert: string | null;
+}
+
+export type AetherChernobogBehaviorState =
+  | 'HADAL_DORMANCY'
+  | 'CHERNOBOG_AWAKENING'
+  | 'GAMMA_BARRIER_SURGE'
+  | 'CAVERN_PATROL'
+  | 'WINGED_ASCENT'
+  | 'RESERVOIR_FLIGHT'
+  | 'CONDUIT_SHRUNK_TRANSIT';
+
+export interface AetherChernobogTelemetry {
+  discovered: boolean;
+  codeName: string;
+  title: string;
+  classification: string;
+  behaviorState: AetherChernobogBehaviorState;
+  currentZone: 'deep_lake' | 'primary_reservoir' | 'secondary_reservoir';
+  awakened: boolean;
+  scaleFactor: number;
+  loreHeightM: number;
+  loreLengthM: number;
+  depthFt: number;
+  depthM: number;
+  distanceM: number;
+  cherenkovOutputPct: number;
+  barrierActive: boolean;
+  beamFiring: boolean;
+  coords: [number, number, number];
+  activeAlert: string | null;
+}
+
+export type VoraxisBehaviorState =
+  | 'DORMANT'
+  | 'SLEEPING'
+  | 'AWAKENING'
+  | 'PATROLLING'
+  | 'SWIMMING'
+  | 'WALKING'
+  | 'FLYING'
+  | 'HUNTING'
+  | 'INVESTIGATING'
+  | 'THREAT_ASSESSMENT'
+  | 'DEFENSIVE_RESPONSE'
+  | 'COMBAT'
+  | 'RETREAT'
+  | 'REGENERATION'
+  | 'RETURNING_TO_HABITAT';
+
+export type VoraxisAbilityId =
+  | 'ABYSSAL_PRESSURE_CONTROL'
+  | 'PREDATOR_SONAR'
+  | 'HYDROKINETIC_SURGE'
+  | 'ABYSSAL_REGENERATION'
+  | 'TITAN_STRENGTH'
+  | 'ADAPTIVE_BIO_ARMOUR'
+  | 'SEISMIC_ROAR'
+  | 'PREDATORY_EVOLUTION'
+  | 'STORM_WINGS'
+  | 'THERMAL_FLIGHT'
+  | 'NULL_CORE_SHIELD'
+  | 'CATACLYSM_PULSE';
+
+export type VoraxisLocomotionRealm = 'water' | 'land' | 'air';
+
+export interface VoraxisAbilityTelemetry {
+  id: VoraxisAbilityId;
+  label: string;
+  active: boolean;
+  cooldownSec: number;
+  maxCooldownSec: number;
+  energyCost: number;
+  activeRemainingSec: number;
+}
+
+export interface VoraxisTelemetry {
+  discovered: boolean;
+  codeName: string;
+  title: string;
+  classification: string;
+  behaviorState: VoraxisBehaviorState;
+  realm: VoraxisLocomotionRealm;
+  awakened: boolean;
+  loreHeightM: number;
+  loreLengthM: number;
+  loreWingspanM: number;
+  healthPct: number;
+  energyPct: number;
+  bioArmorPct: number;
+  evolutionTier: number;
+  adaptiveArmorLevel: number;
+  threatCount: number;
+  distanceM: number;
+  depthM: number;
+  coords: [number, number, number];
+  abilities: VoraxisAbilityTelemetry[];
+  activeAbilityIds: VoraxisAbilityId[];
+  chernobogSuppressedCount: number;
   activeAlert: string | null;
 }
 
@@ -1385,6 +1543,192 @@ export const ROLE_CONFIG: Record<
     accentColor: '#a855f7',
   },
 };
+
+export const MOD_FRACTION_CATEGORIES: ModFractionCategory[] = [
+  {
+    category: 'ENGINEER',
+    accentColor: '#f59e0b',
+    entries: [
+      {
+        id: 'engineer_dam1',
+        label: 'Engineer Dam 1',
+        role: 'engineer',
+        spawnDam: 'dam1',
+        description: 'Spawn at Primary Dam (Dam 1) Plaza & maintain turbines, siphons & galleries.',
+      },
+      {
+        id: 'engineer_dam2',
+        label: 'Engineer Dam 2',
+        role: 'engineer',
+        spawnDam: 'dam2',
+        description: 'Spawn at Secondary Dam (Dam 2) Powerhouse & inspect EMV, pumps & switchyard.',
+      },
+    ],
+  },
+  {
+    category: 'RAIDERS',
+    accentColor: '#dc2626',
+    entries: [
+      {
+        id: 'raiders_dam1',
+        label: 'Raiders Dam 1',
+        role: 'raider',
+        spawnDam: 'dam1',
+        description: 'Spawn on Primary Dam (Dam 1) West Crest Overlook to breach intake & turbines.',
+      },
+      {
+        id: 'raiders_dam2',
+        label: 'Raiders Dam 2',
+        role: 'raider',
+        spawnDam: 'dam2',
+        description: 'Spawn on Secondary Dam (Dam 2) Crest Outpost to sabotage powerhouse systems.',
+      },
+    ],
+  },
+  {
+    category: 'OPERATORS',
+    accentColor: '#ef4444',
+    entries: [
+      {
+        id: 'operator_dam1',
+        label: 'Operator Dam 1',
+        role: 'operator',
+        spawnDam: 'dam1',
+        description: 'Spawn in Primary Main Control Room (Dam 1) to run 5 gates & Cup Spillway.',
+      },
+      {
+        id: 'operator_dam2',
+        label: 'Operator Dam 2',
+        role: 'operator',
+        spawnDam: 'dam2',
+        description: 'Spawn in Secondary Main Control Hall (Dam 2) to regulate EMV-330 & Grid.',
+      },
+    ],
+  },
+  {
+    category: 'OIL RAIDERS',
+    accentColor: '#eab308',
+    entries: [
+      {
+        id: 'oil_raiders_dam1',
+        label: 'Oil Raiders Dam 1',
+        role: 'oil_raider',
+        spawnDam: 'dam1',
+        description: 'Heavy minigun & RPG strike squad deployed on Primary Dam (Dam 1) Crest Road.',
+      },
+    ],
+  },
+  {
+    category: 'SECURITY',
+    accentColor: '#3b82f6',
+    entries: [
+      {
+        id: 'security_dam1',
+        label: 'Security Dam 1',
+        role: 'security',
+        spawnDam: 'dam1',
+        description: 'Spawn in Primary Security Room (Dam 1) to guard upper intake & spillway bays.',
+      },
+      {
+        id: 'security_dam2',
+        label: 'Security Dam 2',
+        role: 'security',
+        spawnDam: 'dam2',
+        description: 'Spawn at Secondary Security Checkpoint (Dam 2) with 6-monitor CCTV oversight.',
+      },
+    ],
+  },
+  {
+    category: 'SPECIAL RAIDERS',
+    accentColor: '#10b981',
+    entries: [
+      {
+        id: 'special_raiders_dam1',
+        label: 'Special Raiders Dam',
+        role: 'special_raider',
+        spawnDam: 'dam1',
+        description: 'Airborne demolition team deployed on Primary Dam (Dam 1) Crest Center.',
+      },
+      {
+        id: 'special_raiders_dam2',
+        label: 'Special Raiders Dam 2',
+        role: 'special_raider',
+        spawnDam: 'dam2',
+        description: 'Airborne demolition team deployed atop Secondary Dam (Dam 2) Powerhouse.',
+      },
+    ],
+  },
+  {
+    category: 'ADMIN GOD MODE',
+    accentColor: '#38bdf8',
+    entries: [
+      {
+        id: 'admin_god_dam1',
+        label: 'Admin God Mode Dam 1',
+        role: 'admin_dam',
+        spawnDam: 'dam1',
+        description: 'Full God Mode override spawning directly at Primary Dam (Dam 1) Plaza.',
+      },
+      {
+        id: 'admin_god_dam2',
+        label: 'Admin God Mode Dam 2',
+        role: 'admin_dam',
+        spawnDam: 'dam2',
+        description: 'Full God Mode override spawning at Secondary Dam (Dam 2) Control Deck.',
+      },
+    ],
+  },
+  {
+    category: 'ADMIN SECURITY',
+    accentColor: '#a855f7',
+    entries: [
+      {
+        id: 'admin_security_dam1',
+        label: 'Admin Security Dam 1',
+        role: 'admin_security',
+        spawnDam: 'dam1',
+        description: 'Supreme Defense Command spawning at Primary Dam (Dam 1) Security Deck.',
+      },
+      {
+        id: 'admin_security_dam2',
+        label: 'Admin Security Dam 2',
+        role: 'admin_security',
+        spawnDam: 'dam2',
+        description: 'Supreme Defense Command spawning at Secondary Dam (Dam 2) Security Plaza.',
+      },
+    ],
+  },
+];
+
+export const DAM_SPAWN_COORDS: Record<DamSpawnTarget, Record<TeamRole, { x: number; y: number; z: number }>> = {
+  dam1: {
+    engineer: { x: 22.0, y: 88.25, z: -400.0 },
+    operator: { x: 44.0, y: 88.25, z: -400.0 },
+    security: { x: -60.1, y: 88.25, z: -397.0 },
+    raider: { x: -42.0, y: 104.2, z: -418.0 },
+    special_raider: { x: -10.0, y: 104.2, z: -418.0 },
+    oil_raider: { x: 12.0, y: 104.2, z: -418.0 },
+    admin_dam: { x: 28.0, y: 88.25, z: -402.0 },
+    admin_security: { x: -48.0, y: 88.25, z: -397.0 },
+  },
+  dam2: {
+    engineer: { x: -18.0, y: 8.2, z: -14.0 },
+    operator: { x: -20.0, y: 8.2, z: -23.5 },
+    security: { x: -15.0, y: 18.6, z: -18.0 },
+    raider: { x: -26.0, y: 70.2, z: -37.0 },
+    special_raider: { x: -12.0, y: 32.0, z: -18.0 },
+    oil_raider: { x: 29.0, y: 8.2, z: 136.0 },
+    admin_dam: { x: -24.0, y: 8.2, z: -28.0 },
+    admin_security: { x: 22.0, y: 8.2, z: -9.0 },
+  },
+};
+
+export function getModFractionSpawn(
+  role: TeamRole,
+  spawnDam: DamSpawnTarget
+): { x: number; y: number; z: number } {
+  return DAM_SPAWN_COORDS[spawnDam][role];
+}
 
 export const SHOP_ITEMS: ToolInfo[] = [
   {

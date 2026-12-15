@@ -44,6 +44,11 @@ export interface TiamatSimStepInput {
   visionModeActive: boolean;
   acousticTestBoost?: boolean;
   conduitTransfer?: TiamatConduitTransferConfig;
+  chernobog?: {
+    awakened: boolean;
+    zone: TiamatZoneId;
+    pos: { x: number; y: number; z: number };
+  };
 }
 
 export interface TiamatSimResult {
@@ -325,7 +330,17 @@ export function stepTiamatSimulation(
   }
 
   if (!inConduitNow) {
-    if (state.currentZone === 'primary_reservoir') {
+    const ch = input.chernobog;
+    const chDist = ch ? Math.hypot(state.x - ch.pos.x, state.y - ch.pos.y, state.z - ch.pos.z) : 9999;
+    if (ch?.awakened && ch.zone === state.currentZone && chDist < 210) {
+      state.behaviorState = 'TITAN_FEAR_RETREAT';
+      const inv = chDist > 0.5 ? 1 / chDist : 1;
+      targetX = state.x + (chDist > 0.5 ? (state.x - ch.pos.x) * inv : 1) * 75;
+      targetZ = state.z + (chDist > 0.5 ? (state.z - ch.pos.z) * inv : 0) * 75;
+      targetY = Math.max(12, Math.max(bedHeightFn(targetX, targetZ), 10.0) + 10.0);
+      moveSpeed = 13.5;
+      activeAlert = 'TIAMAT-PRIME FLEEING IN FEAR FROM AETHER-CHERNOBOG!';
+    } else if (state.currentZone === 'primary_reservoir') {
       const pWaterY = input.primaryWaterY ?? 58;
       state.behaviorState = exclusionBreached ? 'TERRITORIAL_PULSE' : 'GORGE_CRAWL';
       targetX = -18 + Math.sin(input.elapsed * 0.14) * 58;
@@ -425,7 +440,7 @@ export function stepTiamatSimulation(
     if (state.currentZone === 'deep_lake') {
       state.x = THREE.MathUtils.clamp(state.x, DEEP_LAKE_BOUNDS.minX + 26, DEEP_LAKE_BOUNDS.maxX - 26);
       state.z = THREE.MathUtils.clamp(state.z, DEEP_LAKE_BOUNDS.minZ + 32, -448);
-      const floorY = bedHeightFn(state.x, state.z) + 6.8;
+      const floorY = Math.max(10.0, bedHeightFn(state.x, state.z)) + 6.8;
       const ceilY = Math.max(floorY + 2, input.deepLakeWaterY - 11.5);
       state.y = THREE.MathUtils.clamp(state.y, floorY, ceilY);
     } else if (state.currentZone === 'primary_reservoir') {

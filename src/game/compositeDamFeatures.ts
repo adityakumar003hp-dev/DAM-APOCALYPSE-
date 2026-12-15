@@ -217,26 +217,28 @@ export function buildCompositeDamFeatures(
   // =========================================================
   // 1. WATER EXTENSIONS FOR EAST WING (PRIMARY & DOWNSTREAM TAILRACE)
   // =========================================================
-  const eastUpperGeo = new THREE.PlaneGeometry(117, 202, 28, 44);
+  const eastUpperGeo = new THREE.PlaneGeometry(117, 198.9, 28, 44);
   eastUpperGeo.rotateX(-Math.PI / 2);
   const eastUpperWaterMesh = new THREE.Mesh(eastUpperGeo, waterMaterial);
-  eastUpperWaterMesh.position.set(173.5, 58, -144);
+  eastUpperWaterMesh.position.set(173.5, 58, -145.55);
   eastUpperWaterMesh.receiveShadow = true;
+  eastUpperWaterMesh.renderOrder = 2;
   rootGroup.add(eastUpperWaterMesh);
   dynamicObjects.push(eastUpperWaterMesh);
 
-  const eastLowerGeo = new THREE.PlaneGeometry(105, 213, 24, 44);
+  const eastLowerGeo = new THREE.PlaneGeometry(99, 195, 24, 44);
   eastLowerGeo.rotateX(-Math.PI / 2);
   const eastLowerWaterMesh = new THREE.Mesh(eastLowerGeo, waterMaterial);
-  eastLowerWaterMesh.position.set(162.5, 0, 98.5);
+  eastLowerWaterMesh.position.set(165.5, 0, 107.5);
   eastLowerWaterMesh.receiveShadow = true;
+  eastLowerWaterMesh.renderOrder = 2;
   rootGroup.add(eastLowerWaterMesh);
   dynamicObjects.push(eastLowerWaterMesh);
 
-  const auxTailGeo = new THREE.PlaneGeometry(26, 26, 8, 8);
+  const auxTailGeo = new THREE.PlaneGeometry(23, 26, 8, 8);
   auxTailGeo.rotateX(-Math.PI / 2);
   const auxTailraceWaterMesh = new THREE.Mesh(auxTailGeo, waterMaterial);
-  auxTailraceWaterMesh.position.set(-140, 0, 29);
+  auxTailraceWaterMesh.position.set(-141.5, 0, 29);
   auxTailraceWaterMesh.receiveShadow = true;
   rootGroup.add(auxTailraceWaterMesh);
   dynamicObjects.push(auxTailraceWaterMesh);
@@ -556,7 +558,7 @@ export function buildCompositeDamFeatures(
     pier.castShadow = true;
     pier.receiveShadow = true;
     spillwayGroup.add(pier);
-    walls.push({ minX: px - 0.85, maxX: px + 0.85, minY: 49.0, maxY: 67.8, minZ: -44.0, maxZ: -30.0 });
+    walls.push({ minX: px - 0.85, maxX: px + 0.85, minY: 56.5, maxY: 67.8, minZ: -44.0, maxZ: -30.0 });
     const gantryPost = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.45, 1.1), yellowGantryMat);
     gantryPost.position.set(px, 71.925, -41.0);
     spillwayGroup.add(gantryPost);

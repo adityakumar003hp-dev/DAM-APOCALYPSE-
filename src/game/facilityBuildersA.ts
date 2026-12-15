@@ -233,9 +233,9 @@ export function buildFacilitiesPartA(p: FacilityBuildParams): void {
   });
 
   // Secondary #4: Cafeteria kitchen upgrades (fridges, washing sink counter, food storage shelf, light switch)
-  addStatic(1.2, 2.3, 0.9, -52.2, 9.15, -31.1, ssMat, true, false); // Commercial fridge
-  addStatic(3.2, 1.0, 0.9, -49.0, 8.5, -31.1, ssMat, true, false); // Washing sink station
-  addStatic(1.8, 2.2, 0.7, -45.2, 9.1, -31.1, steelMat, true, false); // Food storage shelf
+  addStatic(1.1, 2.3, 0.9, -45.8, 9.15, -31.1, ssMat, true, false); // Commercial fridge
+  addStatic(2.4, 1.0, 0.9, -43.8, 8.5, -31.1, ssMat, true, false); // Washing sink station
+  addStatic(0.7, 2.2, 1.8, -42.5, 9.1, -28.8, steelMat, true, false); // Food storage shelf along East wall
   const secCafLight = registerStaticLight(
     'sec_cafeteria',
     'Secondary Cafeteria',
@@ -801,7 +801,7 @@ export function buildFacilitiesPartA(p: FacilityBuildParams): void {
         ctx.addLocalBox(5.2, 1.9, 1.8, 1.4, 0.95, gz, yellowMat, true);
         ctx.addLocalBox(0.9, 1.6, 1.4, 4.6, 0.8, gz, redMat, true); // Fuel / fire tank
       }
-      ctx.addLocalBox(1.1, 2.2, 5.2, -w * 0.5 + 1.6, 1.1, 0, darkSteelMat, true); // UPS Battery rack
+      ctx.addLocalBox(5.2, 2.2, 1.1, -1.5, 1.1, -d * 0.5 + 1.2, darkSteelMat, true); // UPS Battery rack along north wall clear of West door
       ctx.addLocalInteractive(
         `inter_${id}`,
         name,

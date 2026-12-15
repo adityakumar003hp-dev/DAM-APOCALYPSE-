@@ -286,9 +286,9 @@ function createSurfaceCoronaShader() {
 
         float lipBand = exp(-pow((r - 0.39) * 10.5, 2.0));
         float outerFade = 1.0 - smoothstep(0.60, 0.99, r);
-        float active = clamp(max(0.32, uFlowIntensity * 1.15) + step(0.01, uOverflowHead) * 0.28, 0.0, 1.2);
+        float coronaLevel = clamp(max(0.32, uFlowIntensity * 1.15) + step(0.01, uOverflowHead) * 0.28, 0.0, 1.2);
 
-        float alpha = clamp((lipBand * 0.88 + foamRings * radialFlow * outerFade * 0.68) * active, 0.0, 0.9);
+        float alpha = clamp((lipBand * 0.88 + foamRings * radialFlow * outerFade * 0.68) * coronaLevel, 0.0, 0.9);
         if (alpha < 0.02) discard;
 
         vec3 col = mix(vec3(0.45, 0.86, 0.98), vec3(0.96, 0.99, 1.0), clamp(lipBand * 0.8 + radialFlow * 0.4, 0.0, 1.0));

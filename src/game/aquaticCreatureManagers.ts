@@ -60,6 +60,11 @@ export interface FortyCreatureStepInput {
   adaptiveScale: number;
   mobileMode: boolean;
   conduitTransfer?: CreatureConduitConfig;
+  chernobog?: {
+    awakened: boolean;
+    zone: AquaticZoneId;
+    pos: { x: number; y: number; z: number };
+  };
 }
 
 export interface CreatureConduitTransit {
@@ -99,7 +104,9 @@ function clampCreatureToZone(
   const b = ZONE_WORLD_BOUNDS[zone];
   pos.x = THREE.MathUtils.clamp(pos.x, b.minX, b.maxX);
   pos.z = THREE.MathUtils.clamp(pos.z, b.minZ, b.maxZ);
-  const bedY = bedFn(pos.x, pos.z) + clearanceY;
+  const rawBed = bedFn(pos.x, pos.z);
+  const effectiveBed = zone === 'deep_lake' ? Math.max(8.5, rawBed) : rawBed;
+  const bedY = effectiveBed + clearanceY;
   const maxAllowedY = Math.min(b.maxY, waterSurfaceY - (zone === 'secondary_reservoir' ? 0.35 : 0.8));
   const minAllowedY = Math.max(b.minY, bedY);
   if (minAllowedY <= maxAllowedY) {
@@ -577,6 +584,36 @@ class BaseZoneCreatureManager {
       : input.secondaryWaterY;
   }
 
+  protected tryFleeFromChernobog(
+    inst: AquaticCreatureInstance,
+    input: FortyCreatureStepInput,
+    waterSurfaceY: number,
+    clearanceY: number
+  ): boolean {
+    const ch = input.chernobog;
+    if (!ch || !ch.awakened || ch.zone !== inst.currentZone) return false;
+    const dx = inst.pos.x - ch.pos.x;
+    const dy = inst.pos.y - ch.pos.y;
+    const dz = inst.pos.z - ch.pos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist >= 185) return false;
+
+    const inv = dist > 0.25 ? 1 / dist : 1;
+    const tx = inst.pos.x + (dist > 0.25 ? dx * inv : 1) * 58;
+    const tz = inst.pos.z + (dist > 0.25 ? dz * inv : 0) * 58;
+    const ty = THREE.MathUtils.clamp(
+      inst.pos.y + (dy >= 0 ? 5.5 : -3.5),
+      Math.max(8.5, this.bedFn(tx, tz) + clearanceY),
+      waterSurfaceY - 1.2
+    );
+    inst.behaviorState = 'TITAN_TERROR_FLEE';
+    inst.alertLevel = 1.0;
+    const spdRatio = this.steerToward(inst, tx, ty, tz, inst.spec.burstSpeed * 1.25, input.dt);
+    clampCreatureToZone(inst.pos, inst.currentZone, waterSurfaceY, this.bedFn, clearanceY);
+    animateCreatureRig(inst, spdRatio, input.elapsed, input.dt);
+    return true;
+  }
+
   public dispose(): void {
     for (const inst of this.creatures) {
       inst.rig.dispose();
@@ -596,6 +633,10 @@ export class DeepLakeCreatureManager extends BaseZoneCreatureManager {
     const { dt, elapsed, deepLakeWaterY, primaryTurbineActivity, waterTemperatureC, activeProbePos } = input;
     for (const inst of this.creatures) {
       if (this.stepConduitTransit(inst, input)) continue;
+      const zoneSurface = this.getWaterSurfaceForZone(inst.currentZone, input);
+      if (this.tryFleeFromChernobog(inst, input, zoneSurface, inst.currentZone === 'secondary_reservoir' ? 0.35 : 1.4)) {
+        continue;
+      }
       const { spec } = inst;
 
       if (inst.currentZone !== 'deep_lake') {
@@ -697,6 +738,10 @@ export class PrimaryReservoirCreatureManager extends BaseZoneCreatureManager {
 
     for (const inst of this.creatures) {
       if (this.stepConduitTransit(inst, input)) continue;
+      const zoneSurface = this.getWaterSurfaceForZone(inst.currentZone, input);
+      if (this.tryFleeFromChernobog(inst, input, zoneSurface, inst.currentZone === 'secondary_reservoir' ? 0.35 : 1.2)) {
+        continue;
+      }
       const { spec } = inst;
 
       if (inst.currentZone !== 'primary_reservoir') {
@@ -813,6 +858,10 @@ export class SecondaryReservoirCreatureManager extends BaseZoneCreatureManager {
 
     for (const inst of this.creatures) {
       if (this.stepConduitTransit(inst, input)) continue;
+      const zoneSurface = this.getWaterSurfaceForZone(inst.currentZone, input);
+      if (this.tryFleeFromChernobog(inst, input, zoneSurface, 0.35)) {
+        continue;
+      }
       const { spec } = inst;
 
       if (inst.currentZone !== 'secondary_reservoir') {

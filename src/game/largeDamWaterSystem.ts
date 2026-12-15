@@ -597,12 +597,13 @@ export function buildLargeDamWaterSystem(
   eastSpillwayGroup.name = 'Main Overflow Crest & Vertical Lift Gates Complex';
   rootGroup.add(eastSpillwayGroup);
 
-  // Forebay Water Extension (X=+228..+266, Z=-245..-43) matching Primary Reservoir water Y
-  const eastForebayGeo = new THREE.PlaneGeometry(38, 202, 14, 36);
+  // Forebay Water Extension (X=+232..+266, Z=-245..-45.0) flush against East Overflow Crest Weir
+  const eastForebayGeo = new THREE.PlaneGeometry(34, 200, 14, 36);
   eastForebayGeo.rotateX(-Math.PI / 2);
   const eastForebayWaterMesh = new THREE.Mesh(eastForebayGeo, waterMaterial);
-  eastForebayWaterMesh.position.set(247.0, 58.0, -144.0);
+  eastForebayWaterMesh.position.set(249.0, 58.0, -145.0);
   eastForebayWaterMesh.receiveShadow = true;
+  eastForebayWaterMesh.renderOrder = 2;
   eastSpillwayGroup.add(eastForebayWaterMesh);
   dynamicObjects.push(eastForebayWaterMesh);
 
@@ -663,7 +664,7 @@ export function buildLargeDamWaterSystem(
     roughness: 0.36,
     metalness: 0.38,
   });
-  const vlgPierXs = [241.0, 249.2, 257.4, 265.6];
+  const vlgPierXs = [241.85, 249.2, 257.4, 265.15];
   for (const px of vlgPierXs) {
     const pierLower = new THREE.Mesh(new THREE.BoxGeometry(1.7, 15.4, 14.2), mats.cleanConcreteMat);
     pierLower.position.set(px, 60.7, -37.2);
@@ -672,7 +673,7 @@ export function buildLargeDamWaterSystem(
     gantryTower.position.set(px, 73.9, -40.8);
     gantryTower.castShadow = true;
     eastSpillwayGroup.add(pierLower, gantryTower);
-    walls.push({ minX: px - 0.85, maxX: px + 0.85, minY: 53.0, maxY: 68.4, minZ: -44.3, maxZ: -30.1 });
+    walls.push({ minX: px - 0.85, maxX: px + 0.85, minY: 56.2, maxY: 68.4, minZ: -44.3, maxZ: -30.1 });
     walls.push({ minX: px - 0.85, maxX: px + 0.85, minY: 70.2, maxY: 77.6, minZ: -44.0, maxZ: -37.6 });
   }
   const gantryBeam = new THREE.Mesh(new THREE.BoxGeometry(27.0, 2.0, 4.4), vlgYellowMat);
@@ -882,31 +883,31 @@ export function buildLargeDamWaterSystem(
     eastSpillwayGroup.add(bank);
   }
   const eastDownstreamChannelWater = new THREE.Mesh(
-    new THREE.PlaneGeometry(37.5, 150.0, 12, 24),
+    new THREE.PlaneGeometry(37.5, 147.0, 12, 24),
     waterMaterial
   );
   eastDownstreamChannelWater.rotation.x = -Math.PI / 2;
-  eastDownstreamChannelWater.position.set(247.0, 0.02, 133.0);
+  eastDownstreamChannelWater.position.set(247.0, 0.0, 131.5);
   eastSpillwayGroup.add(eastDownstreamChannelWater);
   dynamicObjects.push(eastDownstreamChannelWater);
 
   const eastBasinChannelFlow = new THREE.Mesh(
-    new THREE.PlaneGeometry(35.0, 150.0, 10, 20),
+    new THREE.PlaneGeometry(35.0, 147.0, 10, 20),
     nappeStreamMat.material
   );
   eastBasinChannelFlow.rotation.x = -Math.PI / 2;
-  eastBasinChannelFlow.position.set(247.0, 0.16, 133.0);
+  eastBasinChannelFlow.position.set(247.0, 0.16, 131.5);
   eastBasinChannelFlow.renderOrder = 3;
   eastSpillwayGroup.add(eastBasinChannelFlow);
   dynamicObjects.push(eastBasinChannelFlow);
 
-  // Wide downstream river junction water sheet connecting East Channel & Irrigation tail into Z=205..255
+  // Wide downstream river junction water sheet connecting East Channel & Irrigation tail cleanly at X>=170, Z>=205
   const downstreamRiverBridgeWater = new THREE.Mesh(
-    new THREE.PlaneGeometry(118.0, 52.0, 18, 12),
+    new THREE.PlaneGeometry(103.0, 51.0, 18, 12),
     waterMaterial
   );
   downstreamRiverBridgeWater.rotation.x = -Math.PI / 2;
-  downstreamRiverBridgeWater.position.set(214.0, 0.0, 230.0);
+  downstreamRiverBridgeWater.position.set(221.5, 0.0, 230.5);
   eastSpillwayGroup.add(downstreamRiverBridgeWater);
   dynamicObjects.push(downstreamRiverBridgeWater);
 

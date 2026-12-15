@@ -295,8 +295,8 @@ export function buildInteriorWing(
 
   // Centerpiece: Hydro-Turbine Exhibit Plinth at (51.25, 8.5, 101.7) — Solid WallBox verified by test!
   // Keeps North Aisle (51.25, 93.0) & South Aisle (51.25, 110.5) & Bridge Entry (37.5, 101.5) wide open
-  addBox(4.4, 1.5, 4.4, 51.25, 8.75, 101.7, darkSteelMat, true);
-  addBox(3.6, 0.35, 3.6, 51.25, 9.675, 101.7, brassPlinthMat, true);
+  addBox(4.4, 1.5, 4.4, 51.25, 8.75, 101.7, darkSteelMat, false);
+  addBox(3.6, 0.35, 3.6, 51.25, 9.675, 101.7, brassPlinthMat, false);
   walls.push({ minX: 49.05, maxX: 53.45, minY: 8.0, maxY: 13.5, minZ: 99.5, maxZ: 103.9 });
 
   const runnerGroup = new THREE.Group();
