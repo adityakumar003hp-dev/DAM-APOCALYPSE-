@@ -1,6 +1,0 @@
-{
-  "name": "Dam Disaster! — Indestructible Dam Powerplant",
-  "description": "High-fidelity 3D hydroelectric dam survival, engineering, and sabotage game featuring PC ray-traced reflections and adaptive 60 FPS 1080p mobile rendering.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

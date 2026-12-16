@@ -2923,7 +2923,7 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                 <div className="p-4 rounded-lg bg-slate-900 border border-violet-400/45 flex flex-col lg:flex-row gap-4 items-start">
                   <div className="w-full lg:w-80 shrink-0 rounded-lg overflow-hidden border border-cyan-400/35 bg-zinc-950">
                     <img
-                      src="/assets/aistudio/1797161166493_1d5386eb.png"
+                      src="/assets/aistudio/1797161166493_1d5386eb.webp"
                       alt="Tiamat-Prime (The Abyssal Monarch) alongside deep-lake submersible"
                       className="w-full h-48 object-cover"
                     />
@@ -3410,7 +3410,7 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                 <div className="p-4 rounded-lg bg-slate-900 border border-cyan-400/45 flex flex-col lg:flex-row gap-4 items-start">
                   <div className="w-full lg:w-80 shrink-0 rounded-lg overflow-hidden border border-violet-400/40 bg-zinc-950">
                     <img
-                      src="/assets/aistudio/1797240861641_0338049f.png"
+                      src="/assets/aistudio/1797240861641_0338049f.webp"
                       alt="Aether-Chernobog (The Hadal Cherenkov Sovereign) inside 150,000-ft cavern dome"
                       className="w-full h-48 object-cover"
                     />
