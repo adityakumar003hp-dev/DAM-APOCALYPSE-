@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://dam-disaster-2.ai.studio/sitemap.xml
