@@ -170,6 +170,35 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({ telemetry }) =
       ctx.stroke();
     }
 
+    // Both Dam Cobra Gunship Helipad & Live Positions (C1 Primary, C2 Secondary)
+    const primHeli = telemetry.vehicles.find((v) => v.id === 'cobra_primary');
+    const secHeli = telemetry.vehicles.find((v) => v.id === 'helicopter');
+    const c1x = toCanvasX(telemetry.activeVehicle === 'cobra_primary' ? telemetry.playerCoords.x : 38);
+    const c1y = toCanvasY(telemetry.activeVehicle === 'cobra_primary' ? telemetry.playerCoords.z : -384.25);
+    const c2x = toCanvasX(telemetry.activeVehicle === 'helicopter' ? telemetry.playerCoords.x : 104);
+    const c2y = toCanvasY(telemetry.activeVehicle === 'helicopter' ? telemetry.playerCoords.z : -18);
+
+    const drawCobraMarker = (mx: number, my: number, tag: string, color: string, operating: boolean) => {
+      const cx = Math.max(8, Math.min(MAP_W - 8, mx));
+      const cy = Math.max(8, Math.min(MAP_H - 8, my));
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = operating ? color : 'rgba(15, 23, 42, 0.9)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = operating ? '#020617' : color;
+      ctx.font = 'bold 6px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tag, cx, cy + 0.5);
+      ctx.restore();
+    };
+    drawCobraMarker(c1x, c1y, 'C1', '#22d3ee', primHeli?.status === 'OPERATING');
+    drawCobraMarker(c2x, c2y, 'C2', '#f59e0b', secHeli?.status === 'OPERATING');
+
     // Local Player Directional Arrow
     const px = toCanvasX(telemetry.playerCoords.x);
     const py = toCanvasY(telemetry.playerCoords.z);
@@ -187,6 +216,36 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({ telemetry }) =
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    // Live Voraxis Tracker Vector (VRX) — clamped to radar edge when north in Primordial Expanse
+    if (telemetry.voraxisTracker.enabled) {
+      const vxRaw = toCanvasX(telemetry.voraxisTracker.coords[0]);
+      const vyRaw = toCanvasY(telemetry.voraxisTracker.coords[2]);
+      const vx = Math.max(10, Math.min(MAP_W - 10, vxRaw));
+      const vy = Math.max(10, Math.min(MAP_H - 10, vyRaw));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(vx, vy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.translate(vx, vy);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = '#f43f5e';
+      ctx.strokeStyle = '#fecdd3';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-3.5, -3.5, 7, 7);
+      ctx.strokeRect(-3.5, -3.5, 7, 7);
+      ctx.rotate(-Math.PI / 4);
+      ctx.fillStyle = '#fda4af';
+      ctx.font = 'bold 7px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('VRX', 0, -7);
+      ctx.restore();
+    }
   }, [collapsed, telemetry]);
 
   return (
@@ -218,6 +277,12 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({ telemetry }) =
             <span className="text-cyan-300">● Co-op:{telemetry.remotePlayers.length}</span>
             {telemetry.activeC4Count > 0 && <span className="text-red-500 font-bold">C4:{telemetry.activeC4Count}</span>}
           </div>
+          {telemetry.voraxisTracker.enabled && (
+            <div className="flex items-center justify-between px-1.5 py-0.5 border-t border-white/10 text-[9px] font-mono-num text-rose-300">
+              <span>VRX {telemetry.voraxisTracker.compassCardinal} {telemetry.voraxisTracker.bearingDeg}°</span>
+              <span>{telemetry.voraxisTracker.distanceM}m</span>
+            </div>
+          )}
         </div>
       )}
     </div>

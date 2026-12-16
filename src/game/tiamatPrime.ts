@@ -332,14 +332,14 @@ export function stepTiamatSimulation(
   if (!inConduitNow) {
     const ch = input.chernobog;
     const chDist = ch ? Math.hypot(state.x - ch.pos.x, state.y - ch.pos.y, state.z - ch.pos.z) : 9999;
-    if (ch?.awakened && ch.zone === state.currentZone && chDist < 210) {
+    if (ch?.awakened) {
       state.behaviorState = 'TITAN_FEAR_RETREAT';
       const inv = chDist > 0.5 ? 1 / chDist : 1;
-      targetX = state.x + (chDist > 0.5 ? (state.x - ch.pos.x) * inv : 1) * 75;
-      targetZ = state.z + (chDist > 0.5 ? (state.z - ch.pos.z) * inv : 0) * 75;
+      targetX = state.x + (chDist > 0.5 ? (state.x - ch.pos.x) * inv : Math.cos(input.elapsed)) * 75;
+      targetZ = state.z + (chDist > 0.5 ? (state.z - ch.pos.z) * inv : Math.sin(input.elapsed)) * 75;
       targetY = Math.max(12, Math.max(bedHeightFn(targetX, targetZ), 10.0) + 10.0);
-      moveSpeed = 13.5;
-      activeAlert = 'TIAMAT-PRIME FLEEING IN FEAR FROM AETHER-CHERNOBOG!';
+      moveSpeed = 14.5;
+      activeAlert = 'TIAMAT-PRIME FLEEING IN FEAR TO DEEP TRENCHES FROM AETHER-CHERNOBOG!';
     } else if (state.currentZone === 'primary_reservoir') {
       const pWaterY = input.primaryWaterY ?? 58;
       state.behaviorState = exclusionBreached ? 'TERRITORIAL_PULSE' : 'GORGE_CRAWL';

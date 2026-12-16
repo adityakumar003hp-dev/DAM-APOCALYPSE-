@@ -633,6 +633,94 @@ export class SoundEngine {
     }
   }
 
+  public playCreatureStrikeVfx(
+    vfxType:
+      | 'pressure_ring'
+      | 'electro_arcs'
+      | 'silt_cloud'
+      | 'ink_burst'
+      | 'suction_vortex'
+      | 'slash_arc'
+      | 'breach_splash'
+      | 'hypno_flare'
+      | 'mucus_veil'
+      | 'sonic_ripple'
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    if (vfxType === 'electro_arcs') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(860, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.34);
+      filter.type = 'bandpass';
+      filter.frequency.value = 1200;
+      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    } else if (vfxType === 'slash_arc') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.22);
+      filter.type = 'highpass';
+      filter.frequency.value = 260;
+      gain.gain.setValueAtTime(0.26, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    } else if (vfxType === 'suction_vortex' || vfxType === 'silt_cloud' || vfxType === 'ink_burst' || vfxType === 'mucus_veil') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(vfxType === 'suction_vortex' ? 190 : 120, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.55);
+      filter.type = 'lowpass';
+      filter.frequency.value = 340;
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.6);
+    } else if (vfxType === 'hypno_flare' || vfxType === 'sonic_ripple') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(740, now);
+      osc.frequency.exponentialRampToValueAtTime(320, now + 0.45);
+      filter.type = 'bandpass';
+      filter.frequency.value = 600;
+      gain.gain.setValueAtTime(0.2, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    } else {
+      // pressure_ring / breach_splash deep thump
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(115, now);
+      osc.frequency.exponentialRampToValueAtTime(28, now + 0.52);
+      filter.type = 'lowpass';
+      filter.frequency.value = 240;
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.57);
+    }
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});

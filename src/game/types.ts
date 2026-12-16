@@ -803,6 +803,7 @@ export type VehicleType =
   | 'excavator'
   | 'forklift'
   | 'helicopter'
+  | 'cobra_primary'
   | 'submarine'
   | 'submarine_deep'
   | 'submarine_secondary'
@@ -897,7 +898,8 @@ export interface InteractPrompt {
     | 'primary_turbine'
     | 'facility_station'
     | 'garage_door'
-    | 'light_switch';
+    | 'light_switch'
+    | 'cobra_canopy';
   targetIndex?: number;
   extraId?: string;
 }
@@ -947,6 +949,8 @@ export interface ActiveEscapeTelemetry {
 export interface DeathClassificationTelemetry {
   causeId: string;
   title: string;
+  killingStyle?: string;
+  techniqueName?: string;
   criteriaMet: string;
   fatalRadiusM: number;
   actualDistanceM: number;
@@ -996,9 +1000,37 @@ export interface ScadaHackTelemetry {
 }
 
 export interface HelicopterOpsTelemetry {
+  active: boolean;
+  vehicleId: 'helicopter' | 'cobra_primary' | null;
+  damLabel: string;
+  altitudeM: number;
+  weaponMode: 'guns' | 'rpg';
+  gunAmmo: number;
+  gunMaxAmmo: number;
+  rpgAmmo: number;
+  rpgMaxAmmo: number;
+  gunCooldown: number;
+  rpgCooldown: number;
+  canopyOpen: boolean;
   winchActive: boolean;
   fireDropCooldown: number;
   rescuedCount: number;
+}
+
+export interface VoraxisTrackerTelemetry {
+  enabled: boolean;
+  distanceM: number;
+  depthM: number;
+  bearingDeg: number;
+  relativeBearingDeg: number;
+  compassCardinal: string;
+  coords: [number, number, number];
+  nestCoords: [number, number, number];
+  zoneLabel: string;
+  routeSummary: string;
+  discovered: boolean;
+  awakened: boolean;
+  behaviorState: VoraxisBehaviorState;
 }
 
 export interface DownstreamVillageTelemetry {
@@ -1075,6 +1107,10 @@ export interface GiantCreatureTelemetry {
   distanceM: number;
   isCamouflaged: boolean;
   encounterProbabilityPct: number;
+  killingStyle?: string;
+  techniqueName?: string;
+  behaviorPattern?: string;
+  combatState?: string;
 }
 
 export interface OceanEcosystemTelemetry {
@@ -1091,7 +1127,15 @@ export interface OceanEcosystemTelemetry {
   nearFieldCount: number;
   habitatCount: number;
   bioluminescentActive: boolean;
-  wildlifeSightings: Array<{ name: string; category: string; habitat: string; distanceM: number }>;
+  wildlifeSightings: Array<{
+    name: string;
+    category: string;
+    habitat: string;
+    distanceM: number;
+    killingStyle?: string;
+    techniqueName?: string;
+    combatState?: string;
+  }>;
 }
 
 export interface AdaptiveResolutionTelemetry {
@@ -1100,6 +1144,22 @@ export interface AdaptiveResolutionTelemetry {
   mobileShaderActive: boolean;
   currentScale: number;
   frameTimeMs: number;
+}
+
+export interface PerfStatsTelemetry {
+  fps: number;
+  frameTimeMs: number;
+  qualityTier: 'ultra' | 'high' | 'balanced' | 'performance';
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  activeZones: string[];
+  culledZones: string[];
+  drawCallsSaved: number;
+  culledShadowCasters: number;
+  planarReflectionMs: number;
+  memoryMb: number | null;
 }
 
 export interface AquaticZoneSummary {
@@ -1128,6 +1188,10 @@ export interface FortyCreatureTelemetry {
   alertLevelPct: number;
   distinguishingFeatures: string[];
   anchorCoords: [number, number, number];
+  killingStyle?: string;
+  techniqueName?: string;
+  behaviorPattern?: string;
+  combatState?: string;
 }
 
 export interface DamTelemetry {
@@ -1252,7 +1316,14 @@ export interface DamTelemetry {
   tiamatPrime: TiamatPrimeTelemetry;
   aetherChernobog: AetherChernobogTelemetry;
   voraxis: VoraxisTelemetry;
+  voraxisTracker: VoraxisTrackerTelemetry;
   visionMode: VisionModeTelemetry;
+  creatureStatusEffect?: {
+    effect: string;
+    label: string;
+    colorHex: string;
+    remainingSec: number;
+  } | null;
   weaponAnim: WeaponAnimationTelemetry;
   facilitiesOverview: Array<{
     id: string;
@@ -1282,6 +1353,7 @@ export interface DamTelemetry {
     baseY: number;
   }>;
   relocateFeedback: string | null;
+  perfStats?: PerfStatsTelemetry;
 }
 
 export type TiamatBehaviorState =
@@ -1417,6 +1489,9 @@ export interface VisionCreatureBlip {
   name: string;
   zoneLabel: string;
   behaviorState: string;
+  killingStyle?: string;
+  techniqueName?: string;
+  combatState?: string;
   distanceM: number;
   depthM: number;
   alertLabel: string | null;

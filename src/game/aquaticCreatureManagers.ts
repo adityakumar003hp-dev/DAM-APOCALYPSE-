@@ -7,13 +7,20 @@ import {
   getCreaturesByZone,
 } from './aquaticCreatureRegistry';
 import { AquaticEcosystemSaveData, SavedCreatureRecord } from './aquaticSaveStorage';
-import { AquaticCreatureRig, buildAquaticCreatureRig } from './aquaticCreatureModels';
+import { AquaticCreatureRig, applyCreatureStrikeAnimation, buildAquaticCreatureRig } from './aquaticCreatureModels';
+import {
+  AquaticStrikeVfxPool,
+  CreatureCombatProfile,
+  CreatureStrikeEvent,
+  getFortyCreatureCombatProfile,
+} from './creatureCombatProfiles';
 import { AquaticZoneSummary, FortyCreatureTelemetry } from './types';
 
 const _transitPt = new THREE.Vector3();
 const _transitTan = new THREE.Vector3();
 const _transitPerpA = new THREE.Vector3();
 const _transitPerpB = new THREE.Vector3();
+const _strikeKnock = new THREE.Vector3();
 
 export interface CreatureConduitConfig {
   enabled: boolean;
@@ -43,6 +50,8 @@ export interface FortyCreatureStepInput {
   dt: number;
   elapsed: number;
   cameraPos: THREE.Vector3;
+  secondaryObserverPos?: THREE.Vector3 | null;
+  farLodInterval?: number;
   activeProbePos: THREE.Vector3;
   playerPos: THREE.Vector3;
   playerMovingSpeed: number;
@@ -92,6 +101,10 @@ export interface AquaticCreatureInstance {
   sedimentActivity: number;
   territoryCenter: THREE.Vector3;
   lastAcousticElapsed: number;
+  combatProfile?: CreatureCombatProfile;
+  combatState?: 'patrol' | 'stalk' | 'telegraph' | 'strike' | 'recover';
+  combatTimer?: number;
+  strikeCooldown?: number;
 }
 
 function clampCreatureToZone(
@@ -129,15 +142,19 @@ function computeSimulatedDepth(
   return Math.round(THREE.MathUtils.lerp(minD, maxD, norm));
 }
 
+let _animFrameCounter = 0;
+
 function animateCreatureRig(
   inst: AquaticCreatureInstance,
   speedRatio: number,
   elapsed: number,
-  dt: number
+  dt: number,
+  skipKinematics = false
 ): void {
   const { rig, spec } = inst;
   rig.root.position.copy(inst.pos);
   rig.root.rotation.y = inst.yaw;
+  if (skipKinematics) return;
 
   const isSedentary =
     spec.specialBehavior === 'sedentary_pressure_wave' ||
@@ -224,6 +241,26 @@ function animateCreatureRig(
     rig.pressureRingMesh.scale.setScalar(sc);
     (rig.pressureRingMesh.material as THREE.MeshBasicMaterial).opacity = (1 - pPhase) * 0.22;
   }
+
+  // Layer unique per-species combat strike kinematics on top of base swimming
+  const combatProf = inst.combatProfile ?? getFortyCreatureCombatProfile(inst.spec.id);
+  const combatSt = inst.combatState ?? 'patrol';
+  const combatT = inst.combatTimer ?? 0;
+  let attackT = 0;
+  if (combatSt === 'telegraph') {
+    attackT = THREE.MathUtils.clamp(combatT / Math.max(0.25, combatProf.telegraphSec), 0, 1);
+  } else if (combatSt === 'strike') {
+    attackT = THREE.MathUtils.clamp(combatT / 0.65, 0, 1);
+  }
+  applyCreatureStrikeAnimation(
+    rig,
+    combatProf.animationStyle,
+    combatSt,
+    attackT,
+    elapsed,
+    inst.phase,
+    dt
+  );
 }
 
 class BaseZoneCreatureManager {
@@ -264,6 +301,10 @@ class BaseZoneCreatureManager {
         sedimentActivity: spec.specialBehavior === 'silt_resting_cloud' ? 0.55 : 0,
         territoryCenter: new THREE.Vector3(...spec.habitatAnchor),
         lastAcousticElapsed: -10,
+        combatProfile: getFortyCreatureCombatProfile(spec.id),
+        combatState: 'patrol',
+        combatTimer: 0,
+        strikeCooldown: 0,
       };
       const clearance = zoneId === 'secondary_reservoir' ? 0.3 : 1.0;
       clampCreatureToZone(inst.pos, inst.currentZone, ZONE_WORLD_BOUNDS[zoneId].maxY, bedFn, clearance);
@@ -294,6 +335,9 @@ class BaseZoneCreatureManager {
       inst.temperatureReaction = 0.5;
       inst.sedimentActivity = inst.spec.specialBehavior === 'silt_resting_cloud' ? 0.55 : 0;
       inst.lastAcousticElapsed = -10;
+      inst.combatState = 'patrol';
+      inst.combatTimer = 0;
+      inst.strikeCooldown = 0;
       clampCreatureToZone(inst.pos, inst.currentZone, ZONE_WORLD_BOUNDS[this.zoneId].maxY, this.bedFn, clearance);
       inst.rig.root.position.copy(inst.pos);
     }
@@ -591,27 +635,143 @@ class BaseZoneCreatureManager {
     clearanceY: number
   ): boolean {
     const ch = input.chernobog;
-    if (!ch || !ch.awakened || ch.zone !== inst.currentZone) return false;
+    if (!ch || !ch.awakened) return false;
     const dx = inst.pos.x - ch.pos.x;
-    const dy = inst.pos.y - ch.pos.y;
     const dz = inst.pos.z - ch.pos.z;
-    const dist = Math.hypot(dx, dy, dz);
-    if (dist >= 185) return false;
+    const horizDist = Math.hypot(dx, dz);
+    const sameZone = ch.zone === inst.currentZone;
 
-    const inv = dist > 0.25 ? 1 / dist : 1;
-    const tx = inst.pos.x + (dist > 0.25 ? dx * inv : 1) * 58;
-    const tz = inst.pos.z + (dist > 0.25 ? dz * inv : 0) * 58;
+    // Every aquatic creature panics and scatters whenever Chernobog is awakened,
+    // diving toward deep/outer perimeter away from Chernobog and reservoir center
+    let fleeDx = horizDist > 0.5 ? dx / horizDist : Math.cos(inst.phase);
+    let fleeDz = horizDist > 0.5 ? dz / horizDist : Math.sin(inst.phase);
+    if (!sameZone || horizDist < 2.0) {
+      const b = ZONE_WORLD_BOUNDS[inst.currentZone];
+      const cx = (b.minX + b.maxX) * 0.5;
+      const cz = (b.minZ + b.maxZ) * 0.5;
+      const outX = inst.pos.x - cx;
+      const outZ = inst.pos.z - cz;
+      const outD = Math.hypot(outX, outZ);
+      fleeDx = outD > 1 ? outX / outD : Math.cos(inst.phase);
+      fleeDz = outD > 1 ? outZ / outD : Math.sin(inst.phase);
+    }
+
+    const jitterX = Math.sin(input.elapsed * 3.4 + inst.phase) * 24;
+    const jitterZ = Math.cos(input.elapsed * 3.1 + inst.phase * 1.3) * 24;
+    const tx = inst.pos.x + fleeDx * 62 + jitterX;
+    const tz = inst.pos.z + fleeDz * 62 + jitterZ;
+    const diveDepthOffset =
+      inst.currentZone === 'secondary_reservoir' ? 1.8 : Math.min(18, (waterSurfaceY - clearanceY) * 0.35);
     const ty = THREE.MathUtils.clamp(
-      inst.pos.y + (dy >= 0 ? 5.5 : -3.5),
-      Math.max(8.5, this.bedFn(tx, tz) + clearanceY),
+      Math.min(waterSurfaceY - 2.2, waterSurfaceY - diveDepthOffset) + Math.sin(input.elapsed * 4.2 + inst.phase) * 2.5,
+      Math.max(4.5, this.bedFn(tx, tz) + clearanceY),
       waterSurfaceY - 1.2
     );
     inst.behaviorState = 'TITAN_TERROR_FLEE';
     inst.alertLevel = 1.0;
-    const spdRatio = this.steerToward(inst, tx, ty, tz, inst.spec.burstSpeed * 1.25, input.dt);
+    const spdRatio = this.steerToward(inst, tx, ty, tz, inst.spec.burstSpeed * 1.42, input.dt);
     clampCreatureToZone(inst.pos, inst.currentZone, waterSurfaceY, this.bedFn, clearanceY);
     animateCreatureRig(inst, spdRatio, input.elapsed, input.dt);
     return true;
+  }
+
+  protected stepCombatState(
+    inst: AquaticCreatureInstance,
+    input: FortyCreatureStepInput,
+    zoneSurface: number,
+    outStrikes?: CreatureStrikeEvent[],
+    vfxPool?: AquaticStrikeVfxPool
+  ): { targetOverride: THREE.Vector3 | null; speedMul: number } {
+    const { dt, activeProbePos } = input;
+    inst.strikeCooldown = Math.max(0, (inst.strikeCooldown ?? 0) - dt);
+    if (!inst.combatProfile) inst.combatProfile = getFortyCreatureCombatProfile(inst.spec.id);
+    if (!inst.combatState) inst.combatState = 'patrol';
+    if (inst.combatTimer === undefined) inst.combatTimer = 0;
+    const prof = inst.combatProfile;
+    const b = ZONE_WORLD_BOUNDS[inst.currentZone];
+    const probeInZone =
+      activeProbePos.x >= b.minX - 10 &&
+      activeProbePos.x <= b.maxX + 10 &&
+      activeProbePos.z >= b.minZ - 10 &&
+      activeProbePos.z <= b.maxZ + 10 &&
+      activeProbePos.y <= zoneSurface + 0.4;
+
+    const dist = inst.pos.distanceTo(activeProbePos);
+    const stalkRange = prof.strikeRangeM * 1.85;
+
+    if (!probeInZone) {
+      inst.combatState = inst.strikeCooldown > 0 ? 'recover' : 'patrol';
+      inst.combatTimer = 0;
+      return { targetOverride: null, speedMul: 1.0 };
+    }
+
+    if (inst.combatState === 'strike') {
+      inst.combatTimer += dt;
+      inst.alertLevel = 1.0;
+      if (inst.combatTimer >= 0.65) {
+        inst.combatState = 'recover';
+        inst.combatTimer = 0;
+        inst.strikeCooldown = prof.cooldownSec;
+      }
+      return { targetOverride: activeProbePos, speedMul: 1.45 };
+    }
+
+    if (inst.combatState === 'telegraph') {
+      inst.combatTimer += dt;
+      inst.alertLevel = Math.max(inst.alertLevel, 0.92);
+      if (dist > prof.strikeRangeM * 1.45) {
+        inst.combatState = 'stalk';
+        inst.combatTimer = 0;
+        return { targetOverride: activeProbePos, speedMul: 1.25 };
+      }
+      if (inst.combatTimer >= prof.telegraphSec) {
+        inst.combatState = 'strike';
+        inst.combatTimer = 0;
+        const vfxScale = THREE.MathUtils.clamp(inst.spec.lengthMeters * 0.14, 1.8, 7.5);
+        vfxPool?.spawn(prof.vfxType, prof.vfxColorHex, inst.pos, vfxScale);
+        _strikeKnock.subVectors(activeProbePos, inst.pos);
+        if (_strikeKnock.lengthSq() > 0.001) _strikeKnock.normalize();
+        else _strikeKnock.set(0, 0.35, 1);
+        outStrikes?.push({
+          creatureKey: prof.creatureKey,
+          displayName: prof.displayName,
+          killingStyle: prof.killingStyle,
+          techniqueName: prof.techniqueName,
+          animationStyle: prof.animationStyle,
+          vfxType: prof.vfxType,
+          vfxColorHex: prof.vfxColorHex,
+          damage: prof.baseDamage,
+          statusEffect: prof.statusEffect,
+          deathCauseTitle: prof.deathCauseTitle,
+          gearBypassHint: prof.gearBypassHint,
+          pos: inst.pos.clone(),
+          knockbackDir: _strikeKnock.clone(),
+          distanceM: Math.round(dist),
+        });
+      }
+      return { targetOverride: activeProbePos, speedMul: 1.15 };
+    }
+
+    if (inst.strikeCooldown > 0) {
+      inst.combatState = 'recover';
+      return { targetOverride: null, speedMul: 0.9 };
+    }
+
+    if (dist <= prof.strikeRangeM) {
+      inst.combatState = 'telegraph';
+      inst.combatTimer = 0;
+      inst.alertLevel = Math.max(inst.alertLevel, 0.85);
+      return { targetOverride: activeProbePos, speedMul: 1.2 };
+    }
+
+    if (dist <= stalkRange) {
+      inst.combatState = 'stalk';
+      inst.alertLevel = Math.max(inst.alertLevel, 0.62);
+      return { targetOverride: activeProbePos, speedMul: 1.18 };
+    }
+
+    inst.combatState = 'patrol';
+    return { targetOverride: null, speedMul: 1.0 };
   }
 
   public dispose(): void {
@@ -629,24 +789,48 @@ export class DeepLakeCreatureManager extends BaseZoneCreatureManager {
     super(scene, 'deep_lake', bedFn);
   }
 
-  public update(input: FortyCreatureStepInput, acoustics: FortyCreatureAcousticEvent[]): void {
+  public update(
+    input: FortyCreatureStepInput,
+    acoustics: FortyCreatureAcousticEvent[],
+    outStrikes?: CreatureStrikeEvent[],
+    vfxPool?: AquaticStrikeVfxPool
+  ): void {
     const { dt, elapsed, deepLakeWaterY, primaryTurbineActivity, waterTemperatureC, activeProbePos } = input;
     for (const inst of this.creatures) {
       if (this.stepConduitTransit(inst, input)) continue;
       const zoneSurface = this.getWaterSurfaceForZone(inst.currentZone, input);
       if (this.tryFleeFromChernobog(inst, input, zoneSurface, inst.currentZone === 'secondary_reservoir' ? 0.35 : 1.4)) {
+        inst.combatState = 'recover';
         continue;
       }
       const { spec } = inst;
+      const combatStep = this.stepCombatState(inst, input, zoneSurface, outStrikes, vfxPool);
+
+      const farInterval = Math.max(1, input.farLodInterval ?? 3);
+      const isNearCam = inst.pos.distanceToSquared(input.cameraPos) < 250 * 250;
+      const isNearPip =
+        Boolean(input.secondaryObserverPos) &&
+        inst.pos.distanceToSquared(input.secondaryObserverPos!) < 220 * 220;
+      const skipFarAnim =
+        !isNearCam &&
+        !isNearPip &&
+        inst.combatState === 'patrol' &&
+        (_animFrameCounter + spec.id) % farInterval !== 0;
 
       if (inst.currentZone !== 'deep_lake') {
-        const tx = inst.territoryCenter.x + Math.cos(elapsed * 0.18 + inst.phase) * 24;
-        const ty = inst.territoryCenter.y + Math.sin(elapsed * 0.25 + inst.phase) * 2.5;
-        const tz = inst.territoryCenter.z + Math.sin(elapsed * 0.16 + inst.phase) * 22;
-        const spdRatio = this.steerToward(inst, tx, ty, tz, spec.cruiseSpeed, dt);
+        const tx = combatStep.targetOverride
+          ? combatStep.targetOverride.x
+          : inst.territoryCenter.x + Math.cos(elapsed * 0.18 + inst.phase) * 24;
+        const ty = combatStep.targetOverride
+          ? combatStep.targetOverride.y
+          : inst.territoryCenter.y + Math.sin(elapsed * 0.25 + inst.phase) * 2.5;
+        const tz = combatStep.targetOverride
+          ? combatStep.targetOverride.z
+          : inst.territoryCenter.z + Math.sin(elapsed * 0.16 + inst.phase) * 22;
+        const spdRatio = this.steerToward(inst, tx, ty, tz, spec.cruiseSpeed * combatStep.speedMul, dt);
         const zoneWaterY = this.getWaterSurfaceForZone(inst.currentZone, input);
         clampCreatureToZone(inst.pos, inst.currentZone, zoneWaterY, this.bedFn, inst.currentZone === 'secondary_reservoir' ? 0.35 : 1.2);
-        animateCreatureRig(inst, spdRatio, elapsed, dt);
+        animateCreatureRig(inst, spdRatio, elapsed, dt, skipFarAnim);
         continue;
       }
 
@@ -711,9 +895,16 @@ export class DeepLakeCreatureManager extends BaseZoneCreatureManager {
           inst.behaviorState = 'PATROL';
       }
 
+      if (combatStep.targetOverride && spec.specialBehavior !== 'vibration_hover_biovein') {
+        tx = combatStep.targetOverride.x;
+        ty = combatStep.targetOverride.y;
+        tz = combatStep.targetOverride.z;
+        speed = Math.max(speed, spec.cruiseSpeed * combatStep.speedMul);
+      }
+
       const spdRatio = this.steerToward(inst, tx, ty, tz, speed, dt);
       clampCreatureToZone(inst.pos, inst.currentZone, deepLakeWaterY, this.bedFn, 1.4);
-      animateCreatureRig(inst, spdRatio, elapsed, dt);
+      animateCreatureRig(inst, spdRatio, elapsed, dt, skipFarAnim);
     }
   }
 }
@@ -723,7 +914,12 @@ export class PrimaryReservoirCreatureManager extends BaseZoneCreatureManager {
     super(scene, 'primary_reservoir', bedFn);
   }
 
-  public update(input: FortyCreatureStepInput, acoustics: FortyCreatureAcousticEvent[]): void {
+  public update(
+    input: FortyCreatureStepInput,
+    acoustics: FortyCreatureAcousticEvent[],
+    outStrikes?: CreatureStrikeEvent[],
+    vfxPool?: AquaticStrikeVfxPool
+  ): void {
     const {
       dt,
       elapsed,
@@ -740,18 +936,37 @@ export class PrimaryReservoirCreatureManager extends BaseZoneCreatureManager {
       if (this.stepConduitTransit(inst, input)) continue;
       const zoneSurface = this.getWaterSurfaceForZone(inst.currentZone, input);
       if (this.tryFleeFromChernobog(inst, input, zoneSurface, inst.currentZone === 'secondary_reservoir' ? 0.35 : 1.2)) {
+        inst.combatState = 'recover';
         continue;
       }
       const { spec } = inst;
+      const combatStep = this.stepCombatState(inst, input, zoneSurface, outStrikes, vfxPool);
+
+      const farInterval = Math.max(1, input.farLodInterval ?? 3);
+      const isNearCam = inst.pos.distanceToSquared(input.cameraPos) < 250 * 250;
+      const isNearPip =
+        Boolean(input.secondaryObserverPos) &&
+        inst.pos.distanceToSquared(input.secondaryObserverPos!) < 220 * 220;
+      const skipFarAnim =
+        !isNearCam &&
+        !isNearPip &&
+        inst.combatState === 'patrol' &&
+        (_animFrameCounter + spec.id) % farInterval !== 0;
 
       if (inst.currentZone !== 'primary_reservoir') {
-        const tx = inst.territoryCenter.x + Math.cos(elapsed * 0.22 + inst.phase) * 20;
-        const tz = inst.territoryCenter.z + Math.sin(elapsed * 0.18 + inst.phase) * 20;
+        const tx = combatStep.targetOverride
+          ? combatStep.targetOverride.x
+          : inst.territoryCenter.x + Math.cos(elapsed * 0.22 + inst.phase) * 20;
+        const tz = combatStep.targetOverride
+          ? combatStep.targetOverride.z
+          : inst.territoryCenter.z + Math.sin(elapsed * 0.18 + inst.phase) * 20;
         const zoneWaterY = this.getWaterSurfaceForZone(inst.currentZone, input);
-        const ty = zoneWaterY - 1.6 + Math.sin(elapsed * 0.3 + inst.phase) * 0.8;
-        const spdRatio = this.steerToward(inst, tx, ty, tz, spec.cruiseSpeed, dt);
+        const ty = combatStep.targetOverride
+          ? combatStep.targetOverride.y
+          : zoneWaterY - 1.6 + Math.sin(elapsed * 0.3 + inst.phase) * 0.8;
+        const spdRatio = this.steerToward(inst, tx, ty, tz, spec.cruiseSpeed * combatStep.speedMul, dt);
         clampCreatureToZone(inst.pos, inst.currentZone, zoneWaterY, this.bedFn, 0.35);
-        animateCreatureRig(inst, spdRatio, elapsed, dt);
+        animateCreatureRig(inst, spdRatio, elapsed, dt, skipFarAnim);
         continue;
       }
 
@@ -833,9 +1048,20 @@ export class PrimaryReservoirCreatureManager extends BaseZoneCreatureManager {
           break;
       }
 
+      if (
+        combatStep.targetOverride &&
+        spec.specialBehavior !== 'storm_surface_breach' &&
+        spec.specialBehavior !== 'boat_engine_alert'
+      ) {
+        tx = combatStep.targetOverride.x;
+        ty = combatStep.targetOverride.y;
+        tz = combatStep.targetOverride.z;
+        speed = Math.max(speed, spec.cruiseSpeed * combatStep.speedMul);
+      }
+
       const spdRatio = this.steerToward(inst, tx, ty, tz, speed, dt);
       clampCreatureToZone(inst.pos, inst.currentZone, primaryWaterY, this.bedFn, 1.2);
-      animateCreatureRig(inst, spdRatio, elapsed, dt);
+      animateCreatureRig(inst, spdRatio, elapsed, dt, skipFarAnim);
     }
   }
 }
@@ -845,7 +1071,12 @@ export class SecondaryReservoirCreatureManager extends BaseZoneCreatureManager {
     super(scene, 'secondary_reservoir', bedFn);
   }
 
-  public update(input: FortyCreatureStepInput, acoustics: FortyCreatureAcousticEvent[]): void {
+  public update(
+    input: FortyCreatureStepInput,
+    acoustics: FortyCreatureAcousticEvent[],
+    outStrikes?: CreatureStrikeEvent[],
+    vfxPool?: AquaticStrikeVfxPool
+  ): void {
     const {
       dt,
       elapsed,
@@ -860,18 +1091,37 @@ export class SecondaryReservoirCreatureManager extends BaseZoneCreatureManager {
       if (this.stepConduitTransit(inst, input)) continue;
       const zoneSurface = this.getWaterSurfaceForZone(inst.currentZone, input);
       if (this.tryFleeFromChernobog(inst, input, zoneSurface, 0.35)) {
+        inst.combatState = 'recover';
         continue;
       }
       const { spec } = inst;
+      const combatStep = this.stepCombatState(inst, input, zoneSurface, outStrikes, vfxPool);
+
+      const farInterval = Math.max(1, input.farLodInterval ?? 3);
+      const isNearCam = inst.pos.distanceToSquared(input.cameraPos) < 250 * 250;
+      const isNearPip =
+        Boolean(input.secondaryObserverPos) &&
+        inst.pos.distanceToSquared(input.secondaryObserverPos!) < 220 * 220;
+      const skipFarAnim =
+        !isNearCam &&
+        !isNearPip &&
+        inst.combatState === 'patrol' &&
+        (_animFrameCounter + spec.id) % farInterval !== 0;
 
       if (inst.currentZone !== 'secondary_reservoir') {
-        const tx = inst.territoryCenter.x + Math.cos(elapsed * 0.25 + inst.phase) * 18;
-        const tz = inst.territoryCenter.z + Math.sin(elapsed * 0.22 + inst.phase) * 18;
+        const tx = combatStep.targetOverride
+          ? combatStep.targetOverride.x
+          : inst.territoryCenter.x + Math.cos(elapsed * 0.25 + inst.phase) * 18;
+        const tz = combatStep.targetOverride
+          ? combatStep.targetOverride.z
+          : inst.territoryCenter.z + Math.sin(elapsed * 0.22 + inst.phase) * 18;
         const zoneWaterY = this.getWaterSurfaceForZone(inst.currentZone, input);
-        const ty = zoneWaterY - 2.4 + Math.sin(elapsed * 0.35 + inst.phase) * 1.2;
-        const spdRatio = this.steerToward(inst, tx, ty, tz, spec.cruiseSpeed, dt);
+        const ty = combatStep.targetOverride
+          ? combatStep.targetOverride.y
+          : zoneWaterY - 2.4 + Math.sin(elapsed * 0.35 + inst.phase) * 1.2;
+        const spdRatio = this.steerToward(inst, tx, ty, tz, spec.cruiseSpeed * combatStep.speedMul, dt);
         clampCreatureToZone(inst.pos, inst.currentZone, zoneWaterY, this.bedFn, 0.8);
-        animateCreatureRig(inst, spdRatio, elapsed, dt);
+        animateCreatureRig(inst, spdRatio, elapsed, dt, skipFarAnim);
         continue;
       }
 
@@ -929,9 +1179,16 @@ export class SecondaryReservoirCreatureManager extends BaseZoneCreatureManager {
           break;
       }
 
+      if (combatStep.targetOverride) {
+        tx = combatStep.targetOverride.x;
+        ty = combatStep.targetOverride.y;
+        tz = combatStep.targetOverride.z;
+        speed = Math.max(speed, spec.cruiseSpeed * combatStep.speedMul);
+      }
+
       const spdRatio = this.steerToward(inst, tx, ty, tz, speed, dt);
       clampCreatureToZone(inst.pos, inst.currentZone, secondaryWaterY, this.bedFn, 0.35);
-      animateCreatureRig(inst, spdRatio, elapsed, dt);
+      animateCreatureRig(inst, spdRatio, elapsed, dt, skipFarAnim);
     }
   }
 }
@@ -940,13 +1197,17 @@ export class FortyCreatureEcosystemCoordinator {
   public readonly deepLakeManager: DeepLakeCreatureManager;
   public readonly primaryReservoirManager: PrimaryReservoirCreatureManager;
   public readonly secondaryReservoirManager: SecondaryReservoirCreatureManager;
+  public readonly lastStrikeEvents: CreatureStrikeEvent[] = [];
+  private readonly vfxPool: AquaticStrikeVfxPool;
   private readonly allInstances: AquaticCreatureInstance[];
   private readonly byId = new Map<number, AquaticCreatureInstance>();
+  private readonly acousticsScratch: FortyCreatureAcousticEvent[] = [];
 
   constructor(scene: THREE.Scene, bedFn: (x: number, z: number) => number) {
     this.deepLakeManager = new DeepLakeCreatureManager(scene, bedFn);
     this.primaryReservoirManager = new PrimaryReservoirCreatureManager(scene, bedFn);
     this.secondaryReservoirManager = new SecondaryReservoirCreatureManager(scene, bedFn);
+    this.vfxPool = new AquaticStrikeVfxPool(scene, 18);
     this.allInstances = [
       ...this.deepLakeManager.creatures,
       ...this.primaryReservoirManager.creatures,
@@ -966,11 +1227,14 @@ export class FortyCreatureEcosystemCoordinator {
   }
 
   public update(input: FortyCreatureStepInput): FortyCreatureAcousticEvent[] {
-    const acoustics: FortyCreatureAcousticEvent[] = [];
-    this.deepLakeManager.update(input, acoustics);
-    this.primaryReservoirManager.update(input, acoustics);
-    this.secondaryReservoirManager.update(input, acoustics);
-    return acoustics;
+    _animFrameCounter++;
+    this.acousticsScratch.length = 0;
+    this.lastStrikeEvents.length = 0;
+    this.deepLakeManager.update(input, this.acousticsScratch, this.lastStrikeEvents, this.vfxPool);
+    this.primaryReservoirManager.update(input, this.acousticsScratch, this.lastStrikeEvents, this.vfxPool);
+    this.secondaryReservoirManager.update(input, this.acousticsScratch, this.lastStrikeEvents, this.vfxPool);
+    this.vfxPool.update(input.dt);
+    return this.acousticsScratch;
   }
 
   public resetToInitialHabitats(): void {
@@ -1088,6 +1352,10 @@ export class FortyCreatureEcosystemCoordinator {
         anchorCoords: live
           ? [Math.round(live.pos.x), Math.round(live.pos.y), Math.round(live.pos.z)]
           : [...spec.habitatAnchor],
+        killingStyle: live?.combatProfile?.killingStyle,
+        techniqueName: live?.combatProfile?.techniqueName,
+        behaviorPattern: live?.combatProfile?.behaviorPattern,
+        combatState: live?.combatState ?? 'patrol',
       };
     });
 
@@ -1102,5 +1370,6 @@ export class FortyCreatureEcosystemCoordinator {
     this.deepLakeManager.dispose();
     this.primaryReservoirManager.dispose();
     this.secondaryReservoirManager.dispose();
+    this.vfxPool.dispose();
   }
 }

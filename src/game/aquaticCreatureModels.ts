@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AquaticCreatureSpec } from './aquaticCreatureRegistry';
+import type { CreatureAnimationStyle } from './creatureCombatProfiles';
 
 export interface AquaticCreatureRig {
   spec: AquaticCreatureSpec;
@@ -479,3 +480,159 @@ export function buildAquaticCreatureRig(spec: AquaticCreatureSpec): AquaticCreat
     },
   };
 }
+
+export function applyCreatureStrikeAnimation(
+  rig: AquaticCreatureRig,
+  style: CreatureAnimationStyle,
+  combatState: 'patrol' | 'stalk' | 'telegraph' | 'strike' | 'recover',
+  attackT: number,
+  elapsed: number,
+  phase: number,
+  dt: number
+): void {
+  const isTelegraph = combatState === 'telegraph';
+  const isStrike = combatState === 'strike';
+
+  if (!isTelegraph && !isStrike) {
+    rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, 0, 7, dt);
+    rig.bodyPivot.position.z = THREE.MathUtils.damp(rig.bodyPivot.position.z, 0, 8, dt);
+    rig.headPivot.rotation.x = THREE.MathUtils.damp(rig.headPivot.rotation.x, 0, 8, dt);
+    rig.headPivot.rotation.y = THREE.MathUtils.damp(rig.headPivot.rotation.y, 0, 8, dt);
+    rig.headPivot.position.z = THREE.MathUtils.damp(rig.headPivot.position.z, 0, 8, dt);
+    return;
+  }
+
+  const wind = isTelegraph ? attackT : 1.0 - attackT * 0.45;
+  const burst = isStrike ? Math.sin(attackT * Math.PI) : 0;
+
+  switch (style) {
+    case 'death_roll':
+    case 'vortex_spin':
+      if (isTelegraph) {
+        rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, -0.42 * wind, 10, dt);
+        rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, -0.22 * wind, 8, dt);
+      } else {
+        rig.bodyPivot.rotation.z = attackT * Math.PI * (style === 'death_roll' ? 6 : 4);
+        rig.bodyPivot.position.z = burst * 1.4;
+      }
+      if (rig.jawPivot) rig.jawPivot.rotation.x = isTelegraph ? 0.55 * wind : 0.85 * burst;
+      break;
+
+    case 'breach_slam':
+    case 'tectonic_slam':
+      if (isTelegraph) {
+        rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, -0.74 * wind, 9, dt);
+        rig.headPivot.rotation.x = -0.24 * wind;
+      } else {
+        rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(-0.65, 0.78, Math.min(1, attackT * 1.3));
+        rig.bodyPivot.position.z = burst * 1.8;
+      }
+      if (rig.leftPectoral && rig.rightPectoral) {
+        const wingAngle = isStrike ? 0.72 * burst : -0.4 * wind;
+        rig.leftPectoral.rotation.z = wingAngle;
+        rig.rightPectoral.rotation.z = -wingAngle;
+      }
+      if (rig.pressureRingMesh && isStrike) {
+        rig.pressureRingMesh.scale.setScalar(1.2 + attackT * 4.4);
+        (rig.pressureRingMesh.material as THREE.MeshBasicMaterial).opacity = (1 - attackT) * 0.65;
+      }
+      break;
+
+    case 'electro_coil':
+    case 'sonar_shock': {
+      const freq = style === 'electro_coil' ? 28 : 19;
+      const shiver = Math.sin(elapsed * freq + phase) * (isStrike ? 0.42 : 0.16);
+      rig.bodyPivot.rotation.y = shiver;
+      rig.bodyPivot.rotation.z = shiver * 0.6;
+      for (let i = 0; i < rig.tailSegments.length; i++) {
+        rig.tailSegments[i].rotation.y = Math.sin(elapsed * freq - i * 1.1) * (isStrike ? 0.65 : 0.32);
+      }
+      for (let m = 0; m < rig.bioMaterials.length; m++) {
+        rig.bioMaterials[m].emissiveIntensity = isStrike ? 3.8 : 1.6 + Math.abs(Math.sin(elapsed * 16)) * 1.6;
+      }
+      if (rig.pressureRingMesh && isStrike) {
+        rig.pressureRingMesh.scale.setScalar(1.0 + attackT * 4.8);
+        (rig.pressureRingMesh.material as THREE.MeshBasicMaterial).opacity = (1 - attackT) * 0.7;
+      }
+      break;
+    }
+
+    case 'gullet_swallow':
+    case 'suction_inhale':
+    case 'tentacle_strangle':
+      if (rig.jawPivot) {
+        rig.jawPivot.rotation.x = isTelegraph ? 0.45 * wind : 1.18 * burst;
+      }
+      rig.headPivot.position.z = isStrike ? burst * 1.55 : -0.35 * wind;
+      rig.headPivot.rotation.x = isStrike ? -0.18 * burst : 0.12 * wind;
+      for (let b = 0; b < rig.barbels.length; b++) {
+        rig.barbels[b].rotation.z = (b % 2 === 0 ? 1 : -1) * (isStrike ? 0.95 : 0.45);
+      }
+      break;
+
+    case 'twin_tail_whirl':
+    case 'tail_whip':
+      rig.bodyPivot.rotation.y = isTelegraph ? -0.52 * wind : Math.sin(attackT * Math.PI * 2.5) * 0.92;
+      for (let i = 0; i < rig.tailSegments.length; i++) {
+        rig.tailSegments[i].rotation.y =
+          (isStrike ? 1.15 : 0.4) * Math.sin(attackT * Math.PI * 3 - i * 0.7);
+      }
+      if (rig.twinTailLeft && rig.twinTailRight) {
+        rig.twinTailLeft.rotation.y = Math.sin(elapsed * 22) * (isStrike ? 0.98 : 0.45);
+        rig.twinTailRight.rotation.y = -Math.sin(elapsed * 22 + 0.5) * (isStrike ? 0.98 : 0.45);
+      }
+      break;
+
+    case 'silt_smother':
+    case 'mucus_envelope':
+      rig.bodyPivot.position.z = isStrike ? burst * 1.2 : 0;
+      if (rig.leftPectoral && rig.rightPectoral) {
+        rig.leftPectoral.rotation.z = isStrike ? -0.55 * burst : 0.42 * wind;
+        rig.rightPectoral.rotation.z = isStrike ? 0.55 * burst : -0.42 * wind;
+      }
+      if (rig.siltCloudMesh && isStrike) {
+        const sc = 1.6 + attackT * 2.2;
+        rig.siltCloudMesh.scale.set(sc * 1.6, sc * 0.75, sc * 1.7);
+        (rig.siltCloudMesh.material as THREE.MeshBasicMaterial).opacity = Math.sin(attackT * Math.PI) * 0.65;
+      }
+      break;
+
+    case 'crest_gouge':
+    case 'scute_ram':
+      rig.headPivot.rotation.x = isTelegraph ? -0.25 * wind : 0.46 * burst;
+      rig.bodyPivot.position.z = isTelegraph ? -0.6 * wind : burst * 2.1;
+      rig.bodyPivot.rotation.z = isStrike ? Math.sin(attackT * Math.PI) * 0.25 : 0;
+      break;
+
+    case 'girder_constrict':
+      for (let i = 0; i < rig.tailSegments.length; i++) {
+        rig.tailSegments[i].rotation.y = (i % 2 === 0 ? 1 : -1) * (isStrike ? 0.85 : 0.45 * wind);
+      }
+      rig.bodyPivot.rotation.z = isStrike ? Math.sin(attackT * Math.PI * 2) * 0.8 : 0;
+      rig.bodyPivot.position.z = isStrike ? burst * 1.1 : 0;
+      break;
+
+    case 'hypno_lunge':
+      for (let m = 0; m < rig.bioMaterials.length; m++) {
+        rig.bioMaterials[m].emissiveIntensity = 1.2 + Math.abs(Math.sin(elapsed * 24)) * 3.2;
+      }
+      rig.bodyPivot.position.z = isStrike ? burst * 1.9 : -0.45 * wind;
+      if (rig.jawPivot) rig.jawPivot.rotation.x = isStrike ? 0.78 * burst : 0.15;
+      break;
+
+    case 'fin_slash':
+    case 'frenzy_shred':
+    case 'barbel_sting':
+      rig.bodyPivot.rotation.z = isStrike ? Math.sin(elapsed * 22 + phase) * 0.85 : -0.3 * wind;
+      rig.headPivot.rotation.y = isStrike ? Math.cos(elapsed * 18) * 0.38 : 0;
+      rig.bodyPivot.position.z = isStrike ? burst * 1.45 : -0.3 * wind;
+      if (rig.jawPivot) {
+        rig.jawPivot.rotation.x = isStrike ? 0.25 + Math.abs(Math.sin(elapsed * 20)) * 0.65 : 0.2;
+      }
+      for (let b = 0; b < rig.barbels.length; b++) {
+        rig.barbels[b].rotation.z = (b % 2 === 0 ? 1 : -1) * (isStrike ? 0.88 : 0.35);
+      }
+      break;
+  }
+}
+

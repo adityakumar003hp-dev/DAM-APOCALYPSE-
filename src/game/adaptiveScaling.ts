@@ -97,3 +97,141 @@ export function detectConstrainedMobileDevice(): boolean {
     ('ontouchstart' in window || navigator.maxTouchPoints > 0);
   return mobileUa || lowMem || (hasTouch && (typeof window !== 'undefined' ? window.innerWidth <= 1024 : false));
 }
+
+export function shouldStepAdaptiveResolution(params: {
+  elapsedSec: number;
+  lastStepElapsedSec: number;
+  warmupSec?: number;
+  cooldownSec?: number;
+}): boolean {
+  const warmup = params.warmupSec ?? 2.0;
+  const cooldown = params.cooldownSec ?? 1.15;
+  if (params.elapsedSec < warmup) return false;
+  return params.elapsedSec - params.lastStepElapsedSec >= cooldown;
+}
+
+export function snapCoordToTexelGrid(coord: number, frustumSpanWorld: number, shadowMapSize: number): number {
+  const texelWorld = frustumSpanWorld / Math.max(256, shadowMapSize);
+  return Math.round(coord / texelWorld) * texelWorld;
+}
+
+export type PerformanceQualityTier = 'ultra' | 'high' | 'balanced' | 'performance';
+
+export interface QualityTierBudget {
+  tier: PerformanceQualityTier;
+  planarReflectionIntervalFrames: number;
+  planarReflectionResScale: number;
+  maxPlanarReflWidth: number;
+  bloomPassesEnabled: boolean;
+  creatureFarLodInterval: number;
+  particleDensityScale: number;
+  shadowUpdateIntervalFrames: number;
+}
+
+const TIER_ORDER: readonly PerformanceQualityTier[] = [
+  'performance',
+  'balanced',
+  'high',
+  'ultra',
+];
+
+export function stepQualityTier(params: {
+  currentTier: PerformanceQualityTier;
+  frameTimeMs: number;
+  preset: GraphicsPreset;
+  realisticMode: boolean;
+  isMobileDevice: boolean;
+}): PerformanceQualityTier {
+  const { currentTier, frameTimeMs, preset, realisticMode, isMobileDevice } = params;
+  const maxTier: PerformanceQualityTier =
+    isMobileDevice || preset === 'mobile_60fps'
+      ? 'balanced'
+      : preset === 'pc_ultra_rt' && realisticMode
+      ? 'ultra'
+      : 'high';
+
+  const curIdx = TIER_ORDER.indexOf(currentTier);
+  const maxIdx = TIER_ORDER.indexOf(maxTier);
+
+  // Downgrade quickly if frame time spikes above 21ms (~47 FPS)
+  if (frameTimeMs > 25.0 && curIdx > 0) {
+    return TIER_ORDER[Math.max(0, curIdx - 2)];
+  }
+  if (frameTimeMs > 19.2 && curIdx > 0) {
+    return TIER_ORDER[curIdx - 1];
+  }
+
+  // Upgrade conservatively with hysteresis below 13.8ms (~72+ FPS headroom)
+  if (frameTimeMs < 13.8 && curIdx < maxIdx) {
+    return TIER_ORDER[curIdx + 1];
+  }
+
+  if (curIdx > maxIdx) return maxTier;
+  return currentTier;
+}
+
+export function getQualityTierBudget(
+  tier: PerformanceQualityTier,
+  preset: GraphicsPreset,
+  isMobileDevice: boolean
+): QualityTierBudget {
+  if (isMobileDevice || preset === 'mobile_60fps') {
+    return {
+      tier: tier === 'ultra' || tier === 'high' ? 'balanced' : tier,
+      planarReflectionIntervalFrames: 4,
+      planarReflectionResScale: 0.35,
+      maxPlanarReflWidth: 512,
+      bloomPassesEnabled: tier === 'balanced',
+      creatureFarLodInterval: tier === 'performance' ? 6 : 4,
+      particleDensityScale: tier === 'performance' ? 0.55 : 0.78,
+      shadowUpdateIntervalFrames: tier === 'performance' ? 3 : 2,
+    };
+  }
+
+  switch (tier) {
+    case 'ultra':
+      return {
+        tier,
+        planarReflectionIntervalFrames: 1,
+        planarReflectionResScale: 0.5,
+        maxPlanarReflWidth: 1024,
+        bloomPassesEnabled: true,
+        creatureFarLodInterval: 2,
+        particleDensityScale: 1.0,
+        shadowUpdateIntervalFrames: 1,
+      };
+    case 'high':
+      return {
+        tier,
+        planarReflectionIntervalFrames: 2,
+        planarReflectionResScale: 0.45,
+        maxPlanarReflWidth: 896,
+        bloomPassesEnabled: true,
+        creatureFarLodInterval: 3,
+        particleDensityScale: 0.9,
+        shadowUpdateIntervalFrames: 1,
+      };
+    case 'balanced':
+      return {
+        tier,
+        planarReflectionIntervalFrames: 3,
+        planarReflectionResScale: 0.38,
+        maxPlanarReflWidth: 640,
+        bloomPassesEnabled: true,
+        creatureFarLodInterval: 4,
+        particleDensityScale: 0.75,
+        shadowUpdateIntervalFrames: 2,
+      };
+    case 'performance':
+      return {
+        tier,
+        planarReflectionIntervalFrames: 4,
+        planarReflectionResScale: 0.3,
+        maxPlanarReflWidth: 512,
+        bloomPassesEnabled: false,
+        creatureFarLodInterval: 6,
+        particleDensityScale: 0.55,
+        shadowUpdateIntervalFrames: 3,
+      };
+  }
+}

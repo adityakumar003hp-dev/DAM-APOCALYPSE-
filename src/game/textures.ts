@@ -73,10 +73,64 @@ function createHeightToNormalMap(
   return tex;
 }
 
+function createHeightToAOMap(
+  heightData: Float32Array,
+  size: number,
+  strength: number
+): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  const radii = [1, 3, 6];
+  const dirs: ReadonlyArray<[number, number]> = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [-1, 1],
+    [1, -1],
+    [-1, -1],
+  ];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const hCenter = heightData[y * size + x];
+      let occlusion = 0;
+      let weightSum = 0;
+      for (let ri = 0; ri < radii.length; ri++) {
+        const r = radii[ri];
+        const w = 1 / (ri + 1);
+        for (let di = 0; di < dirs.length; di++) {
+          const sx = (x + dirs[di][0] * r + size) % size;
+          const sy = (y + dirs[di][1] * r + size) % size;
+          const diff = heightData[sy * size + sx] - hCenter;
+          if (diff > 0) {
+            occlusion += Math.min(1, diff * strength) * w;
+          }
+          weightSum += w;
+        }
+      }
+      const ao = THREE.MathUtils.clamp(1.0 - (occlusion / Math.max(0.001, weightSum)) * 2.15, 0.32, 1.0);
+      const byteVal = Math.round(ao * 255);
+      const idx = (y * size + x) * 4;
+      data[idx] = byteVal;
+      data[idx + 1] = byteVal;
+      data[idx + 2] = byteVal;
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.channel = 0;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface PBRTextureSet {
   map: THREE.Texture;
   normalMap: THREE.Texture;
   roughnessMap: THREE.Texture;
+  aoMap?: THREE.Texture;
 }
 
 export class TextureLibrary {
@@ -95,6 +149,7 @@ export class TextureLibrary {
   public ironGrate: PBRTextureSet;
   public brickWall: PBRTextureSet;
   public riverbedSubstrate: PBRTextureSet;
+  public sandGravel: PBRTextureSet;
   public crocSkin: PBRTextureSet;
   public vaultDoorTex: THREE.CanvasTexture;
   public hazardStripe: THREE.CanvasTexture;
@@ -129,9 +184,10 @@ export class TextureLibrary {
   public secondaryWaterCascadeTex: THREE.CanvasTexture;
 
   constructor(maxAnisotropy: number, highDetail: boolean) {
-    this.maxAniso = Math.min(highDetail ? 8 : 4, Math.max(1, maxAnisotropy));
-    const size = highDetail ? 512 : 384;
+    this.maxAniso = Math.min(highDetail ? 16 : 4, Math.max(1, maxAnisotropy));
+    const size = highDetail ? 768 : 384;
     const ultraSize = highDetail ? 1024 : 512;
+    const detailSize = highDetail ? 512 : 256;
 
     this.concreteDam = this.buildConcretePBR(ultraSize, true);
     this.concreteClean = this.buildConcretePBR(size, false);
@@ -141,11 +197,12 @@ export class TextureLibrary {
     this.floorTile = this.buildTilePBR(size, '#1a2332', '#0b1220', 8);
     this.ceilingGrid = this.buildTilePBR(size, '#101826', '#060c14', 6);
     this.woodPlank = this.buildWoodPBR(size);
-    this.diamondPlate = this.buildDiamondPlatePBR(256);
-    this.ironGrate = this.buildIronGratePBR(256);
-    this.brickWall = this.buildBrickPBR(256);
+    this.diamondPlate = this.buildDiamondPlatePBR(detailSize);
+    this.ironGrate = this.buildIronGratePBR(detailSize);
+    this.brickWall = this.buildBrickPBR(detailSize);
     this.riverbedSubstrate = this.buildRiverbedSubstratePBR(size);
-    this.crocSkin = this.buildCrocSkinPBR(256);
+    this.sandGravel = this.buildSandGravelPBR(size);
+    this.crocSkin = this.buildCrocSkinPBR(detailSize);
     this.vaultDoorTex = this.buildVaultDoorTexture();
     this.hazardStripe = this.buildHazardStripe();
     this.arrowRed = this.buildArrowLane('#dc2626', 'up');
@@ -205,9 +262,7 @@ export class TextureLibrary {
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
     tex.anisotropy = this.maxAniso;
-    if (isColor) {
-      tex.colorSpace = THREE.SRGBColorSpace;
-    }
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.needsUpdate = true;
     this.disposables.push(tex);
     return tex;
@@ -334,8 +389,10 @@ export class TextureLibrary {
 
     const map = this.register(new THREE.CanvasTexture(canvas), true);
     const roughnessMap = this.register(new THREE.CanvasTexture(roughCanvas), false);
-    const normalMap = this.register(createHeightToNormalMap(height, size, weathered ? 3.2 : 1.9), false);
-    return { map, normalMap, roughnessMap };
+    const normalMap = this.register(createHeightToNormalMap(height, size, weathered ? 3.4 : 2.1), false);
+    const aoMap = this.register(createHeightToAOMap(height, size, weathered ? 3.0 : 2.0), false);
+    aoMap.channel = 0;
+    return { map, normalMap, roughnessMap, aoMap };
   }
 
   private buildBrushedMetalPBR(size: number): PBRTextureSet {
@@ -396,8 +453,9 @@ export class TextureLibrary {
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 2.5), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 2.7), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 2.2), false),
     };
   }
 
@@ -453,8 +511,9 @@ export class TextureLibrary {
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 2.2), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 2.4), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 1.9), false),
     };
   }
 
@@ -514,8 +573,9 @@ export class TextureLibrary {
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 2.2), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 2.4), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 2.4), false),
     };
   }
 
@@ -554,8 +614,9 @@ export class TextureLibrary {
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 1.8), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 2.0), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 2.2), false),
     };
   }
 
@@ -586,7 +647,8 @@ export class TextureLibrary {
 
     const map = this.register(new THREE.CanvasTexture(canvas), true);
     const normalMap = this.register(createHeightToNormalMap(height, size, 3.0), false);
-    return { map, normalMap, roughnessMap: map };
+    const aoMap = this.register(createHeightToAOMap(height, size, 2.5), false);
+    return { map, normalMap, roughnessMap: map, aoMap };
   }
 
   private buildIronGratePBR(size: number): PBRTextureSet {
@@ -775,8 +837,9 @@ export class TextureLibrary {
       height[i] = img.data[i * 4] / 255;
     }
     const map = this.register(new THREE.CanvasTexture(canvas), true, 1, 3);
-    const normalMap = this.register(createHeightToNormalMap(height, size, 2.4), false, 1, 3);
-    return { map, normalMap, roughnessMap: map };
+    const normalMap = this.register(createHeightToNormalMap(height, size, 2.6), false, 1, 3);
+    const aoMap = this.register(createHeightToAOMap(height, size, 2.6), false, 1, 3);
+    return { map, normalMap, roughnessMap: map, aoMap };
   }
 
   private buildRockCliffPBR(size: number): PBRTextureSet {
@@ -829,8 +892,9 @@ export class TextureLibrary {
 
     const map = this.register(new THREE.CanvasTexture(canvas), true, 12, 12);
     const roughnessMap = this.register(new THREE.CanvasTexture(rCanvas), false, 12, 12);
-    const normalMap = this.register(createHeightToNormalMap(height, size, 4.1), false, 12, 12);
-    return { map, normalMap, roughnessMap };
+    const normalMap = this.register(createHeightToNormalMap(height, size, 4.3), false, 12, 12);
+    const aoMap = this.register(createHeightToAOMap(height, size, 3.2), false, 12, 12);
+    return { map, normalMap, roughnessMap, aoMap };
   }
 
   private buildRiverbedSubstratePBR(size: number): PBRTextureSet {
@@ -853,19 +917,34 @@ export class TextureLibrary {
       const v = y / size;
       for (let x = 0; x < size; x++) {
         const u = x / size;
-        const sandRipple = Math.sin((u * 12 + seamlessNoise2D(u * 6, v * 6, 6) * 1.4) * Math.PI * 2) * 0.5 + 0.5;
-        const gravel = seamlessFbm2D(u, v, 18, 3);
-        const pebble = seamlessNoise2D(u * 42, v * 42, 42);
-        const algaeFilm = Math.max(0, seamlessFbm2D(u + 0.3, v + 0.7, 7, 2) - 0.58) * 1.65;
-        const h = THREE.MathUtils.clamp(sandRipple * 0.34 + gravel * 0.44 + pebble * 0.22, 0, 1);
+        const sandWave =
+          Math.sin((u * 14 + seamlessNoise2D(u * 5, v * 5, 5) * 1.45) * Math.PI * 2) * 0.5 + 0.5;
+        const gravelPatch = seamlessFbm2D(u, v, 14, 3);
+        const fineSand = seamlessNoise2D(u * 68, v * 68, 68);
+        const pebble = seamlessNoise2D(u * 32, v * 32, 32);
+        const shellSpeck = fineSand > 0.87 ? (fineSand - 0.87) * 5.2 : 0;
+        const gravelMask = THREE.MathUtils.smoothstep(gravelPatch, 0.44, 0.72);
+        const h = THREE.MathUtils.clamp(
+          sandWave * (1 - gravelMask * 0.45) * 0.42 + gravelPatch * 0.34 + pebble * gravelMask * 0.34 + fineSand * 0.1,
+          0,
+          1
+        );
 
         const idx = (y * size + x) * 4;
-        px[idx] = THREE.MathUtils.clamp(104 + h * 64 - algaeFilm * 24, 42, 206);
-        px[idx + 1] = THREE.MathUtils.clamp(112 + h * 62 + algaeFilm * 22, 48, 212);
-        px[idx + 2] = THREE.MathUtils.clamp(98 + h * 54 - algaeFilm * 14, 40, 192);
+        // Golden quartz sand (#c4a976) blended with multi-tone river gravel pebbles (#807360 -> #57524c) + pale shell flecks
+        const sandR = 178 + sandWave * 28 + fineSand * 16;
+        const sandG = 152 + sandWave * 24 + fineSand * 12;
+        const sandB = 104 + sandWave * 18 + fineSand * 8;
+        const gravR = 92 + pebble * 68 + shellSpeck * 55;
+        const gravG = 86 + pebble * 58 + shellSpeck * 52;
+        const gravB = 76 + pebble * 52 + shellSpeck * 48;
+
+        px[idx] = THREE.MathUtils.clamp(THREE.MathUtils.lerp(sandR, gravR, gravelMask), 46, 232);
+        px[idx + 1] = THREE.MathUtils.clamp(THREE.MathUtils.lerp(sandG, gravG, gravelMask), 44, 224);
+        px[idx + 2] = THREE.MathUtils.clamp(THREE.MathUtils.lerp(sandB, gravB, gravelMask), 38, 198);
         px[idx + 3] = 255;
 
-        const rVal = THREE.MathUtils.clamp(205 - gravel * 45 + algaeFilm * 22, 108, 238);
+        const rVal = THREE.MathUtils.clamp(192 - gravelMask * 48 - pebble * 28 + sandWave * 18, 92, 234);
         rPx[idx] = rVal;
         rPx[idx + 1] = rVal;
         rPx[idx + 2] = rVal;
@@ -877,10 +956,73 @@ export class TextureLibrary {
     ctx.putImageData(img, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
 
-    const map = this.register(new THREE.CanvasTexture(canvas), true, 4, 4);
-    const roughnessMap = this.register(new THREE.CanvasTexture(rCanvas), false, 4, 4);
-    const normalMap = this.register(createHeightToNormalMap(height, size, 3.3), false, 4, 4);
-    return { map, normalMap, roughnessMap };
+    const map = this.register(new THREE.CanvasTexture(canvas), true, 6, 6);
+    const roughnessMap = this.register(new THREE.CanvasTexture(rCanvas), false, 6, 6);
+    const normalMap = this.register(createHeightToNormalMap(height, size, 4.0), false, 6, 6);
+    const aoMap = this.register(createHeightToAOMap(height, size, 2.8), false, 6, 6);
+    return { map, normalMap, roughnessMap, aoMap };
+  }
+
+  private buildSandGravelPBR(size: number): PBRTextureSet {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const rCanvas = document.createElement('canvas');
+    rCanvas.width = size;
+    rCanvas.height = size;
+    const rCtx = rCanvas.getContext('2d')!;
+    const height = new Float32Array(size * size);
+
+    const img = ctx.createImageData(size, size);
+    const rImg = rCtx.createImageData(size, size);
+    const px = img.data;
+    const rPx = rImg.data;
+
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const ripple =
+          Math.sin((u * 18 + seamlessNoise2D(u * 4, v * 4, 4) * 1.15) * Math.PI * 2) * 0.5 + 0.5;
+        const macro = seamlessFbm2D(u, v, 10, 3);
+        const pebble = seamlessNoise2D(u * 38, v * 38, 38);
+        const microGrain = seamlessNoise2D(u * 96, v * 96, 96);
+        const shinglePocket = THREE.MathUtils.smoothstep(macro, 0.52, 0.78);
+        const h = THREE.MathUtils.clamp(
+          ripple * 0.45 * (1 - shinglePocket * 0.6) + pebble * (0.18 + shinglePocket * 0.42) + microGrain * 0.14,
+          0,
+          1
+        );
+
+        const idx = (y * size + x) * 4;
+        const quartzR = 204 + ripple * 24 + microGrain * 18;
+        const quartzG = 184 + ripple * 20 + microGrain * 14;
+        const quartzB = 136 + ripple * 16 + microGrain * 12;
+        const gravTone = 98 + pebble * 74;
+
+        px[idx] = THREE.MathUtils.clamp(THREE.MathUtils.lerp(quartzR, gravTone * 1.06, shinglePocket), 64, 240);
+        px[idx + 1] = THREE.MathUtils.clamp(THREE.MathUtils.lerp(quartzG, gravTone * 0.99, shinglePocket), 60, 228);
+        px[idx + 2] = THREE.MathUtils.clamp(THREE.MathUtils.lerp(quartzB, gravTone * 0.88, shinglePocket), 52, 206);
+        px[idx + 3] = 255;
+
+        const rVal = THREE.MathUtils.clamp(212 - shinglePocket * 56 - pebble * 22, 102, 242);
+        rPx[idx] = rVal;
+        rPx[idx + 1] = rVal;
+        rPx[idx + 2] = rVal;
+        rPx[idx + 3] = 255;
+
+        height[y * size + x] = h;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    rCtx.putImageData(rImg, 0, 0);
+
+    const map = this.register(new THREE.CanvasTexture(canvas), true, 16, 14);
+    const roughnessMap = this.register(new THREE.CanvasTexture(rCanvas), false, 16, 14);
+    const normalMap = this.register(createHeightToNormalMap(height, size, 3.8), false, 16, 14);
+    const aoMap = this.register(createHeightToAOMap(height, size, 2.6), false, 16, 14);
+    return { map, normalMap, roughnessMap, aoMap };
   }
 
   private buildCrocSkinPBR(size: number): PBRTextureSet {
@@ -938,8 +1080,9 @@ export class TextureLibrary {
 
     const map = this.register(new THREE.CanvasTexture(canvas), true, 2, 3);
     const roughnessMap = this.register(new THREE.CanvasTexture(rCanvas), false, 2, 3);
-    const normalMap = this.register(createHeightToNormalMap(height, size, 3.6), false, 2, 3);
-    return { map, normalMap, roughnessMap };
+    const normalMap = this.register(createHeightToNormalMap(height, size, 3.8), false, 2, 3);
+    const aoMap = this.register(createHeightToAOMap(height, size, 3.0), false, 2, 3);
+    return { map, normalMap, roughnessMap, aoMap };
   }
 
   private buildLouverVent(): THREE.CanvasTexture {

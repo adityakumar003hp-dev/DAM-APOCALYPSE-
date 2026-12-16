@@ -10,44 +10,187 @@ export interface HadalCavernExpansionRefs {
   sunkenShipsCount: number;
   sunkenAircraftCount: number;
   sunkenStructuresCount: number;
-  update: (elapsed: number, cameraPos: THREE.Vector3, cherenkovBoost?: number) => void;
+  update: (
+    elapsed: number,
+    cameraPos: THREE.Vector3,
+    cherenkovBoost?: number,
+    secondaryObserverPos?: THREE.Vector3 | null
+  ) => void;
   dispose: () => void;
 }
 
+function hash2D(x: number, y: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function smoothNoise2D(x: number, y: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  return (
+    (hash2D(ix, iy) * (1 - ux) + hash2D(ix + 1, iy) * ux) * (1 - uy) +
+    (hash2D(ix, iy + 1) * (1 - ux) + hash2D(ix + 1, iy + 1) * ux) * uy
+  );
+}
+
+function createSubterraneanPBRSet(
+  mode: 'sand' | 'basalt',
+  repeatX: number,
+  repeatY: number
+): { map: THREE.DataTexture; normalMap: THREE.DataTexture; roughnessMap: THREE.DataTexture } {
+  const size = 192;
+  const height = new Float32Array(size * size);
+  const albedo = new Uint8Array(size * size * 4);
+  const normal = new Uint8Array(size * size * 4);
+  const rough = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x / size) * 8.0;
+      const ny = (y / size) * 8.0;
+      let h = 0.5;
+      if (mode === 'sand') {
+        const ripple = Math.sin(nx * 2.4 + Math.cos(ny * 1.1) * 1.3) * 0.5 + 0.5;
+        const grain = smoothNoise2D(nx * 5.0, ny * 5.0);
+        const pebble = Math.pow(smoothNoise2D(nx * 3.1, ny * 3.1), 2.2);
+        h = THREE.MathUtils.clamp(ripple * 0.52 + grain * 0.28 + pebble * 0.2, 0, 1);
+        const v = 96 + h * 88;
+        const i = (y * size + x) * 4;
+        albedo[i] = Math.min(240, Math.round(v * 1.05));
+        albedo[i + 1] = Math.min(230, Math.round(v * 0.96));
+        albedo[i + 2] = Math.min(210, Math.round(v * 0.8));
+        albedo[i + 3] = 255;
+        const rv = Math.round(THREE.MathUtils.clamp(0.92 - h * 0.14, 0.72, 0.96) * 255);
+        rough[i] = rv;
+        rough[i + 1] = rv;
+        rough[i + 2] = rv;
+        rough[i + 3] = 255;
+      } else {
+        const strata = Math.sin(ny * 3.5 + smoothNoise2D(nx, ny) * 2.8) * 0.5 + 0.5;
+        const fracture = Math.abs(smoothNoise2D(nx * 2.4, ny * 2.4) - 0.5) * 2.0;
+        h = THREE.MathUtils.clamp(strata * 0.45 + fracture * 0.4 + smoothNoise2D(nx * 6, ny * 6) * 0.15, 0, 1);
+        const shade = 0.48 + h * 0.52;
+        const i = (y * size + x) * 4;
+        albedo[i] = Math.min(255, Math.round(62 * shade));
+        albedo[i + 1] = Math.min(255, Math.round(70 * shade));
+        albedo[i + 2] = Math.min(255, Math.round(86 * shade));
+        albedo[i + 3] = 255;
+        const rv = Math.round(THREE.MathUtils.clamp(0.94 - h * 0.2, 0.6, 0.98) * 255);
+        rough[i] = rv;
+        rough[i + 1] = rv;
+        rough[i + 2] = rv;
+        rough[i + 3] = 255;
+      }
+      height[y * size + x] = h;
+    }
+  }
+
+  const strength = mode === 'sand' ? 2.2 : 3.4;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dx = (height[y * size + xm] - height[y * size + xp]) * strength;
+      const dy = (height[ym * size + x] - height[yp * size + x]) * strength;
+      const len = Math.hypot(dx, dy, 1.0);
+      const i = (y * size + x) * 4;
+      normal[i] = Math.round(((dx / len) * 0.5 + 0.5) * 255);
+      normal[i + 1] = Math.round(((dy / len) * 0.5 + 0.5) * 255);
+      normal[i + 2] = Math.round(((1.0 / len) * 0.5 + 0.5) * 255);
+      normal[i + 3] = 255;
+    }
+  }
+
+  const wrap = (tex: THREE.DataTexture, isColor: boolean) => {
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: wrap(new THREE.DataTexture(albedo, size, size, THREE.RGBAFormat), true),
+    normalMap: wrap(new THREE.DataTexture(normal, size, size, THREE.RGBAFormat), false),
+    roughnessMap: wrap(new THREE.DataTexture(rough, size, size, THREE.RGBAFormat), false),
+  };
+}
+
+function getSunkenPlainSeabedY(wx: number, wz: number, sx: number, sz: number, rShaft: number): number {
+  const dist = Math.hypot(wx - sx, wz - sz);
+  const rimSlope = THREE.MathUtils.clamp((dist - (rShaft + 8)) / 145, 0, 1);
+  const ripples =
+    Math.sin(wx * 0.055) * Math.cos(wz * 0.055) * 1.15 +
+    Math.sin(wx * 0.14 - wz * 0.11) * 0.45;
+  return SUNKEN_PLAIN_BOUNDS.floorY + rimSlope * rimSlope * 4.5 + ripples * Math.min(1, (dist - rShaft) / 14);
+}
+
 /**
- * Builds the colossal 3-tier subterranean Deep Lake environment:
- *  1) 900-ft Open-Space Sunken Plain (Y = -42..+2m): broken sunken research/cargo ship,
- *     patrol submarine wreck, twin sunken aircraft, and concrete hydro-ruins surrounding
- *     the 76m-wide central Abyssal Shaft collar.
- *  2) Descending Abyssal Shaft (Y = -42..-245m): 76m-wide vertical rock shaft with
- *     structural ribs, depth marker rings, and central glowing waterfall plume.
- *  3) 150,000-ft (45.7 km) Hadal Cavern Dome (Y = -420..-245m, 460m x 480m x 175m):
- *     colossal open underwater cathedral scaled for 260m Aether-Chernobog, illuminated
- *     by Cherenkov crystal spires, geothermal magma vents, and 420-particle ionization.
+ * Builds the watertight, sculpted 3-tier Cave Dive Tunnel & Hadal Cavern:
+ *  1) 900-ft Open-Space Sunken Plain (Y = -42..+4m): contoured annular sand/gravel floor,
+ *     sculpted basalt ceiling vault with circular 76m skylight shaft cutout, & grounded wrecks.
+ *  2) Descending Abyssal Shaft (Y = -42..-255m): radially displaced basalt shaft wall cleanly
+ *     welded from the Sunken Plain collar down into the Hadal Cavern roof cutout.
+ *  3) 150,000-ft (45.7 km) Hadal Cavern Cathedral Dome (Y = -420..-245m): true elliptical
+ *     cavern dome with open shaft portal hole cut cleanly (zero backface BoxGeometry ceiling lid!).
+ *  4) Crisp Cave-Diving Guidance Trail & Flare Beacons.
  */
 export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpansionRefs {
   const root = new THREE.Group();
   root.name = 'HadalCavern150kFtRoot';
   const disposables: Array<{ dispose: () => void }> = [];
 
+  const sandPbr = createSubterraneanPBRSet('sand', 14, 14);
+  const basaltPbr = createSubterraneanPBRSet('basalt', 12, 16);
+  const domePbr = createSubterraneanPBRSet('basalt', 18, 12);
+  disposables.push(
+    sandPbr.map,
+    sandPbr.normalMap,
+    sandPbr.roughnessMap,
+    basaltPbr.map,
+    basaltPbr.normalMap,
+    basaltPbr.roughnessMap,
+    domePbr.map,
+    domePbr.normalMap,
+    domePbr.roughnessMap
+  );
+
   const obsidianRockMat = new THREE.MeshStandardMaterial({
-    color: 0x151a24,
-    roughness: 0.92,
-    metalness: 0.14,
-  });
-  const plainBedMat = new THREE.MeshStandardMaterial({
-    color: 0x202a36,
+    color: 0x3b4450,
+    map: basaltPbr.map,
+    normalMap: basaltPbr.normalMap,
+    normalScale: new THREE.Vector2(1.75, 1.75),
+    roughnessMap: basaltPbr.roughnessMap,
     roughness: 0.9,
     metalness: 0.08,
   });
-  const cavernRockMat = new THREE.MeshStandardMaterial({
-    color: 0x111520,
-    roughness: 0.95,
-    metalness: 0.1,
-    side: THREE.BackSide,
+  const plainBedMat = new THREE.MeshStandardMaterial({
+    color: 0x948468,
+    map: sandPbr.map,
+    normalMap: sandPbr.normalMap,
+    normalScale: new THREE.Vector2(1.5, 1.5),
+    roughnessMap: sandPbr.roughnessMap,
+    roughness: 0.92,
+    metalness: 0.04,
+  });
+  const cavernWallMat = new THREE.MeshStandardMaterial({
+    color: 0x26313e,
+    map: domePbr.map,
+    normalMap: domePbr.normalMap,
+    normalScale: new THREE.Vector2(1.9, 1.9),
+    roughnessMap: domePbr.roughnessMap,
+    roughness: 0.91,
+    metalness: 0.08,
   });
   const wreckedSteelMat = new THREE.MeshStandardMaterial({
-    color: 0x52392d,
+    color: 0x5c3e30,
     roughness: 0.72,
     metalness: 0.56,
   });
@@ -73,7 +216,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     roughness: 0.2,
     metalness: 0.15,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.9,
   });
   const violetCrystalMat = new THREE.MeshStandardMaterial({
     color: 0xa855f7,
@@ -82,7 +225,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     roughness: 0.22,
     metalness: 0.15,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
   });
   const magmaGlowMat = new THREE.MeshStandardMaterial({
     color: 0xf97316,
@@ -93,12 +236,12 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   const ringBeaconMat = new THREE.MeshBasicMaterial({
     color: 0x22d3ee,
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.68,
   });
   disposables.push(
     obsidianRockMat,
     plainBedMat,
-    cavernRockMat,
+    cavernWallMat,
     wreckedSteelMat,
     hullPaintMat,
     aircraftMat,
@@ -109,72 +252,141 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     ringBeaconMat
   );
 
-  const sx = ABYSSAL_SHAFT_CENTER.x;
-  const sz = ABYSSAL_SHAFT_CENTER.z;
-  const rShaft = ABYSSAL_SHAFT_CENTER.radius;
+  const sx = ABYSSAL_SHAFT_CENTER.x; // -12
+  const sz = ABYSSAL_SHAFT_CENTER.z; // -568
+  const rShaft = ABYSSAL_SHAFT_CENTER.radius; // 38
+  const plainFloorY = SUNKEN_PLAIN_BOUNDS.floorY; // -42
 
   // =========================================================================
-  // TIER 1: 900-FT OPEN-SPACE SUNKEN PLAIN (Y = -42 .. +2m)
+  // TIER 1: 900-FT SUNKEN PLAIN (Watertight Contoured Annular Seabed + Vaulted Ceiling)
   // =========================================================================
   const plainGroup = new THREE.Group();
   plainGroup.name = 'SunkenPlain900ft';
 
-  // Four wide seabed slabs framing the 76m-wide central abyssal hole so the shaft stays wide open
-  const plainFloorY = SUNKEN_PLAIN_BOUNDS.floorY;
-  const wTotal = SUNKEN_PLAIN_BOUNDS.maxX - SUNKEN_PLAIN_BOUNDS.minX; // 360
-  const dTotal = SUNKEN_PLAIN_BOUNDS.maxZ - SUNKEN_PLAIN_BOUNDS.minZ; // 275
-  const cxPlain = (SUNKEN_PLAIN_BOUNDS.minX + SUNKEN_PLAIN_BOUNDS.maxX) * 0.5;
-  const northSlabD = (sz - rShaft) - SUNKEN_PLAIN_BOUNDS.minZ;
-  const southSlabD = SUNKEN_PLAIN_BOUNDS.maxZ - (sz + rShaft);
-  const westSlabW = (sx - rShaft) - SUNKEN_PLAIN_BOUNDS.minX;
-  const eastSlabW = SUNKEN_PLAIN_BOUNDS.maxX - (sx + rShaft);
+  const outerPlainRadiusX = 212;
+  const outerPlainRadiusZ = 185;
+  const radialSegs = 64;
+  const ringSegs = 22;
 
-  const slabConfigs: Array<[number, number, number, number]> = [
-    [cxPlain, SUNKEN_PLAIN_BOUNDS.minZ + northSlabD * 0.5, wTotal, northSlabD],
-    [cxPlain, sz + rShaft + southSlabD * 0.5, wTotal, southSlabD],
-    [SUNKEN_PLAIN_BOUNDS.minX + westSlabW * 0.5, sz, westSlabW, rShaft * 2],
-    [sx + rShaft + eastSlabW * 0.5, sz, eastSlabW, rShaft * 2],
-  ];
-  for (const [px, pz, sw, sd] of slabConfigs) {
-    if (sw <= 1 || sd <= 1) continue;
-    const slabGeo = new THREE.BoxGeometry(sw, 6, sd);
-    const slab = new THREE.Mesh(slabGeo, plainBedMat);
-    slab.position.set(px, plainFloorY - 3, pz);
-    plainGroup.add(slab);
-    disposables.push(slabGeo);
+  // A. Continuous Annular Seabed Floor (r = rShaft .. outerRadius, ZERO overlapping box seams!)
+  const floorPos: number[] = [];
+  const floorUvs: number[] = [];
+  const floorIdx: number[] = [];
+  for (let ir = 0; ir <= ringSegs; ir++) {
+    const rt = ir / ringSegs;
+    const smoothT = rt * rt * (3 - 2 * rt);
+    for (let ia = 0; ia <= radialSegs; ia++) {
+      const u = ia / radialSegs;
+      const ang = u * Math.PI * 2;
+      const rx = THREE.MathUtils.lerp(rShaft, outerPlainRadiusX, rt);
+      const rz = THREE.MathUtils.lerp(rShaft, outerPlainRadiusZ, rt);
+      const wx = sx + Math.cos(ang) * rx;
+      const wz = sz + Math.sin(ang) * rz;
+      const wy =
+        ir === 0
+          ? plainFloorY
+          : getSunkenPlainSeabedY(wx, wz, sx, sz, rShaft) + smoothT * 3.0;
+      floorPos.push(wx, wy, wz);
+      floorUvs.push(Math.cos(ang) * rt * 6, Math.sin(ang) * rt * 6);
+    }
   }
+  const ringStride = radialSegs + 1;
+  for (let ir = 0; ir < ringSegs; ir++) {
+    for (let ia = 0; ia < radialSegs; ia++) {
+      const a = ir * ringStride + ia;
+      const b = a + 1;
+      const c = a + ringStride;
+      const d = c + 1;
+      // Upward-facing winding (+Y)
+      floorIdx.push(a, b, d);
+      floorIdx.push(a, d, c);
+    }
+  }
+  const plainFloorGeo = new THREE.BufferGeometry();
+  plainFloorGeo.setAttribute('position', new THREE.Float32BufferAttribute(floorPos, 3));
+  plainFloorGeo.setAttribute('uv', new THREE.Float32BufferAttribute(floorUvs, 2));
+  plainFloorGeo.setIndex(floorIdx);
+  plainFloorGeo.computeVertexNormals();
+  const plainFloorMesh = new THREE.Mesh(plainFloorGeo, plainBedMat);
+  plainGroup.add(plainFloorMesh);
 
-  // Collar rim & guide beacons around the 76m Descending Shaft portal
-  const collarGeo = new THREE.TorusGeometry(rShaft + 2.5, 3.2, 10, 42);
+  // B. Contoured Perimeter Basalt Canyon Wall + Sculpted Annular Cave Ceiling (r = rShaft .. outerRadius)
+  const ceilPos: number[] = [];
+  const ceilUvs: number[] = [];
+  const ceilIdx: number[] = [];
+  const cRings = 24;
+  for (let ir = 0; ir <= cRings; ir++) {
+    const rt = ir / cRings;
+    for (let ia = 0; ia <= radialSegs; ia++) {
+      const u = ia / radialSegs;
+      const ang = u * Math.PI * 2;
+      let wx: number;
+      let wy: number;
+      let wz: number;
+      if (rt < 0.72) {
+        // Vaulted cave roof rising from shaft rim collar (Y=+4m at r=38m) out to perimeter canyon wall (Y=-6m)
+        const roofT = rt / 0.72;
+        const rx = THREE.MathUtils.lerp(rShaft - 1.5, outerPlainRadiusX - 8, roofT);
+        const rz = THREE.MathUtils.lerp(rShaft - 1.5, outerPlainRadiusZ - 8, roofT);
+        wx = sx + Math.cos(ang) * rx;
+        wz = sz + Math.sin(ang) * rz;
+        const rockArch = Math.sin(roofT * Math.PI) * 5.2 + Math.sin(ang * 7 + roofT * 6) * 1.4;
+        wy = THREE.MathUtils.lerp(SUNKEN_PLAIN_BOUNDS.ceilingY + 2.5, -6.5, roofT * roofT) + rockArch;
+      } else {
+        // Vertical perimeter basalt canyon wall curving cleanly down into the seabed at r = outerRadius
+        const wallT = (rt - 0.72) / 0.28;
+        const rx = THREE.MathUtils.lerp(outerPlainRadiusX - 8, outerPlainRadiusX + 6, Math.sin(wallT * Math.PI * 0.5));
+        const rz = THREE.MathUtils.lerp(outerPlainRadiusZ - 8, outerPlainRadiusZ + 6, Math.sin(wallT * Math.PI * 0.5));
+        wx = sx + Math.cos(ang) * rx;
+        wz = sz + Math.sin(ang) * rz;
+        wy = THREE.MathUtils.lerp(-6.5, plainFloorY - 2.0, wallT);
+      }
+      ceilPos.push(wx, wy, wz);
+      ceilUvs.push(u * 10, rt * 4);
+    }
+  }
+  for (let ir = 0; ir < cRings; ir++) {
+    for (let ia = 0; ia < radialSegs; ia++) {
+      const a = ir * ringStride + ia;
+      const b = a + 1;
+      const c = a + ringStride;
+      const d = c + 1;
+      // Downward / inward winding (-Y & inward radial)
+      ceilIdx.push(a, b, d);
+      ceilIdx.push(a, d, c);
+    }
+  }
+  const plainVaultGeo = new THREE.BufferGeometry();
+  plainVaultGeo.setAttribute('position', new THREE.Float32BufferAttribute(ceilPos, 3));
+  plainVaultGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ceilUvs, 2));
+  plainVaultGeo.setIndex(ceilIdx);
+  plainVaultGeo.computeVertexNormals();
+  const plainVaultMesh = new THREE.Mesh(plainVaultGeo, cavernWallMat);
+  plainGroup.add(plainVaultMesh);
+
+  // Basalt Collar Lip connecting Upper Deep Lake seabed cutout (Y=+2..+8) smoothly down to Sunken Plain Floor (Y=-42)
+  const collarLipGeo = new THREE.CylinderGeometry(rShaft + 3.5, rShaft, 48, 42, 6, true);
+  // Flip faces inward cleanly using BackSide rock material clone so shaft upper sleeve is solid from inside
+  const collarSleeveMat = cavernWallMat.clone();
+  collarSleeveMat.side = THREE.BackSide;
+  const collarLipMesh = new THREE.Mesh(collarLipGeo, collarSleeveMat);
+  collarLipMesh.position.set(sx, -18, sz);
+  plainGroup.add(collarLipMesh);
+
+  const collarGeo = new THREE.TorusGeometry(rShaft + 1.8, 3.0, 10, 44);
   const collarMesh = new THREE.Mesh(collarGeo, obsidianRockMat);
   collarMesh.position.set(sx, plainFloorY - 0.5, sz);
   collarMesh.rotation.x = Math.PI / 2;
   plainGroup.add(collarMesh);
 
-  const collarRingGeo = new THREE.TorusGeometry(rShaft + 0.8, 0.45, 6, 42);
+  const collarRingGeo = new THREE.TorusGeometry(rShaft + 0.6, 0.42, 6, 44);
   const collarRing = new THREE.Mesh(collarRingGeo, ringBeaconMat);
-  collarRing.position.set(sx, plainFloorY + 0.8, sz);
+  collarRing.position.set(sx, plainFloorY + 0.9, sz);
   collarRing.rotation.x = Math.PI / 2;
   plainGroup.add(collarRing);
-  disposables.push(collarGeo, collarRingGeo);
+  disposables.push(plainFloorGeo, plainVaultGeo, collarLipGeo, collarSleeveMat, collarGeo, collarRingGeo);
 
-  // Perimeter basalt canyon enclosure walls around the 900-ft Sunken Plain
-  const perimeterWallGeo = new THREE.BoxGeometry(1, 1, 1);
-  disposables.push(perimeterWallGeo);
-  const plainWalls: Array<[number, number, number, number, number, number]> = [
-    [cxPlain, -20, SUNKEN_PLAIN_BOUNDS.minZ - 4, wTotal + 24, 52, 10],
-    [cxPlain, -20, SUNKEN_PLAIN_BOUNDS.maxZ + 4, wTotal + 24, 52, 10],
-    [SUNKEN_PLAIN_BOUNDS.minX - 4, -20, (SUNKEN_PLAIN_BOUNDS.minZ + SUNKEN_PLAIN_BOUNDS.maxZ) * 0.5, 10, 52, dTotal + 20],
-    [SUNKEN_PLAIN_BOUNDS.maxX + 4, -20, (SUNKEN_PLAIN_BOUNDS.minZ + SUNKEN_PLAIN_BOUNDS.maxZ) * 0.5, 10, 52, dTotal + 20],
-  ];
-  for (const [wx, wy, wz, ww, wh, wd] of plainWalls) {
-    const wall = new THREE.Mesh(perimeterWallGeo, obsidianRockMat);
-    wall.position.set(wx, wy, wz);
-    wall.scale.set(ww, wh, wd);
-    plainGroup.add(wall);
-  }
-
-  // Sunken Ship #1: 46m Broken Hydro-Research Cargo Ship wreck at (-96, -42, -592)
+  // Sunken Ship #1: 46m Broken Hydro-Research Cargo Ship wreck at (-96, seabedY, -592)
   const buildSunkenShip = (x: number, y: number, z: number, yaw: number) => {
     const ship = new THREE.Group();
     ship.position.set(x, y, z);
@@ -188,32 +400,32 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     disposables.push(hullGeo, bowGeo, bridgeGeo, mastGeo, funnelGeo);
 
     const hull = new THREE.Mesh(hullGeo, wreckedSteelMat);
-    hull.position.set(0, 3.6, 0);
+    hull.position.set(0, 3.4, 0);
     ship.add(hull);
 
     const bow = new THREE.Mesh(bowGeo, hullPaintMat);
-    bow.position.set(27, 4.2, 0);
+    bow.position.set(27, 4.0, 0);
     bow.rotation.set(0, Math.PI * 0.25, -Math.PI * 0.5);
     ship.add(bow);
 
     const bridge = new THREE.Mesh(bridgeGeo, hullPaintMat);
-    bridge.position.set(-10, 10.5, 0);
+    bridge.position.set(-10, 10.2, 0);
     ship.add(bridge);
 
     const mast = new THREE.Mesh(mastGeo, wreckedSteelMat);
-    mast.position.set(8, 13.0, 0);
+    mast.position.set(8, 12.8, 0);
     mast.rotation.z = 0.22;
     ship.add(mast);
 
     const funnel = new THREE.Mesh(funnelGeo, wreckedSteelMat);
-    funnel.position.set(-15, 12.2, 0);
+    funnel.position.set(-15, 12.0, 0);
     ship.add(funnel);
 
     plainGroup.add(ship);
   };
-  buildSunkenShip(-96, plainFloorY, -592, 0.48);
+  buildSunkenShip(-96, getSunkenPlainSeabedY(-96, -592, sx, sz, rShaft) - 0.5, -592, 0.48);
 
-  // Sunken Ship #2: 22m Sunken Patrol Submarine wreck at (+88, -42, -508)
+  // Sunken Ship #2: 22m Sunken Patrol Submarine wreck at (+88, seabedY, -508)
   const buildSunkenSub = (x: number, y: number, z: number, yaw: number) => {
     const sub = new THREE.Group();
     sub.position.set(x, y, z);
@@ -226,20 +438,20 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
 
     const body = new THREE.Mesh(bodyGeo, hullPaintMat);
     body.rotation.x = Math.PI / 2;
-    body.position.y = 2.6;
+    body.position.y = 2.4;
     sub.add(body);
 
     const nose = new THREE.Mesh(noseGeo, hullPaintMat);
-    nose.position.set(0, 2.6, 10.0);
+    nose.position.set(0, 2.4, 10.0);
     sub.add(nose);
 
     const tower = new THREE.Mesh(towerGeo, wreckedSteelMat);
-    tower.position.set(0, 5.8, 1.5);
+    tower.position.set(0, 5.6, 1.5);
     sub.add(tower);
 
     plainGroup.add(sub);
   };
-  buildSunkenSub(88, plainFloorY, -508, -0.68);
+  buildSunkenSub(88, getSunkenPlainSeabedY(88, -508, sx, sz, rShaft) - 0.5, -508, -0.68);
 
   // Sunken Aircraft x2: Twin crashed military/hydro transport aircraft
   const buildSunkenAircraft = (x: number, y: number, z: number, yaw: number, roll: number) => {
@@ -273,10 +485,10 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
 
     plainGroup.add(plane);
   };
-  buildSunkenAircraft(86, plainFloorY, -624, 2.25, -0.24);
-  buildSunkenAircraft(-108, plainFloorY, -492, 0.85, 0.31);
+  buildSunkenAircraft(86, getSunkenPlainSeabedY(86, -624, sx, sz, rShaft) - 0.4, -624, 2.25, -0.24);
+  buildSunkenAircraft(-108, getSunkenPlainSeabedY(-108, -492, sx, sz, rShaft) - 0.4, -492, 0.85, 0.31);
 
-  // Sunken Structures x3: Collapsed concrete hydro pumping station, sunken pipeline gantry, & cargo dock ruins
+  // Sunken Structures x3
   const buildSunkenStructure = (x: number, y: number, z: number, w: number, h: number, d: number, yaw: number) => {
     const ruin = new THREE.Group();
     ruin.position.set(x, y, z);
@@ -312,36 +524,70 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
 
     plainGroup.add(ruin);
   };
-  buildSunkenStructure(-74, plainFloorY, -654, 22, 11, 16, 0.25);
-  buildSunkenStructure(66, plainFloorY, -568, 18, 9.5, 14, -0.4);
-  buildSunkenStructure(-18, plainFloorY, -668, 26, 10.5, 14, 0.08);
+  buildSunkenStructure(-74, getSunkenPlainSeabedY(-74, -654, sx, sz, rShaft) - 0.6, -654, 22, 11, 16, 0.25);
+  buildSunkenStructure(66, getSunkenPlainSeabedY(66, -568, sx, sz, rShaft) - 0.6, -568, 18, 9.5, 14, -0.4);
+  buildSunkenStructure(-18, getSunkenPlainSeabedY(-18, -668, sx, sz, rShaft) - 0.6, -668, 26, 10.5, 14, 0.08);
 
-  const plainLight = new THREE.PointLight(0x38bdf8, 2.2, 240, 1.2);
-  plainLight.position.set(sx, -16, sz);
+  const plainLight = new THREE.PointLight(0x38bdf8, 2.8, 250, 1.15);
+  plainLight.position.set(sx, -14, sz);
   plainGroup.add(plainLight);
 
   root.add(plainGroup);
 
   // =========================================================================
-  // TIER 2: DESCENDING VERTICAL ABYSSAL SHAFT (Y = -42 .. -255m, 76m WIDE)
+  // TIER 2: SCULPTED DESCENDING VERTICAL ABYSSAL SHAFT (Y = -42 .. -255m, 76m WIDE)
   // =========================================================================
   const shaftGroup = new THREE.Group();
   shaftGroup.name = 'DescendingShaft900to150k';
-  const shaftHeight = 213;
-  const shaftMidY = -148.5;
 
-  const shaftWallGeo = new THREE.CylinderGeometry(rShaft, rShaft + 3.5, shaftHeight, 36, 12, true);
-  const shaftWall = new THREE.Mesh(shaftWallGeo, cavernRockMat);
-  shaftWall.position.set(sx, shaftMidY, sz);
+  const shaftRadSegs = 44;
+  const shaftVertSegs = 24;
+  const sPos: number[] = [];
+  const sUvs: number[] = [];
+  const sIdx: number[] = [];
+  for (let iy = 0; iy <= shaftVertSegs; iy++) {
+    const vt = iy / shaftVertSegs;
+    const wy = THREE.MathUtils.lerp(plainFloorY, HADAL_CAVERN_BOUNDS.ceilingY - 12, vt);
+    const baseR = THREE.MathUtils.lerp(rShaft, rShaft + 4.5, vt * vt);
+    for (let ir = 0; ir <= shaftRadSegs; ir++) {
+      const u = ir / shaftRadSegs;
+      const ang = u * Math.PI * 2;
+      const wallNoise =
+        Math.sin(ang * 6 + vt * 9.0) * 1.65 +
+        Math.cos(ang * 11 - vt * 16.0) * 0.85;
+      const rad = baseR + wallNoise;
+      sPos.push(sx + Math.cos(ang) * rad, wy, sz + Math.sin(ang) * rad);
+      sUvs.push(u * 4.0, vt * 6.0);
+    }
+  }
+  const shaftStride = shaftRadSegs + 1;
+  for (let iy = 0; iy < shaftVertSegs; iy++) {
+    for (let ir = 0; ir < shaftRadSegs; ir++) {
+      const a = iy * shaftStride + ir;
+      const b = a + 1;
+      const c = a + shaftStride;
+      const d = c + 1;
+      // Inward-facing FrontSide winding
+      sIdx.push(a, d, b);
+      sIdx.push(a, c, d);
+    }
+  }
+  const shaftWallGeo = new THREE.BufferGeometry();
+  shaftWallGeo.setAttribute('position', new THREE.Float32BufferAttribute(sPos, 3));
+  shaftWallGeo.setAttribute('uv', new THREE.Float32BufferAttribute(sUvs, 2));
+  shaftWallGeo.setIndex(sIdx);
+  shaftWallGeo.computeVertexNormals();
+
+  const shaftWall = new THREE.Mesh(shaftWallGeo, cavernWallMat);
   shaftGroup.add(shaftWall);
   disposables.push(shaftWallGeo);
 
   // Structural basalt ribs & glowing depth marker rings down the vertical shaft
-  const ribGeo = new THREE.TorusGeometry(rShaft - 0.6, 1.4, 8, 36);
-  const beaconRingGeo = new THREE.TorusGeometry(rShaft - 1.1, 0.36, 6, 36);
+  const ribGeo = new THREE.TorusGeometry(rShaft - 0.5, 1.3, 8, 40);
+  const beaconRingGeo = new THREE.TorusGeometry(rShaft - 1.1, 0.34, 6, 40);
   disposables.push(ribGeo, beaconRingGeo);
   for (let i = 0; i < 7; i++) {
-    const ry = -60 - i * 30;
+    const ry = -62 - i * 29;
     const rib = new THREE.Mesh(ribGeo, obsidianRockMat);
     rib.position.set(sx, ry, sz);
     rib.rotation.x = Math.PI / 2;
@@ -382,12 +628,12 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
         float foam = smoothstep(0.0, 0.35, cascade) * (1.0 - smoothstep(0.6, 1.0, cascade));
         float edgeFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.85, vUv.y);
         vec3 baseCol = mix(vec3(0.18, 0.72, 0.98), vec3(0.62, 0.45, 0.98), uBoost * 0.55 + streak2 * 0.25);
-        float alpha = (0.16 + streak1 * 0.14 + foam * 0.22) * edgeFade;
+        float alpha = (0.14 + streak1 * 0.12 + foam * 0.18) * edgeFade;
         gl_FragColor = vec4(baseCol, alpha);
       }
     `,
   });
-  const waterfallGeo = new THREE.CylinderGeometry(8.5, 16.5, 378, 24, 18, true);
+  const waterfallGeo = new THREE.CylinderGeometry(8.2, 16.0, 378, 24, 18, true);
   const shaftWaterfall = new THREE.Mesh(waterfallGeo, waterfallMat);
   shaftWaterfall.position.set(sx, -231, sz);
   shaftGroup.add(shaftWaterfall);
@@ -396,7 +642,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   root.add(shaftGroup);
 
   // =========================================================================
-  // TIER 3: 150,000-FT (45.7 KM) HADAL CAVERN DOME (460m x 480m x 175m)
+  // TIER 3: 150,000-FT HADAL CATHEDRAL CAVERN (Elliptical Dome With Open 76m Shaft Cutout)
   // =========================================================================
   const cavernGroup = new THREE.Group();
   cavernGroup.name = 'HadalCavern150kFt';
@@ -406,15 +652,82 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   const cavCenterX = (HADAL_CAVERN_BOUNDS.minX + HADAL_CAVERN_BOUNDS.maxX) * 0.5; // -10
   const cavCenterZ = (HADAL_CAVERN_BOUNDS.minZ + HADAL_CAVERN_BOUNDS.maxZ) * 0.5; // -580
 
-  const cavFloorGeo = new THREE.BoxGeometry(cavWidth + 24, 12, cavDepth + 24);
+  // Contoured sandy/basalt Hadal Cavern Floor
+  const cavFloorGeo = new THREE.PlaneGeometry(cavWidth + 40, cavDepth + 40, 48, 48);
+  cavFloorGeo.rotateX(-Math.PI / 2);
+  const cfPos = cavFloorGeo.attributes.position;
+  for (let i = 0; i < cfPos.count; i++) {
+    const lx = cfPos.getX(i);
+    const lz = cfPos.getZ(i);
+    const radial = Math.hypot(lx / (cavWidth * 0.5), lz / (cavDepth * 0.5));
+    const shelfLift = Math.pow(THREE.MathUtils.clamp(radial - 0.62, 0, 1), 1.5) * 16.0;
+    const ripple = Math.sin(lx * 0.05) * Math.cos(lz * 0.05) * 1.4;
+    cfPos.setY(i, cavFloorY + shelfLift + ripple);
+  }
+  cavFloorGeo.computeVertexNormals();
   const cavFloor = new THREE.Mesh(cavFloorGeo, obsidianRockMat);
-  cavFloor.position.set(cavCenterX, cavFloorY - 6, cavCenterZ);
+  cavFloor.position.set(cavCenterX, 0, cavCenterZ);
   cavernGroup.add(cavFloor);
 
-  // Vaulted basalt enclosure dome surrounding the colossal 150,000-ft ocean cavern
-  const cavEnclosureGeo = new THREE.BoxGeometry(cavWidth + 10, 180, cavDepth + 10);
-  const cavEnclosure = new THREE.Mesh(cavEnclosureGeo, cavernRockMat);
-  cavEnclosure.position.set(cavCenterX, cavFloorY + 88, cavCenterZ);
+  // Sculpted Elliptical Basalt Cathedral Vault Shell with REAL r=38m Shaft Skylight Cutout!
+  const cRadialSegs = 64;
+  const cLatSegs = 26;
+  const hadalRx = 242;
+  const hadalRz = 252;
+  const domeBaseY = cavFloorY - 4;
+  const domeRoofY = HADAL_CAVERN_BOUNDS.ceilingY; // -245
+  const hPos: number[] = [];
+  const hUvs: number[] = [];
+  const hIdx: number[] = [];
+
+  for (let il = 0; il <= cLatSegs; il++) {
+    const vt = il / cLatSegs;
+    const phi = vt * Math.PI * 0.52;
+    const ringR = Math.sin(phi);
+    const yNorm = Math.cos(phi);
+    for (let ia = 0; ia <= cRadialSegs; ia++) {
+      const u = ia / cRadialSegs;
+      const theta = u * Math.PI * 2;
+      const rockDisp =
+        1.0 +
+        0.04 * Math.sin(theta * 5 + vt * 7.0) +
+        0.025 * Math.cos(theta * 9 - vt * 11.0);
+      const wx = cavCenterX + Math.cos(theta) * ringR * hadalRx * rockDisp;
+      const wz = cavCenterZ + Math.sin(theta) * ringR * hadalRz * rockDisp;
+      const yPow = Math.sign(yNorm) * Math.pow(Math.abs(yNorm), 0.72);
+      const wy = THREE.MathUtils.lerp(domeBaseY, domeRoofY + 6, yPow);
+      hPos.push(wx, wy, wz);
+      hUvs.push(u * 8, vt * 5);
+    }
+  }
+
+  const hStride = cRadialSegs + 1;
+  for (let il = 0; il < cLatSegs; il++) {
+    for (let ia = 0; ia < cRadialSegs; ia++) {
+      const a = il * hStride + ia;
+      const b = a + 1;
+      const c = a + hStride;
+      const d = c + 1;
+
+      const pushIfOutsideShaft = (i0: number, i1: number, i2: number) => {
+        const cx = (hPos[i0 * 3] + hPos[i1 * 3] + hPos[i2 * 3]) / 3;
+        const cz = (hPos[i0 * 3 + 2] + hPos[i1 * 3 + 2] + hPos[i2 * 3 + 2]) / 3;
+        if (Math.hypot(cx - sx, cz - sz) >= rShaft - 1.5) {
+          // Inward-facing FrontSide triangles
+          hIdx.push(i0, i1, i2);
+        }
+      };
+      pushIfOutsideShaft(a, d, b);
+      pushIfOutsideShaft(a, c, d);
+    }
+  }
+
+  const cavEnclosureGeo = new THREE.BufferGeometry();
+  cavEnclosureGeo.setAttribute('position', new THREE.Float32BufferAttribute(hPos, 3));
+  cavEnclosureGeo.setAttribute('uv', new THREE.Float32BufferAttribute(hUvs, 2));
+  cavEnclosureGeo.setIndex(hIdx);
+  cavEnclosureGeo.computeVertexNormals();
+  const cavEnclosure = new THREE.Mesh(cavEnclosureGeo, cavernWallMat);
   cavernGroup.add(cavEnclosure);
 
   disposables.push(cavFloorGeo, cavEnclosureGeo);
@@ -438,8 +751,8 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     pillar.rotation.set(Math.sin(i) * 0.04, ang, Math.cos(i) * 0.04);
     cavernGroup.add(pillar);
 
-    const stal = new THREE.Mesh(stalactiteGeo, plainBedMat);
-    stal.position.set(px * 0.92 + cavCenterX * 0.08, HADAL_CAVERN_BOUNDS.ceilingY + 12, pz * 0.92 + cavCenterZ * 0.08);
+    const stal = new THREE.Mesh(stalactiteGeo, obsidianRockMat);
+    stal.position.set(px * 0.92 + cavCenterX * 0.08, HADAL_CAVERN_BOUNDS.ceilingY + 8, pz * 0.92 + cavCenterZ * 0.08);
     stal.rotation.x = Math.PI;
     cavernGroup.add(stal);
 
@@ -447,7 +760,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
       crystalClusterGeo,
       i % 2 === 0 ? cherenkovCrystalMat : violetCrystalMat
     );
-    crystal.position.set(px * 0.85 + cavCenterX * 0.15, cavFloorY + 4.5, pz * 0.85 + cavCenterZ * 0.15);
+    crystal.position.set(px * 0.85 + cavCenterX * 0.15, cavFloorY + 5.5, pz * 0.85 + cavCenterZ * 0.15);
     crystal.scale.set(1.2, 2.4 + (i % 3) * 0.8, 1.2);
     crystal.rotation.set(0.18, ang, 0.22);
     cavernGroup.add(crystal);
@@ -455,7 +768,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     if (i % 2 === 1) {
       const vent = new THREE.Mesh(magmaPoolGeo, magmaGlowMat);
       vent.rotation.x = -Math.PI / 2;
-      vent.position.set(px * 0.88 + cavCenterX * 0.12, cavFloorY + 0.4, pz * 0.88 + cavCenterZ * 0.12);
+      vent.position.set(px * 0.88 + cavCenterX * 0.12, cavFloorY + 1.2, pz * 0.88 + cavCenterZ * 0.12);
       cavernGroup.add(vent);
     }
   }
@@ -473,7 +786,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   magmaLight.position.set(sx + 130, cavFloorY + 24, sz - 95);
   cavernGroup.add(magmaLight);
 
-  // 420-Particle Cherenkov Ionization Field (Single draw call THREE.Points)
+  // 420-Particle Cherenkov Ionization Field
   const pCount = 420;
   const pPos = new Float32Array(pCount * 3);
   const pSeed = new Float32Array(pCount * 2);
@@ -509,7 +822,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
         p.z += sin(uTime * 0.48 + aSeed.x * 3.9) * 3.5;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         float dist = max(3.0, -mv.z);
-        gl_PointSize = clamp(32.0 / dist, 1.5, 8.5);
+        gl_PointSize = clamp(30.0 / dist, 1.5, 8.0);
         vAlpha = 1.0 - smoothstep(90.0, 420.0, dist);
         gl_Position = projectionMatrix * mv;
       }
@@ -523,7 +836,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
         if (d > 0.5) discard;
         float core = 1.0 - d * 2.0;
         vec3 col = vKind > 0.5 ? vec3(0.68, 0.42, 1.0) : vec3(0.22, 0.85, 1.0);
-        gl_FragColor = vec4(col, core * vAlpha * uIntensity * 0.72);
+        gl_FragColor = vec4(col, core * vAlpha * uIntensity * 0.68);
       }
     `,
   });
@@ -535,9 +848,7 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   root.add(cavernGroup);
 
   // =========================================================================
-  // TIER 4: GLOWING CAVE-DIVING TRACK, GUIDE LINE & BEACONS (0 -> 1,900 -> 150,000 FT)
-  // Keeps the entire dive route clearly visible from Upper Deep Lake through
-  // the 900-1,900 ft Sunken Plain, down the Descending Shaft, into the Cavern.
+  // TIER 4: CRISP CAVE-DIVING TRACK, GUIDE LINE & BEACONS
   // =========================================================================
   const caveTrailGroup = new THREE.Group();
   caveTrailGroup.name = 'CaveDivingGuidanceTrail';
@@ -556,21 +867,21 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   const lanternHaloMat = new THREE.MeshBasicMaterial({
     color: 0x22d3ee,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.14,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const amberHaloMat = new THREE.MeshBasicMaterial({
     color: 0xf59e0b,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.14,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const bioFloraMat = new THREE.MeshBasicMaterial({
     color: 0x34d399,
     transparent: true,
-    opacity: 0.8,
+    opacity: 0.82,
   });
   disposables.push(
     guideLineMat,
@@ -581,7 +892,6 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     bioFloraMat
   );
 
-  // Continuous 3D cave-diver guide cable descending from Upper Deep Lake -> 900/1900-ft Plain -> Shaft -> 150,000-ft Cavern
   const diveWaypoints: THREE.Vector3[] = [
     new THREE.Vector3(sx - 4, 74, -478),
     new THREE.Vector3(sx - 8, 48, -518),
@@ -605,7 +915,6 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   caveTrailGroup.add(guideTubeMesh);
   disposables.push(guideTubeGeo);
 
-  // Secondary side-loop guide line across the 900/1900-ft Sunken Plain wrecks & ruins
   const wreckLoopCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(sx + 24, -28, sz + 6),
     new THREE.Vector3(sx + 58, -37, -526),
@@ -621,9 +930,8 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   caveTrailGroup.add(wreckTubeMesh);
   disposables.push(wreckTubeGeo);
 
-  // Glowing tethered cave-diving flare buoys & radial halos along both dive routes
-  const bulbGeo = new THREE.SphereGeometry(0.68, 10, 8);
-  const haloGeo = new THREE.SphereGeometry(2.6, 10, 8);
+  const bulbGeo = new THREE.SphereGeometry(0.62, 10, 8);
+  const haloGeo = new THREE.SphereGeometry(1.75, 10, 8);
   const pylonGeo = new THREE.CylinderGeometry(0.18, 0.34, 2.2, 6);
   const flareRingGeo = new THREE.TorusGeometry(rShaft - 2.4, 0.28, 6, 36);
   disposables.push(bulbGeo, haloGeo, pylonGeo, flareRingGeo);
@@ -674,21 +982,19 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
   buildPodInstanced(cyanPods, lanternCyanMat, lanternHaloMat);
   buildPodInstanced(amberPods, lanternAmberMat, amberHaloMat);
 
-  // Glowing Sinkhole Collar Gate Pillars (visible from Upper Deep Lake looking down)
   for (let i = 0; i < 8; i++) {
     const ang = (i / 8) * Math.PI * 2;
     const gx = sx + Math.cos(ang) * (rShaft + 2.0);
     const gz = sz + Math.sin(ang) * (rShaft + 2.0);
     const gBulb = new THREE.Mesh(bulbGeo, i % 2 === 0 ? lanternCyanMat : lanternAmberMat);
     gBulb.position.set(gx, 10.5, gz);
-    gBulb.scale.setScalar(1.85);
+    gBulb.scale.setScalar(1.65);
     const gHalo = new THREE.Mesh(haloGeo, i % 2 === 0 ? lanternHaloMat : amberHaloMat);
     gHalo.position.set(gx, 10.5, gz);
-    gHalo.scale.setScalar(2.1);
+    gHalo.scale.setScalar(1.85);
     caveTrailGroup.add(gBulb, gHalo);
   }
 
-  // Depth-gate glowing marker rings inside the 76m tunnel shaft (1,900 ft -> 150,000 ft)
   for (const gateY of [-46, -98, -152, -206, -248]) {
     const gate = new THREE.Mesh(flareRingGeo, lanternCyanMat);
     gate.position.set(sx, gateY, sz);
@@ -696,7 +1002,6 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     caveTrailGroup.add(gate);
   }
 
-  // Subtle glowing hydrothermal tube-flora clusters lining the Cavern floor trail (without spoiling center)
   const floraGeo = new THREE.ConeGeometry(0.55, 3.8, 5);
   disposables.push(floraGeo);
   for (let i = 0; i < 16; i++) {
@@ -704,12 +1009,11 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     const pt = divePathCurve.getPointAt(Math.min(1, t));
     const side = i % 2 === 0 ? 1 : -1;
     const flora = new THREE.Mesh(floraGeo, bioFloraMat);
-    flora.position.set(pt.x + side * 6.5, cavFloorY + 1.8, pt.z - side * 5.0);
+    flora.position.set(pt.x + side * 6.5, cavFloorY + 2.2, pt.z - side * 5.0);
     flora.rotation.z = side * 0.14;
     caveTrailGroup.add(flora);
   }
 
-  // Real dynamic PointLights spaced cleanly along the cave-diving track (5 total for crisp lighting + 60 FPS)
   const collarPathLight = new THREE.PointLight(0x38bdf8, 3.2, 160, 1.15);
   collarPathLight.position.set(sx, 8, sz);
   const plainWreckLight = new THREE.PointLight(0xfbbf24, 2.4, 210, 1.2);
@@ -736,10 +1040,42 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
     sunkenShipsCount: 2,
     sunkenAircraftCount: 2,
     sunkenStructuresCount: 3,
-    update: (elapsed: number, cameraPos: THREE.Vector3, cherenkovBoost: number = 0) => {
-      const inDeepZone = cameraPos.z <= -320 && cameraPos.y < 115;
+    update: (
+      elapsed: number,
+      cameraPos: THREE.Vector3,
+      cherenkovBoost: number = 0,
+      secondaryObserverPos: THREE.Vector3 | null = null
+    ) => {
+      const camInDeep = cameraPos.z <= -360 && cameraPos.y < 52;
+      const pipInDeep =
+        secondaryObserverPos !== null &&
+        secondaryObserverPos.z <= -360 &&
+        secondaryObserverPos.y < 52;
+      const inDeepZone = camInDeep || pipInDeep;
       root.visible = inDeepZone;
-      if (!inDeepZone) return;
+      if (!inDeepZone) {
+        collarPathLight.visible = false;
+        plainWreckLight.visible = false;
+        shaftUpperLight.visible = false;
+        shaftExitLight.visible = false;
+        cavernTrailLight.visible = false;
+        hadalCenterLight.visible = false;
+        hadalVioletLight.visible = false;
+        magmaLight.visible = false;
+        return;
+      }
+
+      const obsY = pipInDeep && (!camInDeep || secondaryObserverPos!.y < cameraPos.y)
+        ? secondaryObserverPos!.y
+        : cameraPos.y;
+      collarPathLight.visible = obsY > -80 && obsY < 52;
+      plainWreckLight.visible = obsY > -135 && obsY < 32;
+      shaftUpperLight.visible = obsY > -225 && obsY < 5;
+      shaftExitLight.visible = obsY > -365 && obsY < -125;
+      cavernTrailLight.visible = obsY < -195;
+      hadalCenterLight.visible = obsY < -195;
+      hadalVioletLight.visible = obsY < -205;
+      magmaLight.visible = obsY < -205;
 
       waterfallUniforms.uTime.value = elapsed;
       waterfallUniforms.uBoost.value = cherenkovBoost;
@@ -751,8 +1087,8 @@ export function buildHadalCavernExpansion(scene: THREE.Scene): HadalCavernExpans
 
       const pulse = 0.5 + 0.5 * Math.sin(elapsed * 2.8);
       guideLineMat.opacity = 0.62 + pulse * 0.26;
-      lanternHaloMat.opacity = 0.16 + pulse * 0.14;
-      amberHaloMat.opacity = 0.16 + (1 - pulse) * 0.14;
+      lanternHaloMat.opacity = 0.1 + pulse * 0.08;
+      amberHaloMat.opacity = 0.1 + (1 - pulse) * 0.08;
     },
     dispose: () => {
       root.parent?.remove(root);

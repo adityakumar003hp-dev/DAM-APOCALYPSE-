@@ -10,7 +10,7 @@ import {
   getPrimordialExpanseGroundY,
   getSubterraneanFloorAndBounds,
 } from '../deepLakeExpansion';
-import { buildPrimordialExpanse } from '../primordialExpanse';
+import { buildPrimordialExpanse, getRiftTunnelWaterY } from '../primordialExpanse';
 import {
   ALL_VORAXIS_BEHAVIOR_STATES,
   VORAXIS_ABILITY_CATALOG,
@@ -75,7 +75,13 @@ describe('VORAXIS — The Cataclysmic Apex, 3x Deep Lake & The Primordial Expans
     assert.equal(expanse.root.name, 'PrimordialExpanseRoot');
     assert.ok(expanse.oceanSurface);
     assert.ok(expanse.root.getObjectByName('PrimordialAncientForest'));
-    assert.ok(expanse.root.getObjectByName('PrimordialRiftTunnel'));
+    const tunnelObj = expanse.root.getObjectByName('PrimordialRiftTunnel');
+    assert.ok(tunnelObj);
+    assert.ok(tunnelObj.children.length >= 20, 'Expected solid Rift Tunnel tube, portal buttresses, cascade, and beacons');
+
+    // Sloped Rift cascade connects Deep Lake 98m cleanly down to Primordial Ocean -175m
+    assert.equal(getRiftTunnelWaterY(-905), 98);
+    assert.equal(getRiftTunnelWaterY(-1080), PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY);
 
     // Visible when inside Deep Lake / Primordial Expanse; hidden near surface dams
     expanse.update(1.5, new THREE.Vector3(-12, -140, -1800));

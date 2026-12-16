@@ -21,6 +21,9 @@ export const VORAXIS_LORE_WINGSPAN_M = 650;
 
 export const VORAXIS_MAX_HEALTH = 10000;
 export const VORAXIS_MAX_ENERGY = 1000;
+export const VORAXIS_CHERNOBOG_INTERCEPT_DELAY_SEC = 300; // 5 minutes after Chernobog awakens
+export const VORAXIS_DUEL_CLASH_DURATION_SEC = 14.5;
+export const VORAXIS_PRIMARY_DAM_DUEL_POS = { x: -10, y: 170, z: -366 } as const;
 
 export interface VoraxisAbilitySpec {
   id: VoraxisAbilityId;
@@ -172,6 +175,25 @@ export type VoraxisSoundEventKind =
   | 'hydro_surge'
   | 'titan_strike';
 
+export type VoraxisDuelPhase =
+  | 'idle'
+  | 'countdown'
+  | 'inbound'
+  | 'clashing'
+  | 'finisher'
+  | 'retreating';
+
+export interface VoraxisDuelBurstEvent {
+  kind: 'clash_lightning' | 'explosion' | 'cataclysm_overpower';
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  intensity: number;
+}
+
 export interface VoraxisStateSnapshot {
   discovered: boolean;
   awakened: boolean;
@@ -197,6 +219,10 @@ export interface VoraxisStateSnapshot {
   threatMemory: Record<string, VoraxisThreatMemoryEntry>;
   chernobogSuppressedCount: number;
   lastChernobogSuppressionAt: number;
+  duelPhase: VoraxisDuelPhase;
+  duelTimer: number;
+  duelEventCooldown: number;
+  duelBurstIndex: number;
   activeAlert: string | null;
 }
 
@@ -209,6 +235,8 @@ export interface VoraxisSimInput {
   visionModeActive: boolean;
   chernobogAwakened: boolean;
   chernobogInRetreat?: boolean;
+  chernobogAwakenedDurationSec?: number;
+  chernobogPos?: { x: number; y: number; z: number };
   manualAwaken?: boolean;
   requestedAbility?: VoraxisAbilityId;
 }
@@ -221,6 +249,9 @@ export interface VoraxisSimResult {
   activeAbilityIds: VoraxisAbilityId[];
   triggeredSounds: VoraxisSoundEventKind[];
   drainChernobogNow: boolean;
+  duelPhase: VoraxisDuelPhase;
+  duelCountdownRemainingSec: number;
+  duelBurstEvent: VoraxisDuelBurstEvent | null;
   cameraShake: number;
   pushVector: { x: number; y: number; z: number };
   playerDamageDelta: number;
@@ -261,6 +292,10 @@ export function createInitialVoraxisState(): VoraxisStateSnapshot {
     threatMemory: {},
     chernobogSuppressedCount: 0,
     lastChernobogSuppressionAt: -999,
+    duelPhase: 'idle',
+    duelTimer: 0,
+    duelEventCooldown: 0,
+    duelBurstIndex: 0,
     activeAlert: null,
   };
 }
@@ -314,8 +349,12 @@ export function stepVoraxisSimulation(
 ): VoraxisSimResult {
   const dt = Math.min(Math.max(input.dt, 0.001), 0.1);
   state.stateTimer += dt;
+  state.duelTimer += dt;
+  state.duelEventCooldown = Math.max(0, state.duelEventCooldown - dt);
   const triggeredSounds: VoraxisSoundEventKind[] = [];
   let drainChernobogNow = false;
+  let duelBurstEvent: VoraxisDuelBurstEvent | null = null;
+  let duelCountdownRemainingSec = 0;
   let cameraShake = 0;
   const pushVector = { x: 0, y: 0, z: 0 };
   let playerDamageDelta = 0;
@@ -383,14 +422,18 @@ export function stepVoraxisSimulation(
     }
   }
 
-  // CRITICAL LINK: When Aether-Chernobog awakens, Voraxis IMMEDIATELY awakens,
-  // drains Chernobog energyless (0%), and forces Chernobog back to its 150,000-ft resting cavern!
-  const canSuppressChernobog =
+  const timedDuelEnabled = typeof input.chernobogAwakenedDurationSec === 'number';
+  const chAwakeSec = input.chernobogAwakenedDurationSec ?? 0;
+  const chPos = input.chernobogPos ?? { x: -12, y: 146, z: -414 };
+
+  // Legacy instant suppression mode (when chernobogAwakenedDurationSec is omitted in legacy unit checks)
+  const canInstantSuppress =
+    !timedDuelEnabled &&
     input.chernobogAwakened &&
     !input.chernobogInRetreat &&
     input.elapsed - state.lastChernobogSuppressionAt > 2.5;
 
-  if (canSuppressChernobog) {
+  if (canInstantSuppress) {
     state.discovered = true;
     state.awakened = true;
     state.behaviorState = 'AWAKENING';
@@ -406,13 +449,49 @@ export function stepVoraxisSimulation(
     cameraShake = 1.0;
     state.activeAlert =
       'VORAXIS AWAKENED BY CHERNOBOG — NULL-CORE & CATACLYSM PULSE DRAINING CHERNOBOG ENERGYLESS!';
+  } else if (timedDuelEnabled) {
+    if (!input.chernobogAwakened) {
+      if (state.duelPhase === 'countdown') {
+        state.duelPhase = 'idle';
+      } else if (state.duelPhase === 'inbound' || state.duelPhase === 'clashing' || state.duelPhase === 'finisher') {
+        state.duelPhase = state.z > PRIMORDIAL_EXPANSE_BOUNDS.maxZ - 40 ? 'retreating' : 'idle';
+        state.duelTimer = 0;
+        if (state.duelPhase === 'retreating') {
+          state.behaviorState = 'RETURNING_TO_HABITAT';
+          state.stateTimer = 0;
+        }
+      }
+    } else if (!input.chernobogInRetreat) {
+      if (state.duelPhase === 'idle' || state.duelPhase === 'countdown') {
+        if (chAwakeSec < VORAXIS_CHERNOBOG_INTERCEPT_DELAY_SEC) {
+          state.duelPhase = 'countdown';
+          duelCountdownRemainingSec = Math.max(0, VORAXIS_CHERNOBOG_INTERCEPT_DELAY_SEC - chAwakeSec);
+        } else {
+          state.duelPhase = 'inbound';
+          state.duelTimer = 0;
+          state.duelEventCooldown = 0.2;
+          state.discovered = true;
+          state.awakened = true;
+          state.behaviorState = 'FLYING';
+          state.realm = 'air';
+          state.stateTimer = 0;
+          activateVoraxisAbility(state, 'STORM_WINGS', true);
+          activateVoraxisAbility(state, 'THERMAL_FLIGHT', true);
+          activateVoraxisAbility(state, 'SEISMIC_ROAR', true);
+          triggeredSounds.push('seismic_roar', 'storm_wings');
+          cameraShake = 0.85;
+          state.activeAlert =
+            'VORAXIS INBOUND! EMERGING FROM PRIMORDIAL EXPANSE TO INTERCEPT AETHER-CHERNOBOG ABOVE PRIMARY DAM!';
+        }
+      }
+    }
   }
 
-  // Check manual or proximity awakening in Primordial Expanse
-  if (!state.awakened) {
+  // Check manual or proximity awakening in Primordial Expanse (skipped while mid-duel)
+  if (!state.awakened && state.duelPhase === 'idle' || (!state.awakened && state.duelPhase === 'countdown')) {
     const disturbed =
       Boolean(input.manualAwaken) ||
-      (probeInPrimordial && (probeDist < 240 || (input.probeSpeed ?? 0) > 12 && probeDist < 360));
+      (probeInPrimordial && (probeDist < 240 || ((input.probeSpeed ?? 0) > 12 && probeDist < 360)));
     if (!disturbed) {
       // Alternates gently between DORMANT and SLEEPING while undisturbed
       state.behaviorState = Math.sin(input.elapsed * 0.15) > 0.2 ? 'SLEEPING' : 'DORMANT';
@@ -430,6 +509,8 @@ export function stepVoraxisSimulation(
         state,
         triggeredSounds,
         drainChernobogNow,
+        duelCountdownRemainingSec,
+        duelBurstEvent,
         cameraShake,
         pushVector,
         playerDamageDelta
@@ -463,8 +544,146 @@ export function stepVoraxisSimulation(
   const inWater = state.y < PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY - 4;
   const inAir = state.y > groundHere + 14 && state.y > PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY + 6;
 
-  // 15-State AI Decision Tree
-  if (state.behaviorState === 'AWAKENING') {
+  // 15-State AI Decision Tree & Mid-Air Primary Dam Interception Duel Override
+  const activeDuelMoving =
+    state.duelPhase === 'inbound' ||
+    state.duelPhase === 'clashing' ||
+    state.duelPhase === 'finisher' ||
+    state.duelPhase === 'retreating';
+
+  if (state.duelPhase === 'inbound') {
+    state.behaviorState = 'FLYING';
+    state.realm = 'air';
+    if (state.abilities.STORM_WINGS.activeRemaining <= 0.4) {
+      activateVoraxisAbility(state, 'STORM_WINGS', true);
+    }
+    if (state.abilities.THERMAL_FLIGHT.activeRemaining <= 0.4) {
+      activateVoraxisAbility(state, 'THERMAL_FLIGHT', true);
+    }
+    const distToDuel = Math.hypot(
+      state.x - VORAXIS_PRIMARY_DAM_DUEL_POS.x,
+      state.y - VORAXIS_PRIMARY_DAM_DUEL_POS.y,
+      state.z - VORAXIS_PRIMARY_DAM_DUEL_POS.z
+    );
+    if (distToDuel < 42 || state.duelTimer >= 12.0) {
+      state.duelPhase = 'clashing';
+      state.duelTimer = 0;
+      state.duelEventCooldown = 0.05;
+      state.behaviorState = 'COMBAT';
+      state.stateTimer = 0;
+      activateVoraxisAbility(state, 'NULL_CORE_SHIELD', true);
+      activateVoraxisAbility(state, 'CATACLYSM_PULSE', true);
+      activateVoraxisAbility(state, 'SEISMIC_ROAR', true);
+      triggeredSounds.push('cataclysm_pulse', 'seismic_roar', 'null_shield');
+      cameraShake = Math.max(cameraShake, 0.95);
+      duelBurstEvent = {
+        kind: 'explosion',
+        x: (state.x + chPos.x) * 0.5,
+        y: (state.y + chPos.y) * 0.5,
+        z: (state.z + chPos.z) * 0.5,
+        targetX: chPos.x,
+        targetY: chPos.y,
+        targetZ: chPos.z,
+        intensity: 1.35,
+      };
+      state.activeAlert =
+        'VORAXIS INTERCEPTED AETHER-CHERNOBOG IN MID-AIR ABOVE PRIMARY DAM — TITAN CLASH ENGAGED!';
+    } else {
+      state.activeAlert =
+        'VORAXIS SURGING OVER DEEP LAKE TOWARD PRIMARY DAM TO INTERCEPT AETHER-CHERNOBOG!';
+    }
+  } else if (state.duelPhase === 'clashing') {
+    state.behaviorState = 'COMBAT';
+    state.realm = 'air';
+    state.energy = Math.max(state.energy, VORAXIS_MAX_ENERGY * 0.65);
+    if (state.abilities.STORM_WINGS.activeRemaining <= 0.5) activateVoraxisAbility(state, 'STORM_WINGS', true);
+    if (state.abilities.NULL_CORE_SHIELD.activeRemaining <= 0.5) activateVoraxisAbility(state, 'NULL_CORE_SHIELD', true);
+
+    if (state.duelEventCooldown <= 0) {
+      state.duelBurstIndex += 1;
+      state.duelEventCooldown = 1.05;
+      const isLightning = state.duelBurstIndex % 2 === 1;
+      duelBurstEvent = {
+        kind: isLightning ? 'clash_lightning' : 'explosion',
+        x: (state.x + chPos.x) * 0.5,
+        y: (state.y + chPos.y) * 0.5,
+        z: (state.z + chPos.z) * 0.5,
+        targetX: chPos.x,
+        targetY: chPos.y,
+        targetZ: chPos.z,
+        intensity: isLightning ? 1.15 : 1.3,
+      };
+      if (isLightning) {
+        activateVoraxisAbility(state, 'SEISMIC_ROAR', true);
+        triggeredSounds.push('seismic_roar', 'titan_strike');
+      } else {
+        activateVoraxisAbility(state, 'CATACLYSM_PULSE', true);
+        activateVoraxisAbility(state, 'TITAN_STRENGTH', true);
+        triggeredSounds.push('cataclysm_pulse', 'null_shield');
+      }
+      cameraShake = Math.max(cameraShake, 0.88);
+    }
+    state.activeAlert =
+      'MID-AIR TITAN BATTLE ABOVE PRIMARY DAM — LIGHTNING, EXPLOSIONS & CATACLYSM WAVES!';
+
+    if (state.duelTimer >= VORAXIS_DUEL_CLASH_DURATION_SEC) {
+      state.duelPhase = 'finisher';
+      state.duelTimer = 0;
+      state.lastChernobogSuppressionAt = input.elapsed;
+      state.chernobogSuppressedCount += 1;
+      drainChernobogNow = true;
+      activateVoraxisAbility(state, 'NULL_CORE_SHIELD', true);
+      activateVoraxisAbility(state, 'CATACLYSM_PULSE', true);
+      activateVoraxisAbility(state, 'SEISMIC_ROAR', true);
+      triggeredSounds.push('cataclysm_pulse', 'null_shield', 'seismic_roar');
+      cameraShake = 1.0;
+      duelBurstEvent = {
+        kind: 'cataclysm_overpower',
+        x: (state.x + chPos.x) * 0.5,
+        y: (state.y + chPos.y) * 0.5,
+        z: (state.z + chPos.z) * 0.5,
+        targetX: chPos.x,
+        targetY: chPos.y,
+        targetZ: chPos.z,
+        intensity: 1.65,
+      };
+      state.activeAlert =
+        'VORAXIS OVERPOWERING ATTACK! CHERNOBOG ENERGY DROPPED TO NULL (0%) — FORCED UNDERGROUND!';
+    }
+  } else if (state.duelPhase === 'finisher') {
+    state.behaviorState = 'COMBAT';
+    state.realm = 'air';
+    state.activeAlert =
+      'AETHER-CHERNOBOG DEFEATED & ENERGYLESS (0%) — PLUNGING BACK UNDERGROUND!';
+    if (state.duelTimer >= 2.2) {
+      state.duelPhase = 'retreating';
+      state.duelTimer = 0;
+      state.behaviorState = 'RETURNING_TO_HABITAT';
+      state.stateTimer = 0;
+      activateVoraxisAbility(state, 'THERMAL_FLIGHT', true);
+    }
+  } else if (state.duelPhase === 'retreating') {
+    state.behaviorState = 'RETURNING_TO_HABITAT';
+    state.activeAlert =
+      'CHERNOBOG SUPPRESSED UNDERGROUND — VORAXIS RETREATING BACK TO PRIMORDIAL EXPANSE ECOSYSTEM';
+    const insideExpanse = state.z <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ - 260;
+    const distNest = Math.hypot(
+      state.x - VORAXIS_NEST_POS.x,
+      state.y - VORAXIS_NEST_POS.y,
+      state.z - VORAXIS_NEST_POS.z
+    );
+    if ((insideExpanse && distNest < 95) || state.duelTimer >= 18.0) {
+      state.duelPhase = 'idle';
+      state.duelTimer = 0;
+      state.x = VORAXIS_NEST_POS.x;
+      state.y = getPrimordialExpanseGroundY(VORAXIS_NEST_POS.x, VORAXIS_NEST_POS.z);
+      state.z = VORAXIS_NEST_POS.z;
+      state.behaviorState = 'REGENERATION';
+      state.stateTimer = 0;
+      activateVoraxisAbility(state, 'ABYSSAL_REGENERATION', true);
+      state.activeAlert = 'VORAXIS RETURNED SAFELY TO PRIMORDIAL EXPANSE ECOSYSTEM';
+    }
+  } else if (state.behaviorState === 'AWAKENING') {
     if (state.stateTimer >= 3.2) {
       state.behaviorState = threatCount > 0 ? 'THREAT_ASSESSMENT' : 'PATROLLING';
       state.stateTimer = 0;
@@ -477,109 +696,111 @@ export function stepVoraxisSimulation(
     }
   }
 
-  if (state.behaviorState === 'RETREAT') {
-    if (Math.hypot(state.x - VORAXIS_NEST_POS.x, state.z - VORAXIS_NEST_POS.z) < 95) {
-      state.behaviorState = 'REGENERATION';
-      state.stateTimer = 0;
-      activateVoraxisAbility(state, 'ABYSSAL_REGENERATION');
-    } else if (state.stateTimer > 5.0) {
-      state.behaviorState = 'RETURNING_TO_HABITAT';
-      state.stateTimer = 0;
-    }
-  } else if (state.behaviorState === 'RETURNING_TO_HABITAT') {
-    if (Math.hypot(state.x - VORAXIS_NEST_POS.x, state.z - VORAXIS_NEST_POS.z) < 65) {
-      state.behaviorState = 'REGENERATION';
-      state.stateTimer = 0;
-      activateVoraxisAbility(state, 'ABYSSAL_REGENERATION');
-    }
-  } else if (state.behaviorState === 'REGENERATION') {
-    if (healthPct >= 92 && energyPct >= 68 && state.stateTimer > 4.5) {
-      state.behaviorState = threatCount > 0 ? 'PATROLLING' : 'SLEEPING';
-      state.stateTimer = 0;
-      if (state.behaviorState === 'SLEEPING') state.awakened = false;
-    }
-  } else if (state.behaviorState === 'THREAT_ASSESSMENT') {
-    if (state.abilities.PREDATOR_SONAR.cooldownRemaining <= 0) {
-      if (activateVoraxisAbility(state, 'PREDATOR_SONAR')) {
-        triggeredSounds.push('predator_sonar');
-      }
-    }
-    if (state.stateTimer >= 3.0) {
-      state.behaviorState =
-        probeDist < 220 ? 'COMBAT' : probeInPrimordial ? 'HUNTING' : 'PATROLLING';
-      state.stateTimer = 0;
-    }
-  } else if (state.behaviorState === 'INVESTIGATING') {
-    if (probeInPrimordial && probeDist < 260) {
-      state.behaviorState = 'THREAT_ASSESSMENT';
-      state.stateTimer = 0;
-    } else if (state.stateTimer > 7.5) {
-      state.behaviorState = 'PATROLLING';
-      state.stateTimer = 0;
-    }
-  } else if (state.behaviorState === 'HUNTING') {
-    if (!probeInPrimordial) {
-      state.behaviorState = 'PATROLLING';
-      state.stateTimer = 0;
-    } else if (probeDist < 190) {
-      state.behaviorState = 'COMBAT';
-      state.stateTimer = 0;
-    } else if (inWater && state.abilities.HYDROKINETIC_SURGE.cooldownRemaining <= 0) {
-      if (activateVoraxisAbility(state, 'HYDROKINETIC_SURGE')) {
-        triggeredSounds.push('hydro_surge');
-      }
-    }
-  } else if (state.behaviorState === 'DEFENSIVE_RESPONSE') {
-    if (state.abilities.NULL_CORE_SHIELD.cooldownRemaining <= 0) {
-      if (activateVoraxisAbility(state, 'NULL_CORE_SHIELD')) {
-        triggeredSounds.push('null_shield');
-      }
-    }
-    if (state.stateTimer >= 4.0) {
-      state.behaviorState = 'COMBAT';
-      state.stateTimer = 0;
-    }
-  } else if (state.behaviorState === 'COMBAT') {
-    if (!probeInPrimordial || probeDist > 420) {
-      state.behaviorState = probeInPrimordial ? 'HUNTING' : 'PATROLLING';
-      state.stateTimer = 0;
-    } else {
-      // Cycle combat abilities cleanly based on realm & cooldowns
-      if ((input.incomingDamage ?? 0) > 10) {
-        state.behaviorState = 'DEFENSIVE_RESPONSE';
+  if (!activeDuelMoving) {
+    if (state.behaviorState === 'RETREAT') {
+      if (Math.hypot(state.x - VORAXIS_NEST_POS.x, state.z - VORAXIS_NEST_POS.z) < 95) {
+        state.behaviorState = 'REGENERATION';
         state.stateTimer = 0;
-      } else if (inWater && activateVoraxisAbility(state, 'ABYSSAL_PRESSURE_CONTROL')) {
-        triggeredSounds.push('hydro_surge');
-      } else if (probeDist < 110 && activateVoraxisAbility(state, 'TITAN_STRENGTH')) {
-        triggeredSounds.push('titan_strike');
-        cameraShake = Math.max(cameraShake, 0.72);
-        playerDamageDelta += 14;
-      } else if (inAir && activateVoraxisAbility(state, 'STORM_WINGS')) {
-        triggeredSounds.push('storm_wings');
-      } else if (state.evolutionTier < 3 && activateVoraxisAbility(state, 'PREDATORY_EVOLUTION')) {
-        triggeredSounds.push('seismic_roar');
-      } else if (energyPct > 40 && activateVoraxisAbility(state, 'CATACLYSM_PULSE')) {
-        triggeredSounds.push('cataclysm_pulse');
-        cameraShake = Math.max(cameraShake, 0.92);
+        activateVoraxisAbility(state, 'ABYSSAL_REGENERATION');
+      } else if (state.stateTimer > 5.0) {
+        state.behaviorState = 'RETURNING_TO_HABITAT';
+        state.stateTimer = 0;
       }
-    }
-  } else if (
-    state.behaviorState === 'PATROLLING' ||
-    state.behaviorState === 'SWIMMING' ||
-    state.behaviorState === 'WALKING' ||
-    state.behaviorState === 'FLYING'
-  ) {
-    if (probeInPrimordial && probeDist < 280) {
-      state.behaviorState = 'INVESTIGATING';
-      state.stateTimer = 0;
-    } else {
-      // Automatically reflect current physical realm in locomotion AI state
-      state.behaviorState = inWater ? 'SWIMMING' : inAir ? 'FLYING' : 'WALKING';
-      if (inAir && state.abilities.THERMAL_FLIGHT.cooldownRemaining <= 0) {
-        activateVoraxisAbility(state, 'THERMAL_FLIGHT');
+    } else if (state.behaviorState === 'RETURNING_TO_HABITAT') {
+      if (Math.hypot(state.x - VORAXIS_NEST_POS.x, state.z - VORAXIS_NEST_POS.z) < 65) {
+        state.behaviorState = 'REGENERATION';
+        state.stateTimer = 0;
+        activateVoraxisAbility(state, 'ABYSSAL_REGENERATION');
       }
-      if (Math.sin(input.elapsed * 0.22) > 0.86) {
+    } else if (state.behaviorState === 'REGENERATION') {
+      if (healthPct >= 92 && energyPct >= 68 && state.stateTimer > 4.5) {
+        state.behaviorState = threatCount > 0 ? 'PATROLLING' : 'SLEEPING';
+        state.stateTimer = 0;
+        if (state.behaviorState === 'SLEEPING') state.awakened = false;
+      }
+    } else if (state.behaviorState === 'THREAT_ASSESSMENT') {
+      if (state.abilities.PREDATOR_SONAR.cooldownRemaining <= 0) {
+        if (activateVoraxisAbility(state, 'PREDATOR_SONAR')) {
+          triggeredSounds.push('predator_sonar');
+        }
+      }
+      if (state.stateTimer >= 3.0) {
+        state.behaviorState =
+          probeDist < 220 ? 'COMBAT' : probeInPrimordial ? 'HUNTING' : 'PATROLLING';
+        state.stateTimer = 0;
+      }
+    } else if (state.behaviorState === 'INVESTIGATING') {
+      if (probeInPrimordial && probeDist < 260) {
+        state.behaviorState = 'THREAT_ASSESSMENT';
+        state.stateTimer = 0;
+      } else if (state.stateTimer > 7.5) {
         state.behaviorState = 'PATROLLING';
+        state.stateTimer = 0;
+      }
+    } else if (state.behaviorState === 'HUNTING') {
+      if (!probeInPrimordial) {
+        state.behaviorState = 'PATROLLING';
+        state.stateTimer = 0;
+      } else if (probeDist < 190) {
+        state.behaviorState = 'COMBAT';
+        state.stateTimer = 0;
+      } else if (inWater && state.abilities.HYDROKINETIC_SURGE.cooldownRemaining <= 0) {
+        if (activateVoraxisAbility(state, 'HYDROKINETIC_SURGE')) {
+          triggeredSounds.push('hydro_surge');
+        }
+      }
+    } else if (state.behaviorState === 'DEFENSIVE_RESPONSE') {
+      if (state.abilities.NULL_CORE_SHIELD.cooldownRemaining <= 0) {
+        if (activateVoraxisAbility(state, 'NULL_CORE_SHIELD')) {
+          triggeredSounds.push('null_shield');
+        }
+      }
+      if (state.stateTimer >= 4.0) {
+        state.behaviorState = 'COMBAT';
+        state.stateTimer = 0;
+      }
+    } else if (state.behaviorState === 'COMBAT') {
+      if (!probeInPrimordial || probeDist > 420) {
+        state.behaviorState = probeInPrimordial ? 'HUNTING' : 'PATROLLING';
+        state.stateTimer = 0;
+      } else {
+        // Cycle combat abilities cleanly based on realm & cooldowns
+        if ((input.incomingDamage ?? 0) > 10) {
+          state.behaviorState = 'DEFENSIVE_RESPONSE';
+          state.stateTimer = 0;
+        } else if (inWater && activateVoraxisAbility(state, 'ABYSSAL_PRESSURE_CONTROL')) {
+          triggeredSounds.push('hydro_surge');
+        } else if (probeDist < 110 && activateVoraxisAbility(state, 'TITAN_STRENGTH')) {
+          triggeredSounds.push('titan_strike');
+          cameraShake = Math.max(cameraShake, 0.72);
+          playerDamageDelta += 14;
+        } else if (inAir && activateVoraxisAbility(state, 'STORM_WINGS')) {
+          triggeredSounds.push('storm_wings');
+        } else if (state.evolutionTier < 3 && activateVoraxisAbility(state, 'PREDATORY_EVOLUTION')) {
+          triggeredSounds.push('seismic_roar');
+        } else if (energyPct > 40 && activateVoraxisAbility(state, 'CATACLYSM_PULSE')) {
+          triggeredSounds.push('cataclysm_pulse');
+          cameraShake = Math.max(cameraShake, 0.92);
+        }
+      }
+    } else if (
+      state.behaviorState === 'PATROLLING' ||
+      state.behaviorState === 'SWIMMING' ||
+      state.behaviorState === 'WALKING' ||
+      state.behaviorState === 'FLYING'
+    ) {
+      if (probeInPrimordial && probeDist < 280) {
+        state.behaviorState = 'INVESTIGATING';
+        state.stateTimer = 0;
+      } else {
+        // Automatically reflect current physical realm in locomotion AI state
+        state.behaviorState = inWater ? 'SWIMMING' : inAir ? 'FLYING' : 'WALKING';
+        if (inAir && state.abilities.THERMAL_FLIGHT.cooldownRemaining <= 0) {
+          activateVoraxisAbility(state, 'THERMAL_FLIGHT');
+        }
+        if (Math.sin(input.elapsed * 0.22) > 0.86) {
+          state.behaviorState = 'PATROLLING';
+        }
       }
     }
   }
@@ -590,7 +811,45 @@ export function stepVoraxisSimulation(
   let targetZ = state.z;
   let desiredSpeed = 28;
 
-  if (
+  if (state.duelPhase === 'inbound') {
+    if (state.z < -950) {
+      // Phase 1 of ascent: surge upward out of Primordial Expanse toward Deep Lake air corridor
+      targetX = -12;
+      targetY = 175;
+      targetZ = -740;
+      desiredSpeed = 210;
+    } else {
+      // Phase 2: soar south across Deep Lake directly above Primary Dam crest
+      targetX = VORAXIS_PRIMARY_DAM_DUEL_POS.x;
+      targetY = VORAXIS_PRIMARY_DAM_DUEL_POS.y;
+      targetZ = VORAXIS_PRIMARY_DAM_DUEL_POS.z;
+      desiredSpeed = 175;
+    }
+  } else if (state.duelPhase === 'clashing' || state.duelPhase === 'finisher') {
+    const orbitAng = input.elapsed * 1.15;
+    const swoopOffset = state.duelPhase === 'finisher' ? -10 : Math.sin(input.elapsed * 2.4) * 10;
+    targetX = VORAXIS_PRIMARY_DAM_DUEL_POS.x + Math.cos(orbitAng) * 26;
+    targetY = VORAXIS_PRIMARY_DAM_DUEL_POS.y + swoopOffset;
+    targetZ = VORAXIS_PRIMARY_DAM_DUEL_POS.z + Math.sin(orbitAng) * 18;
+    desiredSpeed = 72;
+  } else if (state.duelPhase === 'retreating') {
+    if (state.z > -780) {
+      targetX = -12;
+      targetY = 170;
+      targetZ = -840;
+      desiredSpeed = 165;
+    } else if (state.z > -1420) {
+      targetX = -12;
+      targetY = 120;
+      targetZ = -1460;
+      desiredSpeed = 185;
+    } else {
+      targetX = VORAXIS_NEST_POS.x;
+      targetY = VORAXIS_NEST_POS.y;
+      targetZ = VORAXIS_NEST_POS.z;
+      desiredSpeed = 195;
+    }
+  } else if (
     state.behaviorState === 'RETREAT' ||
     state.behaviorState === 'RETURNING_TO_HABITAT' ||
     state.behaviorState === 'REGENERATION'
@@ -631,7 +890,7 @@ export function stepVoraxisSimulation(
     }
   }
 
-  desiredSpeed *= 1 + (state.evolutionTier - 1) * 0.14;
+  desiredSpeed *= activeDuelMoving ? 1.0 : 1 + (state.evolutionTier - 1) * 0.14;
 
   const toX = targetX - state.x;
   const toY = targetY - state.y;
@@ -643,7 +902,7 @@ export function stepVoraxisSimulation(
     const nz = toZ / distTo;
 
     // Realm-tuned acceleration & drag (water drag, land gravity/stride, air lift/thermal)
-    const accel = inAir ? 3.2 : inWater ? 2.6 : 4.2;
+    const accel = activeDuelMoving ? 5.5 : inAir ? 3.2 : inWater ? 2.6 : 4.2;
     state.vx = THREE.MathUtils.damp(state.vx, nx * desiredSpeed, accel, dt);
     state.vy = THREE.MathUtils.damp(state.vy, ny * desiredSpeed, accel, dt);
     state.vz = THREE.MathUtils.damp(state.vz, nz * desiredSpeed, accel, dt);
@@ -652,7 +911,15 @@ export function stepVoraxisSimulation(
     state.y += state.vy * dt;
     state.z += state.vz * dt;
 
-    if (Math.hypot(state.vx, state.vz) > 1.5) {
+    if (state.duelPhase === 'clashing' || state.duelPhase === 'finisher') {
+      const targetYaw = Math.atan2(chPos.x - state.x, chPos.z - state.z);
+      let diff = targetYaw - state.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      state.yaw += diff * Math.min(1, dt * 5.0);
+      state.bank = THREE.MathUtils.damp(state.bank, Math.sin(input.elapsed * 2.2) * 0.14, 4, dt);
+      state.pitch = THREE.MathUtils.damp(state.pitch, -0.08, 4, dt);
+    } else if (Math.hypot(state.vx, state.vz) > 1.5) {
       const targetYaw = Math.atan2(state.vx, state.vz);
       let diff = targetYaw - state.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -668,30 +935,44 @@ export function stepVoraxisSimulation(
     }
   }
 
-  // Enforce Primordial Expanse terrain & 650m-clearance ceiling bounds cleanly
-  state.x = THREE.MathUtils.clamp(
-    state.x,
-    PRIMORDIAL_EXPANSE_BOUNDS.minX + 165,
-    PRIMORDIAL_EXPANSE_BOUNDS.maxX - 165
-  );
-  state.z = THREE.MathUtils.clamp(
-    state.z,
-    PRIMORDIAL_EXPANSE_BOUNDS.minZ + 175,
-    PRIMORDIAL_EXPANSE_BOUNDS.maxZ - 140
-  );
-  const clampedGround = getPrimordialExpanseGroundY(state.x, state.z);
-  const minClearY = clampedGround;
-  const maxClearY = PRIMORDIAL_EXPANSE_BOUNDS.ceilingY - 145;
-  state.y = THREE.MathUtils.clamp(state.y, minClearY, maxClearY);
+  // Enforce Primordial Expanse terrain bounds when operating inside habitat;
+  // allow clean sky corridor traversal above Deep Lake & Primary Dam during duel/retreat.
+  if (!activeDuelMoving) {
+    state.x = THREE.MathUtils.clamp(
+      state.x,
+      PRIMORDIAL_EXPANSE_BOUNDS.minX + 165,
+      PRIMORDIAL_EXPANSE_BOUNDS.maxX - 165
+    );
+    state.z = THREE.MathUtils.clamp(
+      state.z,
+      PRIMORDIAL_EXPANSE_BOUNDS.minZ + 175,
+      PRIMORDIAL_EXPANSE_BOUNDS.maxZ - 140
+    );
+    const clampedGround = getPrimordialExpanseGroundY(state.x, state.z);
+    const minClearY = clampedGround;
+    const maxClearY = PRIMORDIAL_EXPANSE_BOUNDS.ceilingY - 145;
+    state.y = THREE.MathUtils.clamp(state.y, minClearY, maxClearY);
 
-  // Update physical locomotion realm classification
-  if (state.y <= PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY - 2 && clampedGround < PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY - 8) {
-    state.realm = 'water';
-  } else if (state.y <= clampedGround + 10) {
-    state.realm = 'land';
-    state.y = clampedGround;
+    if (state.y <= PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY - 2 && clampedGround < PRIMORDIAL_EXPANSE_BOUNDS.waterSurfaceY - 8) {
+      state.realm = 'water';
+    } else if (state.y <= clampedGround + 10) {
+      state.realm = 'land';
+      state.y = clampedGround;
+    } else {
+      state.realm = 'air';
+    }
   } else {
-    state.realm = 'air';
+    state.x = THREE.MathUtils.clamp(state.x, -420, 420);
+    state.z = THREE.MathUtils.clamp(state.z, PRIMORDIAL_EXPANSE_BOUNDS.minZ + 120, -260);
+    if (state.z > PRIMORDIAL_EXPANSE_BOUNDS.maxZ - 140) {
+      // Guarantee clean sky clearance above mountains, Deep Lake, and Primary Dam crest (Y=104)
+      state.y = Math.max(128, state.y);
+      state.realm = 'air';
+    } else {
+      const clampedGround = getPrimordialExpanseGroundY(state.x, state.z);
+      state.y = THREE.MathUtils.clamp(state.y, clampedGround, PRIMORDIAL_EXPANSE_BOUNDS.ceilingY - 120);
+      state.realm = state.y > clampedGround + 12 ? 'air' : 'land';
+    }
   }
 
   // Environmental physics effects applied back onto vessels/player within Primordial Expanse
@@ -718,6 +999,8 @@ export function stepVoraxisSimulation(
     state,
     triggeredSounds,
     drainChernobogNow,
+    duelCountdownRemainingSec,
+    duelBurstEvent,
     cameraShake,
     pushVector,
     playerDamageDelta
@@ -728,6 +1011,8 @@ function buildResult(
   state: VoraxisStateSnapshot,
   triggeredSounds: VoraxisSoundEventKind[],
   drainChernobogNow: boolean,
+  duelCountdownRemainingSec: number,
+  duelBurstEvent: VoraxisDuelBurstEvent | null,
   cameraShake: number,
   pushVector: { x: number; y: number; z: number },
   playerDamageDelta: number
@@ -744,6 +1029,9 @@ function buildResult(
     activeAbilityIds,
     triggeredSounds,
     drainChernobogNow,
+    duelPhase: state.duelPhase,
+    duelCountdownRemainingSec,
+    duelBurstEvent,
     cameraShake,
     pushVector,
     playerDamageDelta,
@@ -1912,10 +2200,25 @@ export function buildVoraxisRig(): VoraxisRigHandles {
   const leftWingElbow = leftWingBuilt.elbowPivot;
   const rightWingElbow = rightWingBuilt.elbowPivot;
 
-  // 6. Far-Distance LOD Silhouette Hull (low-triangle fallback beyond 950u)
+  // 6. Far-Distance LOD Silhouette Hull (low-triangle swept dragon chevron fallback beyond 950u)
   const farBodyGeo = new THREE.ConeGeometry(34, 180, 6);
   farBodyGeo.rotateX(Math.PI / 2);
-  const farWingsGeo = new THREE.BoxGeometry(440, 6, 95);
+  const farWingsGeo = new THREE.BufferGeometry();
+  farWingsGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(
+      [
+        // Left swept wing
+        0, 6, 36, -245, 22, -26, -155, -14, -78,
+        0, 6, 36, -155, -14, -78, 0, -8, -42,
+        // Right swept wing
+        0, 6, 36, 155, -14, -78, 245, 22, -26,
+        0, 6, 36, 0, -8, -42, 155, -14, -78,
+      ],
+      3
+    )
+  );
+  farWingsGeo.computeVertexNormals();
   const farBody = new THREE.Mesh(farBodyGeo, armorMat);
   farBody.position.set(0, 56, 0);
   const farWings = new THREE.Mesh(farWingsGeo, wingMembraneMat);
@@ -2185,6 +2488,7 @@ export function buildVoraxisRig(): VoraxisRigHandles {
 export class VoraxisManager {
   public readonly state: VoraxisStateSnapshot;
   public readonly rig: VoraxisRigHandles;
+  private queuedDamage = 0;
 
   constructor(scene: THREE.Scene) {
     this.state = createInitialVoraxisState();
@@ -2192,6 +2496,14 @@ export class VoraxisManager {
     this.rig.root.position.set(this.state.x, this.state.y, this.state.z);
     this.rig.root.rotation.y = this.state.yaw;
     scene.add(this.rig.root);
+  }
+
+  public registerIncomingDamage(amount: number): void {
+    if (amount > 0) {
+      this.queuedDamage += amount;
+      this.state.discovered = true;
+      this.state.awakened = true;
+    }
   }
 
   public triggerAbility(abilityId: VoraxisAbilityId): boolean {
@@ -2204,17 +2516,35 @@ export class VoraxisManager {
     return ok;
   }
 
+  private _simInputScratch: VoraxisSimInput | null = null;
+
   public update(
     input: VoraxisSimInput,
     cameraPos: THREE.Vector3
   ): VoraxisSimResult {
-    const sim = stepVoraxisSimulation(this.state, input);
+    const dmg = (input.incomingDamage ?? 0) + this.queuedDamage;
+    this.queuedDamage = 0;
+    let simInput = input;
+    if (dmg > 0) {
+      if (!this._simInputScratch) {
+        this._simInputScratch = { ...input, incomingDamage: dmg };
+      } else {
+        Object.assign(this._simInputScratch, input);
+        this._simInputScratch.incomingDamage = dmg;
+      }
+      simInput = this._simInputScratch;
+    }
+    const sim = stepVoraxisSimulation(this.state, simInput);
     const { rig, state } = this;
     const t = input.elapsed;
 
     // Update position & Tri-Realm rotation
     rig.root.position.set(state.x, state.y, state.z);
     rig.root.rotation.set(state.pitch, state.yaw, state.bank, 'YXZ');
+
+    if (!rig.root.visible) {
+      return sim;
+    }
 
     // Distance LOD gating (zero-alloc distance check)
     const camDx = cameraPos.x - state.x;
@@ -2236,98 +2566,100 @@ export class VoraxisManager {
     const thermalActive = state.abilities.THERMAL_FLIGHT.activeRemaining > 0;
     const stormActive = state.abilities.STORM_WINGS.activeRemaining > 0;
     const rageAmt = state.behaviorState === 'COMBAT' || roarActive ? 1.0 : isSleeping ? 0.0 : 0.4;
-
-    // Update GLSL vascular pulse uniforms
-    rig.vascularUniforms.uPulseTime.value = t;
-    rig.vascularUniforms.uRage.value = THREE.MathUtils.damp(rig.vascularUniforms.uRage.value, rageAmt, 4, input.dt);
-
-    // Body posture / breathing ribcage / swim bobbing
-    const breathFreq = isSleeping ? 0.6 : roarActive ? 3.8 : 1.7;
-    const breathAmp = isSleeping ? 0.035 : 0.055;
-    const breathPulse = Math.sin(t * breathFreq) * breathAmp;
-    rig.bodyGroup.scale.set(1.0 + breathPulse * 0.55, 1.0 + breathPulse, 1.0);
-    rig.chestCoreMesh.scale.setScalar(0.95 + Math.sin(t * (isSleeping ? 1.4 : 4.2)) * 0.14);
-    rig.chestCoreMat.emissiveIntensity = isSleeping ? 0.65 : roarActive ? 2.8 : 1.85;
-
-    const targetBodyY = isSleeping
-      ? -12 + Math.sin(t * 0.55) * 1.1
-      : isSwimming
-      ? Math.sin(t * 1.6) * 2.4
-      : Math.sin(t * 2.2) * 1.3;
-    rig.bodyGroup.position.y = THREE.MathUtils.damp(rig.bodyGroup.position.y, targetBodyY, 4, input.dt);
-
-    // S-curved Neck, Throat Glow, Gill Flaring & Crocodilian Jaw Strike Articulation
-    const targetNeckPitch = isSleeping ? 0.36 : roarActive ? -0.26 : isSwimming ? 0.15 : 0.02;
-    rig.neckGroup.rotation.x = THREE.MathUtils.damp(rig.neckGroup.rotation.x, targetNeckPitch, 4.5, input.dt);
-    rig.neckGroup.rotation.y = Math.sin(t * (isSwimming ? 2.1 : 0.9)) * (isSleeping ? 0.02 : 0.08);
-    rig.headGroup.rotation.y = -rig.neckGroup.rotation.y * 0.55;
-    rig.headGroup.rotation.x = roarActive ? -0.18 : Math.sin(t * 1.4) * 0.03;
-
-    rig.jawGroup.rotation.x = THREE.MathUtils.damp(
-      rig.jawGroup.rotation.x,
-      roarActive ? 0.58 : state.behaviorState === 'COMBAT' ? 0.26 : isSleeping ? 0.04 : 0.03,
-      7,
-      input.dt
-    );
-    rig.throatGlowMat.emissiveIntensity = roarActive ? 3.2 : state.behaviorState === 'COMBAT' ? 1.8 : 0.45;
-    rig.throatGlowMesh.scale.setScalar(roarActive ? 1.45 + Math.sin(t * 14) * 0.16 : 0.95);
-
-    const gillFlare = roarActive || surgeActive ? 0.52 + Math.sin(t * 7.0) * 0.18 : 0.08;
-    for (let g = 0; g < rig.gillFlaps.length; g++) {
-      const side = g % 2 === 0 ? -1 : 1;
-      rig.gillFlaps[g].rotation.z = -side * (0.78 + gillFlare);
-    }
-
-    // 6-Limb Tripod Walk Cycle / Swim Tuck / Flight Tuck
-    const speedMag = Math.hypot(state.vx, state.vz);
-    const strideAmp = state.realm === 'land' && speedMag > 2 ? 0.38 : isSwimming ? 0.2 : 0.06;
-    const strideFreq = state.realm === 'land' ? 3.2 : 1.8;
-    for (let i = 0; i < rig.limbs.length; i++) {
-      const phase = (i % 2 === 0 ? 0 : Math.PI) + Math.floor(i / 2) * 1.1;
-      const targetRot = isSleeping
-        ? -0.28
-        : isFlying
-        ? -0.4 + Math.sin(t * 1.5 + i) * 0.06
-        : Math.sin(t * strideFreq + phase) * strideAmp;
-      rig.limbs[i].rotation.x = THREE.MathUtils.damp(rig.limbs[i].rotation.x, targetRot, 6, input.dt);
-    }
-
-    // 14-Segment Aquatic Tail Propulsion Wave (growing amplitude toward forked fluke)
-    const tailAmp = isSleeping ? 0.024 : surgeActive ? 0.26 : isSwimming ? 0.19 : 0.095;
-    const tailFreq = surgeActive ? 4.2 : isSwimming ? 2.8 : 1.5;
-    for (let s = 0; s < rig.tailSegments.length; s++) {
-      const taper = 0.65 + (s / 13) * 0.7;
-      rig.tailSegments[s].rotation.y = Math.sin(t * tailFreq - s * 0.38) * tailAmp * taper;
-    }
-
-    // 650m Articulated Wing Shoulder + Elbow Folding Across Realms
-    const flapSpeed = stormActive ? 3.7 : isFlying ? 2.15 : isSwimming ? 0.95 : 0.45;
-    const flapAmp = stormActive ? 0.56 : isFlying ? 0.45 : isSleeping ? 0.018 : 0.12;
-    const baseWing = isSleeping ? -0.68 : isSwimming ? -0.28 : 0.18;
-    const flap = baseWing + Math.sin(t * flapSpeed) * flapAmp;
-    rig.leftWingPivot.rotation.z = flap;
-    rig.rightWingPivot.rotation.z = -flap;
-
-    // Elbow folds sleekly back when submerged/sleeping, opens full span in air/storm!
-    const targetElbowYaw = isSleeping ? 0.85 : isSwimming ? 0.62 : isFlying || stormActive ? -0.08 : 0.32;
-    const elbowLag = Math.cos(t * flapSpeed) * (isFlying || stormActive ? 0.14 : 0.03);
-    rig.leftWingElbow.rotation.y = THREE.MathUtils.damp(rig.leftWingElbow.rotation.y, -targetElbowYaw, 4, input.dt);
-    rig.rightWingElbow.rotation.y = THREE.MathUtils.damp(rig.rightWingElbow.rotation.y, targetElbowYaw, 4, input.dt);
-    rig.leftWingElbow.rotation.z = elbowLag;
-    rig.rightWingElbow.rotation.z = -elbowLag;
-
-    // Adaptive Bio-Armour, Wet Clearcoat Sheen & Predatory Evolution Feedback
-    const armorActive = state.abilities.ADAPTIVE_BIO_ARMOUR.activeRemaining > 0;
     const evoBoost = (state.evolutionTier - 1) * 0.45;
-    rig.armorMat.clearcoat = THREE.MathUtils.damp(rig.armorMat.clearcoat, isSwimming ? 0.92 : 0.48, 3, input.dt);
-    rig.crimsonChannelMat.emissiveIntensity =
-      (isSleeping ? 0.28 : 1.18) + evoBoost + (roarActive ? 1.1 : 0);
-    rig.blueChannelMat.emissiveIntensity =
-      (isSleeping ? 0.25 : 1.05) + (surgeActive ? 1.25 : 0);
-    rig.armorMat.metalness = armorActive ? 0.78 : 0.42;
-    for (let p = 0; p < rig.armorPlates.length; p++) {
-      const targetScale = (1.06 - p * 0.048) * (armorActive ? 1.1 : 1.0);
-      rig.armorPlates[p].scale.setScalar(targetScale);
+
+    if (!farLod) {
+      // Update GLSL vascular pulse uniforms
+      rig.vascularUniforms.uPulseTime.value = t;
+      rig.vascularUniforms.uRage.value = THREE.MathUtils.damp(rig.vascularUniforms.uRage.value, rageAmt, 4, input.dt);
+
+      // Body posture / breathing ribcage / swim bobbing
+      const breathFreq = isSleeping ? 0.6 : roarActive ? 3.8 : 1.7;
+      const breathAmp = isSleeping ? 0.035 : 0.055;
+      const breathPulse = Math.sin(t * breathFreq) * breathAmp;
+      rig.bodyGroup.scale.set(1.0 + breathPulse * 0.55, 1.0 + breathPulse, 1.0);
+      rig.chestCoreMesh.scale.setScalar(0.95 + Math.sin(t * (isSleeping ? 1.4 : 4.2)) * 0.14);
+      rig.chestCoreMat.emissiveIntensity = isSleeping ? 0.65 : roarActive ? 2.8 : 1.85;
+
+      const targetBodyY = isSleeping
+        ? -12 + Math.sin(t * 0.55) * 1.1
+        : isSwimming
+        ? Math.sin(t * 1.6) * 2.4
+        : Math.sin(t * 2.2) * 1.3;
+      rig.bodyGroup.position.y = THREE.MathUtils.damp(rig.bodyGroup.position.y, targetBodyY, 4, input.dt);
+
+      // S-curved Neck, Throat Glow, Gill Flaring & Crocodilian Jaw Strike Articulation
+      const targetNeckPitch = isSleeping ? 0.36 : roarActive ? -0.26 : isSwimming ? 0.15 : 0.02;
+      rig.neckGroup.rotation.x = THREE.MathUtils.damp(rig.neckGroup.rotation.x, targetNeckPitch, 4.5, input.dt);
+      rig.neckGroup.rotation.y = Math.sin(t * (isSwimming ? 2.1 : 0.9)) * (isSleeping ? 0.02 : 0.08);
+      rig.headGroup.rotation.y = -rig.neckGroup.rotation.y * 0.55;
+      rig.headGroup.rotation.x = roarActive ? -0.18 : Math.sin(t * 1.4) * 0.03;
+
+      rig.jawGroup.rotation.x = THREE.MathUtils.damp(
+        rig.jawGroup.rotation.x,
+        roarActive ? 0.58 : state.behaviorState === 'COMBAT' ? 0.26 : isSleeping ? 0.04 : 0.03,
+        7,
+        input.dt
+      );
+      rig.throatGlowMat.emissiveIntensity = roarActive ? 3.2 : state.behaviorState === 'COMBAT' ? 1.8 : 0.45;
+      rig.throatGlowMesh.scale.setScalar(roarActive ? 1.45 + Math.sin(t * 14) * 0.16 : 0.95);
+
+      const gillFlare = roarActive || surgeActive ? 0.52 + Math.sin(t * 7.0) * 0.18 : 0.08;
+      for (let g = 0; g < rig.gillFlaps.length; g++) {
+        const side = g % 2 === 0 ? -1 : 1;
+        rig.gillFlaps[g].rotation.z = -side * (0.78 + gillFlare);
+      }
+
+      // 6-Limb Tripod Walk Cycle / Swim Tuck / Flight Tuck
+      const speedMag = Math.hypot(state.vx, state.vz);
+      const strideAmp = state.realm === 'land' && speedMag > 2 ? 0.38 : isSwimming ? 0.2 : 0.06;
+      const strideFreq = state.realm === 'land' ? 3.2 : 1.8;
+      for (let i = 0; i < rig.limbs.length; i++) {
+        const phase = (i % 2 === 0 ? 0 : Math.PI) + Math.floor(i / 2) * 1.1;
+        const targetRot = isSleeping
+          ? -0.28
+          : isFlying
+          ? -0.4 + Math.sin(t * 1.5 + i) * 0.06
+          : Math.sin(t * strideFreq + phase) * strideAmp;
+        rig.limbs[i].rotation.x = THREE.MathUtils.damp(rig.limbs[i].rotation.x, targetRot, 6, input.dt);
+      }
+
+      // 14-Segment Aquatic Tail Propulsion Wave (growing amplitude toward forked fluke)
+      const tailAmp = isSleeping ? 0.024 : surgeActive ? 0.26 : isSwimming ? 0.19 : 0.095;
+      const tailFreq = surgeActive ? 4.2 : isSwimming ? 2.8 : 1.5;
+      for (let s = 0; s < rig.tailSegments.length; s++) {
+        const taper = 0.65 + (s / 13) * 0.7;
+        rig.tailSegments[s].rotation.y = Math.sin(t * tailFreq - s * 0.38) * tailAmp * taper;
+      }
+
+      // 650m Articulated Wing Shoulder + Elbow Folding Across Realms
+      const flapSpeed = stormActive ? 3.7 : isFlying ? 2.15 : isSwimming ? 0.95 : 0.45;
+      const flapAmp = stormActive ? 0.56 : isFlying ? 0.45 : isSleeping ? 0.018 : 0.12;
+      const baseWing = isSleeping ? -0.68 : isSwimming ? -0.28 : 0.18;
+      const flap = baseWing + Math.sin(t * flapSpeed) * flapAmp;
+      rig.leftWingPivot.rotation.z = flap;
+      rig.rightWingPivot.rotation.z = -flap;
+
+      // Elbow folds sleekly back when submerged/sleeping, opens full span in air/storm!
+      const targetElbowYaw = isSleeping ? 0.85 : isSwimming ? 0.62 : isFlying || stormActive ? -0.08 : 0.32;
+      const elbowLag = Math.cos(t * flapSpeed) * (isFlying || stormActive ? 0.14 : 0.03);
+      rig.leftWingElbow.rotation.y = THREE.MathUtils.damp(rig.leftWingElbow.rotation.y, -targetElbowYaw, 4, input.dt);
+      rig.rightWingElbow.rotation.y = THREE.MathUtils.damp(rig.rightWingElbow.rotation.y, targetElbowYaw, 4, input.dt);
+      rig.leftWingElbow.rotation.z = elbowLag;
+      rig.rightWingElbow.rotation.z = -elbowLag;
+
+      // Adaptive Bio-Armour, Wet Clearcoat Sheen & Predatory Evolution Feedback
+      const armorActive = state.abilities.ADAPTIVE_BIO_ARMOUR.activeRemaining > 0;
+      rig.armorMat.clearcoat = THREE.MathUtils.damp(rig.armorMat.clearcoat, isSwimming ? 0.92 : 0.48, 3, input.dt);
+      rig.crimsonChannelMat.emissiveIntensity =
+        (isSleeping ? 0.28 : 1.18) + evoBoost + (roarActive ? 1.1 : 0);
+      rig.blueChannelMat.emissiveIntensity =
+        (isSleeping ? 0.25 : 1.05) + (surgeActive ? 1.25 : 0);
+      rig.armorMat.metalness = armorActive ? 0.78 : 0.42;
+      for (let p = 0; p < rig.armorPlates.length; p++) {
+        const targetScale = (1.06 - p * 0.048) * (armorActive ? 1.1 : 1.0);
+        rig.armorPlates[p].scale.setScalar(targetScale);
+      }
     }
 
     // Enhanced 12-Ability VFX
@@ -2454,5 +2786,257 @@ export class VoraxisManager {
 
   public dispose(): void {
     this.rig.dispose();
+  }
+}
+
+interface PooledExplosionBurst {
+  sphere: THREE.Mesh;
+  ring: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+}
+
+interface PooledEnergyWave {
+  ring: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+}
+
+/**
+ * Zero-GC pooled 3D mid-air titan battle VFX mounted above Primary Dam:
+ * - Jagged 3D lightning arcs between Voraxis and Aether-Chernobog
+ * - Additive plasma explosion fireballs + shockwave blast rings
+ * - Huge concentric radial energy burst waves expanding 220m+ across the sky
+ */
+export class AerialTitanDuelVfx {
+  public readonly root = new THREE.Group();
+  private bolts: Array<{ line: THREE.Line; positions: Float32Array; mat: THREE.LineBasicMaterial; life: number }> = [];
+  private explosions: PooledExplosionBurst[] = [];
+  private waves: PooledEnergyWave[] = [];
+  private flashLight: THREE.PointLight;
+  private disposables: Array<{ dispose: () => void }> = [];
+  private boltSeed = 1;
+
+  constructor(scene: THREE.Scene) {
+    this.root.name = 'AerialTitanDuelVfx';
+
+    // 1. Jagged 3D Lightning Arcs (3 pooled lines, 18 vertices each)
+    const segCount = 18;
+    for (let b = 0; b < 3; b++) {
+      const positions = new Float32Array(segCount * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: b === 0 ? 0xe0f2fe : b === 1 ? 0xf43f5e : 0xa855f7,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const line = new THREE.Line(geo, mat);
+      line.visible = false;
+      line.frustumCulled = false;
+      this.root.add(line);
+      this.bolts.push({ line, positions, mat, life: 0 });
+      this.disposables.push(geo, mat);
+    }
+
+    // 2. Mid-Air Plasma Explosion Fireballs & Shock Rings (6 pooled)
+    const sphereGeo = new THREE.SphereGeometry(1, 16, 12);
+    const ringGeo = new THREE.TorusGeometry(1, 0.11, 8, 36);
+    ringGeo.rotateX(Math.PI / 2);
+    this.disposables.push(sphereGeo, ringGeo);
+
+    for (let i = 0; i < 6; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xfb7185 : 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xfde047 : 0x7dd3fc,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sphere = new THREE.Mesh(sphereGeo, mat);
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      sphere.visible = false;
+      ring.visible = false;
+      sphere.frustumCulled = false;
+      ring.frustumCulled = false;
+      this.root.add(sphere, ring);
+      this.explosions.push({ sphere, ring, mat, ringMat, life: 0, maxLife: 1.0, maxRadius: 42 });
+      this.disposables.push(mat, ringMat);
+    }
+
+    // 3. Huge Radial Energy Burst Waves (6 pooled colossal shockwave rings)
+    const waveGeo = new THREE.TorusGeometry(1, 0.055, 10, 48);
+    waveGeo.rotateX(Math.PI / 2);
+    this.disposables.push(waveGeo);
+
+    const waveColors = [0xf43f5e, 0x38bdf8, 0xa855f7, 0xfb7185, 0x22d3ee, 0xfde047];
+    for (let w = 0; w < 6; w++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: waveColors[w % waveColors.length],
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(waveGeo, mat);
+      ring.visible = false;
+      ring.frustumCulled = false;
+      this.root.add(ring);
+      this.waves.push({ ring, mat, life: 0, maxLife: 1.8, maxRadius: 190 });
+      this.disposables.push(mat);
+    }
+
+    this.flashLight = new THREE.PointLight(0xe0f2fe, 0, 1200, 1.0);
+    this.flashLight.position.set(-10, 158, -390);
+    this.root.add(this.flashLight);
+
+    scene.add(this.root);
+  }
+
+  public triggerBurst(
+    ev: VoraxisDuelBurstEvent,
+    voraxisPos: { x: number; y: number; z: number },
+    chernobogPos: { x: number; y: number; z: number }
+  ): void {
+    // Spawn 2..3 jagged lightning arcs spanning Voraxis <-> Chernobog + sky strike
+    const boltCount = ev.kind === 'cataclysm_overpower' ? 3 : ev.kind === 'clash_lightning' ? 3 : 2;
+    for (let b = 0; b < boltCount; b++) {
+      const slot = this.bolts[b];
+      slot.life = ev.kind === 'cataclysm_overpower' ? 0.85 : 0.55;
+      slot.line.visible = true;
+      slot.mat.opacity = 1.0;
+
+      const ax = b === 2 ? ev.x : voraxisPos.x;
+      const ay = b === 2 ? ev.y + 145 : voraxisPos.y + 52;
+      const az = b === 2 ? ev.z : voraxisPos.z;
+      const bx = chernobogPos.x;
+      const by = chernobogPos.y + 38;
+      const bz = chernobogPos.z;
+
+      const nVerts = slot.positions.length / 3;
+      for (let v = 0; v < nVerts; v++) {
+        const u = v / (nVerts - 1);
+        const taper = Math.sin(u * Math.PI);
+        this.boltSeed = (this.boltSeed * 1664525 + 1013904223) >>> 0;
+        const rx = ((this.boltSeed & 0xff) / 255 - 0.5) * 28 * taper;
+        const ry = (((this.boltSeed >>> 8) & 0xff) / 255 - 0.5) * 24 * taper;
+        const rz = (((this.boltSeed >>> 16) & 0xff) / 255 - 0.5) * 28 * taper;
+        slot.positions[v * 3] = ax + (bx - ax) * u + rx;
+        slot.positions[v * 3 + 1] = ay + (by - ay) * u + ry;
+        slot.positions[v * 3 + 2] = az + (bz - az) * u + rz;
+      }
+      (slot.line.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // Spawn explosion fireball(s)
+    const expCount = ev.kind === 'cataclysm_overpower' ? 3 : ev.kind === 'explosion' ? 2 : 1;
+    let spawnedExp = 0;
+    for (let i = 0; i < this.explosions.length && spawnedExp < expCount; i++) {
+      const slot = this.explosions[i];
+      if (slot.life <= 0) {
+        const spread = spawnedExp * 18;
+        slot.maxLife = ev.kind === 'cataclysm_overpower' ? 1.45 : 1.05;
+        slot.life = slot.maxLife;
+        slot.maxRadius = (ev.kind === 'cataclysm_overpower' ? 68 : 42) * ev.intensity;
+        slot.sphere.position.set(ev.x + (spawnedExp - 0.5) * spread, ev.y + spawnedExp * 6, ev.z);
+        slot.ring.position.copy(slot.sphere.position);
+        slot.ring.rotation.set(0.22 * spawnedExp, spawnedExp * 0.9, -0.18 * spawnedExp);
+        slot.sphere.scale.setScalar(4);
+        slot.ring.scale.setScalar(6);
+        slot.sphere.visible = true;
+        slot.ring.visible = true;
+        spawnedExp++;
+      }
+    }
+
+    // Spawn huge radial energy burst waves (expanding up to 240m+ diameter!)
+    const waveCount = ev.kind === 'cataclysm_overpower' ? 4 : 2;
+    let spawnedWave = 0;
+    for (let w = 0; w < this.waves.length && spawnedWave < waveCount; w++) {
+      const slot = this.waves[w];
+      if (slot.life <= 0) {
+        slot.maxLife = ev.kind === 'cataclysm_overpower' ? 2.4 : 1.75;
+        slot.life = slot.maxLife;
+        slot.maxRadius = ev.kind === 'cataclysm_overpower' ? 245 : 175;
+        slot.ring.position.set(ev.x, ev.y, ev.z);
+        slot.ring.rotation.set((w % 3 - 1) * 0.28, w * 0.7, (spawnedWave % 2 === 0 ? 1 : -1) * 0.22);
+        slot.ring.scale.setScalar(8);
+        slot.ring.visible = true;
+        spawnedWave++;
+      }
+    }
+
+    this.flashLight.position.set(ev.x, ev.y + 12, ev.z);
+    this.flashLight.color.setHex(
+      ev.kind === 'clash_lightning' ? 0xbae6fd : ev.kind === 'cataclysm_overpower' ? 0xf43f5e : 0xfb923c
+    );
+    this.flashLight.intensity = 16.0 * ev.intensity;
+  }
+
+  public update(dt: number): void {
+    this.flashLight.intensity = Math.max(0, this.flashLight.intensity - dt * 26.0);
+
+    for (let b = 0; b < this.bolts.length; b++) {
+      const slot = this.bolts[b];
+      if (slot.life > 0) {
+        slot.life = Math.max(0, slot.life - dt);
+        slot.mat.opacity = Math.min(1, slot.life * 2.2);
+        if (slot.life <= 0) slot.line.visible = false;
+      }
+    }
+
+    for (let i = 0; i < this.explosions.length; i++) {
+      const e = this.explosions[i];
+      if (e.life > 0) {
+        e.life = Math.max(0, e.life - dt);
+        const prog = 1.0 - e.life / e.maxLife;
+        const sScale = THREE.MathUtils.lerp(5, e.maxRadius * 0.68, Math.pow(prog, 0.55));
+        const rScale = THREE.MathUtils.lerp(8, e.maxRadius * 1.45, Math.pow(prog, 0.7));
+        e.sphere.scale.setScalar(sScale);
+        e.ring.scale.setScalar(rScale);
+        e.mat.opacity = Math.max(0, (1.0 - prog) * 0.85);
+        e.ringMat.opacity = Math.max(0, (1.0 - prog) * 0.92);
+        if (e.life <= 0) {
+          e.sphere.visible = false;
+          e.ring.visible = false;
+        }
+      }
+    }
+
+    for (let w = 0; w < this.waves.length; w++) {
+      const wv = this.waves[w];
+      if (wv.life > 0) {
+        wv.life = Math.max(0, wv.life - dt);
+        const prog = 1.0 - wv.life / wv.maxLife;
+        const sc = THREE.MathUtils.lerp(12, wv.maxRadius, Math.pow(prog, 0.78));
+        wv.ring.scale.setScalar(sc);
+        wv.mat.opacity = Math.max(0, (1.0 - prog) * 0.92);
+        if (wv.life <= 0) {
+          wv.ring.visible = false;
+        }
+      }
+    }
+  }
+
+  public dispose(): void {
+    this.root.parent?.remove(this.root);
+    for (let i = 0; i < this.disposables.length; i++) {
+      this.disposables[i].dispose();
+    }
+    this.disposables.length = 0;
   }
 }

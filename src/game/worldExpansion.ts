@@ -16,6 +16,7 @@ import {
   RampZone,
   WallBox,
 } from './worldBuilder';
+import { CobraHelicopterRig, createCobraHelicopter } from './entities';
 
 export interface LadderVolume {
   id: string;
@@ -122,6 +123,7 @@ export interface WorldExpansionRefs {
   fireClusters: FireVisualCluster[];
   underwaterLeaks: UnderwaterLeakVisual[];
   hologramMaterials: THREE.ShaderMaterial[];
+  cobraPrimaryRig: CobraHelicopterRig;
 }
 
 export interface ExpansionMaterials {
@@ -362,9 +364,27 @@ export function buildWorldExpansion(
   // =========================================================
   // 2. NATURAL LAKE, COLOSSAL PRIMARY DAM & OUTLET GORGE
   // =========================================================
-  // Natural / Deep Lake Water Sheet upstream of the Primary Dam (X=-316..316, Z=-1062..-426.2, flush with dam batter)
+  // Natural / Deep Lake Water Sheet upstream of the Primary Dam (X=-316..316, Z=-1062..-426.2, flush with dam batter & Vortarix Island straits)
+  // Cut out the Rift Tunnel roof slot (Z <= -905, |X + 10| < 58) so lake water never overhangs inside the enclosed Rift Tunnel!
   const upperCatchWaterGeo = new THREE.PlaneGeometry(632, 635.8, 72, 76);
   upperCatchWaterGeo.rotateX(-Math.PI / 2);
+  if (upperCatchWaterGeo.index) {
+    const wp = upperCatchWaterGeo.attributes.position;
+    const srcIdx = upperCatchWaterGeo.index.array;
+    const trimmedIdx: number[] = [];
+    for (let t = 0; t < srcIdx.length; t += 3) {
+      const i0 = srcIdx[t];
+      const i1 = srcIdx[t + 1];
+      const i2 = srcIdx[t + 2];
+      const cx = (wp.getX(i0) + wp.getX(i1) + wp.getX(i2)) / 3;
+      const cz = (wp.getZ(i0) + wp.getZ(i1) + wp.getZ(i2)) / 3 - 744.1;
+      const inRiftSlot = cz < -905 && Math.abs(cx + 10) < 58;
+      if (!inRiftSlot) {
+        trimmedIdx.push(i0, i1, i2);
+      }
+    }
+    upperCatchWaterGeo.setIndex(trimmedIdx);
+  }
   const upperCatchmentWater = new THREE.Mesh(upperCatchWaterGeo, waterMaterial);
   upperCatchmentWater.position.set(0, 98.0, -744.1);
   upperCatchmentWater.receiveShadow = true;
@@ -372,12 +392,12 @@ export function buildWorldExpansion(
   scene.add(upperCatchmentWater);
   dynamicObjects.push(upperCatchmentWater);
 
-  // Northern Catchment Feeding Waterfall Mesh at expanded Deep Lake northern gorge (behind Vortarix Island)
+  // Northern Catchment Feeding Waterfall Mesh on the western mountain wall clear of Vortarix Island and the Rift Tunnel portal
   const catchmentFall = new THREE.Mesh(
-    new THREE.PlaneGeometry(46, 46, 8, 12),
+    new THREE.PlaneGeometry(38, 46, 8, 12),
     jetMat
   );
-  catchmentFall.position.set(-12, 118, -1056);
+  catchmentFall.position.set(-148, 118, -1042);
   catchmentFall.rotation.x = 0.24;
   scene.add(catchmentFall);
 
@@ -1632,6 +1652,115 @@ export function buildWorldExpansion(
   wingRoofStair.rotation.z = -Math.atan2(3.8, 5.0);
   scene.add(wingRoofStair);
   ramps.push({ minX: 16.0, maxX: 21.0, minZ: -391.8, maxZ: -388.2, axis: 'x', startY: 98.2, endY: 94.4, name: 'Primary Wing-Powerhouse Roof Stairs' });
+
+  // Grounded East Exterior Access Deck (Y=88.0, X=55.5..59.5, Z=-384.0..-372.5) + Steel Stairway up to Primary Dam Helipad (Y=94.4)
+  addStaticBox(4.0, 1.2, 11.5, 57.5, 87.4, -378.25, cleanConcreteMat, true);
+  {
+    const stairPierY = getTerrainHeight ? getTerrainHeight(57.5, -374.0) : 58.0;
+    const stairPierH = Math.max(4.0, 86.8 - (stairPierY - 1.5));
+    addStaticBox(2.0, stairPierH, 2.0, 57.5, (stairPierY - 1.5) + stairPierH / 2, -374.0, damConcreteMat, true);
+  }
+  floors.push(
+    { minX: 55.5, maxX: 59.5, minZ: -384.5, maxZ: -372.5, y: 88.0, name: 'Primary Helipad Stairway Deck' },
+    { minX: 55.2, maxX: 59.2, minZ: -386.0, maxZ: -383.2, y: 94.4, name: 'Primary Helipad Stair Landing' }
+  );
+  addStaticBox(3.8, 0.5, 2.6, 57.3, 94.15, -384.6, steelMat, true);
+  const helipadStairLen = Math.hypot(10.0, 6.4);
+  const helipadStairRamp = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.35, helipadStairLen), steelMat);
+  helipadStairRamp.position.set(57.35, 91.2, -378.5);
+  helipadStairRamp.rotation.x = Math.atan2(6.4, 10.0);
+  scene.add(helipadStairRamp);
+  for (const sx of [55.85, 58.85]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, helipadStairLen), darkSteelMat);
+    rail.position.set(sx, 91.75, -378.5);
+    rail.rotation.x = Math.atan2(6.4, 10.0);
+    scene.add(rail);
+  }
+  ramps.push({
+    minX: 55.5,
+    maxX: 59.2,
+    minZ: -383.5,
+    maxZ: -373.5,
+    axis: 'z',
+    startY: 94.4,
+    endY: 88.0,
+    name: 'Primary Helipad Access Stairs',
+  });
+  addSign(['HELIPAD STAIRS ↑', 'AH-1Z COBRA DECK'], 3.6, 1.0, 57.5, 90.2, -373.2, Math.PI, '#050a14', '#22d3ee');
+
+  // PRIMARY DAM HELIPAD & ARMED AH-1Z COBRA GUNSHIP (East Wing Roof: X=38.0, Y=94.4, Z=-384.25)
+  const primPadMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.72, metalness: 0.25 });
+  const primCyanMarkMat = new THREE.MeshStandardMaterial({
+    color: 0x06b6d4,
+    emissive: 0x0891b2,
+    emissiveIntensity: 0.55,
+    roughness: 0.35,
+    metalness: 0.45,
+  });
+  const primPadDeck = new THREE.Mesh(new THREE.BoxGeometry(15.6, 0.06, 15.6), primPadMat);
+  primPadDeck.position.set(38.0, 94.43, -384.25);
+  primPadDeck.receiveShadow = true;
+  scene.add(primPadDeck);
+  const primPadRing = new THREE.Mesh(new THREE.RingGeometry(5.5, 6.1, 32), primCyanMarkMat);
+  primPadRing.rotation.x = -Math.PI / 2;
+  primPadRing.position.set(38.0, 94.465, -384.25);
+  scene.add(primPadRing);
+  for (const [hx, hw, hd] of [
+    [35.6, 0.55, 4.4],
+    [40.4, 0.55, 4.4],
+    [38.0, 4.8, 0.55],
+  ] as Array<[number, number, number]>) {
+    const hMark = new THREE.Mesh(new THREE.BoxGeometry(hw, 0.02, hd), primCyanMarkMat);
+    hMark.position.set(hx, 94.47, -384.25);
+    scene.add(hMark);
+  }
+  for (const [bx, bz] of [
+    [30.8, -391.45],
+    [45.2, -391.45],
+    [30.8, -377.05],
+    [45.2, -377.05],
+  ] as Array<[number, number]>) {
+    addStaticBox(0.32, 0.45, 0.32, bx, 94.63, bz, darkSteelMat, false, false);
+    addStaticBox(0.24, 0.14, 0.24, bx, 94.92, bz, cyanCoreMat, false, false);
+  }
+  // Windsock mast & ordnance supply rack on Primary East Wing Roof perimeter
+  addStaticBox(0.14, 3.2, 0.14, 47.4, 96.0, -392.8, steelMat, false, false);
+  const primWindsock = new THREE.Mesh(
+    new THREE.ConeGeometry(0.28, 1.35, 8),
+    new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 })
+  );
+  primWindsock.rotation.z = -Math.PI / 2 + 0.18;
+  primWindsock.position.set(48.0, 97.35, -392.8);
+  scene.add(primWindsock);
+  addStaticBox(2.2, 1.05, 1.15, 28.6, 94.93, -375.8, darkSteelMat, true);
+  addStaticBox(1.9, 0.18, 0.9, 28.6, 95.54, -375.8, primCyanMarkMat, false, false);
+  addSign(['PRIMARY DAM HELIPAD', 'AH-1Z COBRA · 20MM + RPG'], 4.2, 1.05, 28.6, 96.8, -375.8, 0, '#050a14', '#22d3ee');
+
+  const cobraPrimaryRig = createCobraHelicopter('primary');
+  cobraPrimaryRig.group.position.set(38.0, 94.4, -384.25);
+  cobraPrimaryRig.group.rotation.y = Math.PI * 0.75;
+  scene.add(cobraPrimaryRig.group);
+  dynamicObjects.push(cobraPrimaryRig.group);
+  interactives.push(
+    {
+      id: 'board_cobra_primary',
+      label: 'AH-1Z Cobra Gunship (Primary Dam)',
+      actionText: 'Pilot Primary AH-1Z Cobra (20mm Gun · 7-Tube RPGs · Winch)',
+      type: 'vehicle',
+      extraId: 'cobra_primary',
+      position: new THREE.Vector3(38.0, 95.4, -384.25),
+      radius: 5.8,
+    },
+    {
+      id: 'inspect_cobra_primary',
+      label: 'Primary Cobra Cockpit Canopy',
+      actionText: 'Open/Close Primary Cobra Canopy & Inspect Dual Cockpit',
+      type: 'cobra_canopy',
+      extraId: 'cobra_primary',
+      position: new THREE.Vector3(35.6, 95.3, -382.2),
+      radius: 4.8,
+    }
+  );
 
   // Lobby Perimeter Walls:
   // North wall = Control Room South wall at Z=-396 (X=36..51) + short stub X=51..55.5 at Z=-396
@@ -2936,5 +3065,6 @@ export function buildWorldExpansion(
     underwaterLeaks,
     hologramMaterials,
     nappeUniforms,
+    cobraPrimaryRig,
   };
 }

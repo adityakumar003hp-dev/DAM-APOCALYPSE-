@@ -6,6 +6,21 @@ import {
   OceanHabitatSpec,
 } from './marineCatalog';
 import { createReservoirWaterMaterial, WaterUniforms } from './materials';
+import {
+  buildBranchingCoralGeometry,
+  buildKelpFrondGeometry,
+  buildSeagrassTuftGeometry,
+  buildStarfishGeometry,
+  buildTubeSpongeGeometry,
+  buildUrchinGeometry,
+} from './benthicEcosystem';
+import {
+  AquaticStrikeVfxPool,
+  CreatureCombatProfile,
+  CreatureStrikeEvent,
+  getOceanCreatureCombatProfile,
+} from './creatureCombatProfiles';
+import type { TextureLibrary } from './textures';
 import { OceanEcosystemTelemetry, OceanHabitatId } from './types';
 
 export const OCEAN_COASTAL_BARRIER_Z_MIN = 432;
@@ -89,6 +104,10 @@ interface OceanHeroCreature {
   pos: THREE.Vector3;
   yaw: number;
   verticalBob: number;
+  combatProfile?: CreatureCombatProfile;
+  combatState: 'patrol' | 'stalk' | 'telegraph' | 'strike' | 'recover';
+  combatTimer: number;
+  strikeCooldown: number;
 }
 
 interface OceanSchoolAgent {
@@ -106,11 +125,14 @@ const _oPos = new THREE.Vector3();
 const _oDir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _lookMat = new THREE.Matrix4();
+const _oKnock = new THREE.Vector3();
 
 export class OceanEcosystem {
   public readonly root = new THREE.Group();
   public readonly oceanWaterMesh: THREE.Mesh;
   public readonly oceanWaterUniforms: WaterUniforms;
+  public readonly lastStrikeEvents: CreatureStrikeEvent[] = [];
+  private vfxPool: AquaticStrikeVfxPool;
   private disposables: Array<{ dispose: () => void }> = [];
   private heroCreatures: OceanHeroCreature[] = [];
   private schoolInst: THREE.InstancedMesh;
@@ -122,7 +144,12 @@ export class OceanEcosystem {
   private frameTick = 0;
   private activeHabitat: OceanHabitatSpec = OCEAN_HABITATS[0];
 
-  constructor(scene: THREE.Scene, cubeEnvMap: THREE.Texture | null = null) {
+  constructor(
+    scene: THREE.Scene,
+    cubeEnvMap: THREE.Texture | null = null,
+    textures?: TextureLibrary
+  ) {
+    this.vfxPool = new AquaticStrikeVfxPool(scene, 10);
     // Safety assertion at runtime: Ocean species catalog strictly excludes freshwater giants & fantasy monsters
     for (const sp of OCEAN_SPECIES_CATALOG) {
       const lower = sp.commonName.toLowerCase();
@@ -133,16 +160,17 @@ export class OceanEcosystem {
       }
     }
 
-    // 1. Dry Coastal Headland Barrier + Ocean Seabed Terrain (Z = 425..1025)
+    // 1. Dry Coastal Headland Barrier + Ocean Sand & Gravel Seabed Terrain (Z = 425..1025)
     const bedGeo = new THREE.PlaneGeometry(760, 600, 96, 84);
     bedGeo.rotateX(-Math.PI / 2);
     const pos = bedGeo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const cSand = new THREE.Color(0xc2b280);
+    const cSand = new THREE.Color(0xd9c796);
+    const cShellGravel = new THREE.Color(0xa69676);
     const cCoastalGrass = new THREE.Color(0x3f6236);
-    const cCoralSand = new THREE.Color(0x7c8a6c);
-    const cDeepBasalt = new THREE.Color(0x1e293b);
-    const cAbyss = new THREE.Color(0x090f1a);
+    const cCoralSand = new THREE.Color(0xb8ad86);
+    const cDeepBasaltSand = new THREE.Color(0x30363b);
+    const cAbyss = new THREE.Color(0x141a21);
     const tmpCol = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -150,15 +178,16 @@ export class OceanEcosystem {
       const wz = pos.getZ(i) + 725;
       const h = getOceanSeabedHeight(wx, wz);
       pos.setY(i, h);
+      const gravelNoise = Math.sin(wx * 0.17 + Math.cos(wz * 0.14) * 1.6) * 0.5 + 0.5;
 
       if (h > 1.0) {
         tmpCol.copy(cSand).lerp(cCoastalGrass, THREE.MathUtils.clamp((h - 1.5) / 6.0, 0, 1));
       } else if (h > -14) {
-        tmpCol.copy(cSand).lerp(cCoralSand, THREE.MathUtils.clamp((-h - 2) / 12, 0, 1));
+        tmpCol.copy(cSand).lerp(cShellGravel, gravelNoise * 0.55).lerp(cCoralSand, THREE.MathUtils.clamp((-h - 2) / 12, 0, 0.5));
       } else if (h > -48) {
-        tmpCol.copy(cCoralSand).lerp(cDeepBasalt, THREE.MathUtils.clamp((-h - 14) / 34, 0, 1));
+        tmpCol.copy(cCoralSand).lerp(cDeepBasaltSand, THREE.MathUtils.clamp((-h - 14) / 34, 0, 1));
       } else {
-        tmpCol.copy(cDeepBasalt).lerp(cAbyss, THREE.MathUtils.clamp((-h - 48) / 38, 0, 1));
+        tmpCol.copy(cDeepBasaltSand).lerp(cAbyss, THREE.MathUtils.clamp((-h - 48) / 38, 0, 1));
       }
       colors[i * 3] = tmpCol.r;
       colors[i * 3 + 1] = tmpCol.g;
@@ -167,9 +196,39 @@ export class OceanEcosystem {
     bedGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     bedGeo.computeVertexNormals();
 
+    // Node-safe procedural sand/gravel DataTexture fallback when TextureLibrary is omitted in unit tests
+    let fallbackBedMap: THREE.DataTexture | null = null;
+    if (!textures) {
+      const sz = 64;
+      const data = new Uint8Array(sz * sz * 4);
+      for (let y = 0; y < sz; y++) {
+        for (let x = 0; x < sz; x++) {
+          const rip = Math.sin((x / sz) * Math.PI * 12) * 0.5 + 0.5;
+          const g = Math.abs(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
+          const lum = Math.floor(175 + rip * 35 + g * 35);
+          const idx = (y * sz + x) * 4;
+          data[idx] = Math.min(255, lum);
+          data[idx + 1] = Math.min(255, Math.floor(lum * 0.94));
+          data[idx + 2] = Math.min(255, Math.floor(lum * 0.8));
+          data[idx + 3] = 255;
+        }
+      }
+      fallbackBedMap = new THREE.DataTexture(data, sz, sz, THREE.RGBAFormat);
+      fallbackBedMap.colorSpace = THREE.SRGBColorSpace;
+      fallbackBedMap.wrapS = THREE.RepeatWrapping;
+      fallbackBedMap.wrapT = THREE.RepeatWrapping;
+      fallbackBedMap.repeat.set(22, 18);
+      fallbackBedMap.needsUpdate = true;
+      this.disposables.push(fallbackBedMap);
+    }
+
     const bedMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.92,
+      map: textures?.sandGravel.map ?? fallbackBedMap,
+      normalMap: textures?.sandGravel.normalMap ?? null,
+      normalScale: new THREE.Vector2(1.4, 1.4),
+      roughnessMap: textures?.sandGravel.roughnessMap ?? null,
+      roughness: 0.88,
       metalness: 0.04,
     });
     const bedMesh = new THREE.Mesh(bedGeo, bedMat);
@@ -240,21 +299,23 @@ export class OceanEcosystem {
   }
 
   private buildMarineHabitats(): void {
-    // A. Tropical Coral Reef Formations (-75, 565)
-    const coralGeo = new THREE.DodecahedronGeometry(1.15, 1);
-    const coralMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 });
-    const coralInst = new THREE.InstancedMesh(coralGeo, coralMat, 64);
+    // A. Tropical Coral Reef Branching Staghorn & Brain Mounds (-75, 565) & Rocky Reef (85, 575)
+    const coralGeo = buildBranchingCoralGeometry();
+    const coralMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+    const coralInst = new THREE.InstancedMesh(coralGeo, coralMat, 110);
     const col = new THREE.Color();
     const coralPalette = [0xf43f5e, 0xfb923c, 0xa855f7, 0xec4899, 0x2dd4bf, 0xfacc15];
-    for (let i = 0; i < 64; i++) {
-      const a = (i / 64) * Math.PI * 10;
-      const rad = 4 + (i % 12) * 3.1;
-      const cx = -75 + Math.cos(a) * rad;
-      const cz = 565 + Math.sin(a) * rad;
+    for (let i = 0; i < 110; i++) {
+      const rockySite = i >= 72;
+      const a = (i / 72) * Math.PI * 10;
+      const rad = 4 + (i % 14) * 3.1;
+      const cx = (rockySite ? 82 : -75) + Math.cos(a) * rad;
+      const cz = (rockySite ? 576 : 565) + Math.sin(a) * rad;
       const cy = getOceanSeabedHeight(cx, cz);
-      _dummy.position.set(cx, cy + 0.65, cz);
-      _dummy.rotation.set((i % 3) * 0.3, a, (i % 2) * 0.25);
-      _dummy.scale.set(0.8 + (i % 4) * 0.45, 0.9 + (i % 5) * 0.55, 0.8 + (i % 3) * 0.4);
+      _dummy.position.set(cx, cy - 0.05, cz);
+      _dummy.rotation.set((i % 3) * 0.14, a, (i % 2) * 0.14);
+      const s = 0.8 + (i % 4) * 0.42;
+      _dummy.scale.set(s, s * (0.9 + (i % 4) * 0.35), s);
       _dummy.updateMatrix();
       coralInst.setMatrixAt(i, _dummy.matrix);
       col.setHex(coralPalette[i % coralPalette.length]);
@@ -264,26 +325,123 @@ export class OceanEcosystem {
     this.root.add(coralInst);
     this.disposables.push(coralGeo, coralMat);
 
-    // B. Kelp Forest (175, 625) + Seagrass Meadow (-195, 610)
-    const kelpGeo = new THREE.CylinderGeometry(0.14, 0.24, 9.5, 5);
-    kelpGeo.translate(0, 4.75, 0);
-    this.kelpMat = new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.65 });
-    this.kelpInst = new THREE.InstancedMesh(kelpGeo, this.kelpMat, 96);
+    // B. Kelp Forest Fronds (175, 625) + Sculpted Seagrass Meadow Ribbons (-195, 610)
+    const kelpGeo = buildKelpFrondGeometry();
+    this.kelpMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.6,
+      side: THREE.DoubleSide,
+    });
+    this.kelpInst = new THREE.InstancedMesh(kelpGeo, this.kelpMat, 128);
     this.kelpInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < 96; i++) {
-      const isGrass = i >= 56;
-      const cx = (isGrass ? -195 : 175) + Math.cos(i * 1.9) * (isGrass ? 34 : 28);
-      const cz = (isGrass ? 610 : 625) + Math.sin(i * 2.3) * (isGrass ? 30 : 28);
+    for (let i = 0; i < 128; i++) {
+      const isGrass = i >= 72;
+      const cx = (isGrass ? -195 : 175) + Math.cos(i * 1.9) * (isGrass ? 38 : 32);
+      const cz = (isGrass ? 610 : 625) + Math.sin(i * 2.3) * (isGrass ? 34 : 32);
       const cy = getOceanSeabedHeight(cx, cz);
-      _dummy.position.set(cx, cy, cz);
+      _dummy.position.set(cx, cy - 0.1, cz);
       _dummy.rotation.set(0, i * 0.7, 0);
-      _dummy.scale.set(isGrass ? 0.6 : 1.0, isGrass ? 0.28 : 0.75 + (i % 4) * 0.22, isGrass ? 0.6 : 1.0);
+      _dummy.scale.set(isGrass ? 0.75 : 1.1, isGrass ? 0.32 : 0.85 + (i % 4) * 0.25, isGrass ? 0.75 : 1.1);
       _dummy.updateMatrix();
       this.kelpInst.setMatrixAt(i, _dummy.matrix);
       this.kelpBaseMatrices.push(_dummy.matrix.clone());
+      col.setHex(isGrass ? 0x2e8b57 : 0x3f6212);
+      this.kelpInst.setColorAt(i, col);
     }
+    if (this.kelpInst.instanceColor) this.kelpInst.instanceColor.needsUpdate = true;
     this.root.add(this.kelpInst);
     this.disposables.push(kelpGeo, this.kelpMat);
+
+    const grassGeo = buildSeagrassTuftGeometry();
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.64,
+      side: THREE.DoubleSide,
+    });
+    const oceanGrassInst = new THREE.InstancedMesh(grassGeo, grassMat, 160);
+    for (let i = 0; i < 160; i++) {
+      const shallow = i < 70;
+      const gx = (shallow ? -140 : -195) + Math.cos(i * 2.1) * 44;
+      const gz = (shallow ? 525 : 610) + Math.sin(i * 1.7) * 40;
+      const gy = getOceanSeabedHeight(gx, gz);
+      _dummy.position.set(gx, gy - 0.06, gz);
+      _dummy.rotation.set(0, i * 1.1, 0);
+      _dummy.scale.setScalar(0.8 + (i % 4) * 0.22);
+      _dummy.updateMatrix();
+      oceanGrassInst.setMatrixAt(i, _dummy.matrix);
+      col.setHex(i % 2 === 0 ? 0x228b22 : 0x3b8c57);
+      oceanGrassInst.setColorAt(i, col);
+    }
+    if (oceanGrassInst.instanceColor) oceanGrassInst.instanceColor.needsUpdate = true;
+    this.root.add(oceanGrassInst);
+    this.disposables.push(grassGeo, grassMat);
+
+    // B2. Ocean Seabed Gravel Cobbles, Shell-Grit Clusters, Tube Sponges, Starfish, Sea Urchins & Clams
+    const cobbleGeo = new THREE.DodecahedronGeometry(0.46, 1);
+    cobbleGeo.scale(1.3, 0.55, 1.0);
+    const cobbleMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+    const cobbleInst = new THREE.InstancedMesh(cobbleGeo, cobbleMat, 220);
+    const cobblePalette = [0xc2b280, 0x9c8e72, 0x7a7164, 0xd6ccb6];
+    for (let i = 0; i < 220; i++) {
+      const hab = OCEAN_HABITATS[i % OCEAN_HABITATS.length];
+      const ang = i * 2.3999;
+      const rad = 5 + (i % 15) * 3.2;
+      const x = hab.center[0] + Math.cos(ang) * rad;
+      const z = Math.max(OCEAN_Z_MIN + 4, hab.center[2] + Math.sin(ang) * rad);
+      const y = getOceanSeabedHeight(x, z);
+      _dummy.position.set(x, y + 0.04, z);
+      _dummy.rotation.set((i % 3) * 0.14, ang, 0);
+      const s = 0.65 + (i % 5) * 0.35;
+      _dummy.scale.set(s, s * 0.7, s);
+      _dummy.updateMatrix();
+      cobbleInst.setMatrixAt(i, _dummy.matrix);
+      col.setHex(cobblePalette[i % cobblePalette.length]);
+      cobbleInst.setColorAt(i, col);
+    }
+    if (cobbleInst.instanceColor) cobbleInst.instanceColor.needsUpdate = true;
+    this.root.add(cobbleInst);
+    this.disposables.push(cobbleGeo, cobbleMat);
+
+    const spongeGeo = buildTubeSpongeGeometry();
+    const spongeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
+    const spongeInst = new THREE.InstancedMesh(spongeGeo, spongeMat, 72);
+    const starGeo = buildStarfishGeometry();
+    const starMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65 });
+    const starInst = new THREE.InstancedMesh(starGeo, starMat, 72);
+    const urchinGeo = buildUrchinGeometry();
+    const urchinMat = new THREE.MeshStandardMaterial({ color: 0x3b0764, roughness: 0.5 });
+    const urchinInst = new THREE.InstancedMesh(urchinGeo, urchinMat, 72);
+    for (let i = 0; i < 72; i++) {
+      const hab = OCEAN_HABITATS[i % 7];
+      const ang = i * 1.95;
+      const rad = 4 + (i % 10) * 2.8;
+      const x = hab.center[0] + Math.cos(ang) * rad;
+      const z = Math.max(OCEAN_Z_MIN + 4, hab.center[2] + Math.sin(ang) * rad);
+      const y = getOceanSeabedHeight(x, z);
+      _dummy.position.set(x, y + 0.03, z);
+      _dummy.rotation.set(0, ang, 0);
+      _dummy.scale.setScalar(0.85 + (i % 3) * 0.25);
+      _dummy.updateMatrix();
+      spongeInst.setMatrixAt(i, _dummy.matrix);
+      col.setHex(i % 2 === 0 ? 0xf59e0b : 0xec4899);
+      spongeInst.setColorAt(i, col);
+
+      _dummy.position.set(x + 1.2, y + 0.04, z - 0.8);
+      _dummy.scale.setScalar(0.9 + (i % 4) * 0.22);
+      _dummy.updateMatrix();
+      starInst.setMatrixAt(i, _dummy.matrix);
+      col.setHex(i % 2 === 0 ? 0xef4444 : 0xf97316);
+      starInst.setColorAt(i, col);
+
+      _dummy.position.set(x - 1.1, y + 0.03, z + 0.9);
+      _dummy.scale.setScalar(0.9);
+      _dummy.updateMatrix();
+      urchinInst.setMatrixAt(i, _dummy.matrix);
+    }
+    if (spongeInst.instanceColor) spongeInst.instanceColor.needsUpdate = true;
+    if (starInst.instanceColor) starInst.instanceColor.needsUpdate = true;
+    this.root.add(spongeInst, starInst, urchinInst);
+    this.disposables.push(spongeGeo, spongeMat, starGeo, starMat, urchinGeo, urchinMat);
 
     // C. Marine Underwater Caves (155, -24, 735)
     const caveMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.92 });
@@ -400,6 +558,10 @@ export class OceanEcosystem {
       pos: new THREE.Vector3(home[0], home[1], home[2]),
       yaw: 0,
       verticalBob: category === 'Marine Mammal' ? 2.2 : 1.0,
+      combatProfile: getOceanCreatureCombatProfile(name),
+      combatState: 'patrol',
+      combatTimer: 0,
+      strikeCooldown: 0,
     });
   }
 
@@ -435,18 +597,45 @@ export class OceanEcosystem {
     dt: number,
     elapsed: number,
     observerPos: THREE.Vector3,
-    mobileMode: boolean
+    mobileMode: boolean,
+    chernobogAwakened = false,
+    chernobogPos?: { x: number; y: number; z: number },
+    secondaryObserverPos: THREE.Vector3 | null = null,
+    lodScale = 1
   ): void {
+    this.lastStrikeEvents.length = 0;
+    const camInOcean = observerPos.z >= -220;
+    const pipInOcean = secondaryObserverPos !== null && secondaryObserverPos.z >= -220;
+    const oceanVisible = camInOcean || pipInOcean;
+    this.root.visible = oceanVisible;
+    if (!oceanVisible) {
+      this.vfxPool.update(dt);
+      return;
+    }
+
+    const activeObs =
+      pipInOcean && (!camInOcean || secondaryObserverPos!.z > observerPos.z)
+        ? secondaryObserverPos!
+        : observerPos;
+
     this.frameTick++;
     this.oceanWaterUniforms.uTime.value = elapsed;
     this.oceanWaterUniforms.uMobileMode.value = mobileMode ? 1.0 : 0.0;
 
-    if (observerPos.z >= OCEAN_Z_MIN - 20) {
-      this.activeHabitat = getOceanHabitatAt(observerPos.x, observerPos.y, observerPos.z);
+    if (activeObs.z >= OCEAN_Z_MIN - 20) {
+      this.activeHabitat = getOceanHabitatAt(activeObs.x, activeObs.y, activeObs.z);
     }
 
+    // Skip underwater kelp, fish-school, jellyfish, and marine fauna matrix updates when far north of the coastal ridge
+    if (activeObs.z < 180) {
+      this.vfxPool.update(dt);
+      return;
+    }
+
+    const cadence = Math.max(1, Math.round(lodScale));
+
     // Animate kelp forest sway (throttled for crisp 60 FPS)
-    if (this.frameTick % 2 === 0) {
+    if (this.frameTick % (2 * cadence) === 0) {
       for (let i = 0; i < this.kelpBaseMatrices.length; i++) {
         this.kelpBaseMatrices[i].decompose(_oPos, _dummy.quaternion, _dummy.scale);
         _dummy.position.copy(_oPos);
@@ -462,16 +651,17 @@ export class OceanEcosystem {
     }
 
     // Animate Ocean Fish Schools
-    const schoolStep = mobileMode ? 3 : 2;
+    const schoolStep = (mobileMode ? 3 : 2) * cadence;
     if (this.frameTick % schoolStep === 0) {
+      const fearSpeedMul = chernobogAwakened ? 2.25 : 1.0;
       for (let i = 0; i < this.schoolAgents.length; i++) {
         const s = this.schoolAgents[i];
-        const a = elapsed * s.speed + s.phase;
+        const a = elapsed * s.speed * fearSpeedMul + s.phase;
         const px = s.centerX + Math.cos(a) * s.radius;
-        const pz = s.centerZ + Math.sin(a) * s.radius;
-        const py = s.centerY + Math.sin(a * 1.8) * 0.9;
-        const vx = -Math.sin(a) * s.speed;
-        const vz = Math.cos(a) * s.speed;
+        const pz = s.centerZ + Math.sin(a) * s.radius + (chernobogAwakened ? 28 : 0);
+        const py = s.centerY + Math.sin(a * 1.8) * 0.9 - (chernobogAwakened ? 3.5 : 0);
+        const vx = -Math.sin(a) * s.speed * fearSpeedMul;
+        const vz = Math.cos(a) * s.speed * fearSpeedMul;
         _oPos.set(px, py, pz);
         _oDir.set(px + vx, py, pz + vz);
         _lookMat.lookAt(_oDir, _oPos, _up);
@@ -485,46 +675,167 @@ export class OceanEcosystem {
     }
 
     // Animate Bioluminescent Jellyfish pulsing
-    for (let j = 0; j < this.jellyfishMeshes.length; j++) {
-      const m = this.jellyfishMeshes[j];
-      const pulse = 1.0 + Math.sin(elapsed * 2.4 + j) * 0.16;
-      m.scale.set(pulse, 1.0 / pulse, pulse);
-      m.position.y += Math.sin(elapsed * 1.5 + j) * dt * 0.35;
+    if (this.frameTick % cadence === 0) {
+      for (let j = 0; j < this.jellyfishMeshes.length; j++) {
+        const m = this.jellyfishMeshes[j];
+        const pulse = 1.0 + Math.sin(elapsed * 2.4 + j) * 0.16;
+        m.scale.set(pulse, 1.0 / pulse, pulse);
+        m.position.y += Math.sin(elapsed * 1.5 + j) * dt * 0.35 * cadence;
+      }
     }
 
-    // Animate Whales, Dolphins, Sharks, Rays, Turtles & Deep-Sea Creatures
+    const observerSubmergedInOcean =
+      observerPos.z >= OCEAN_Z_MIN && observerPos.y < OCEAN_WATER_SURFACE_Y - 0.5;
+
+    // Animate Whales, Dolphins, Sharks, Rays, Turtles & Deep-Sea Creatures + Unique Species Strike Behavior
     for (let i = 0; i < this.heroCreatures.length; i++) {
       const h = this.heroCreatures[i];
-      const a = elapsed * (h.speed / Math.max(12, h.orbitR)) + h.phase;
-      const nx = h.home.x + Math.cos(a) * h.orbitR;
-      const nz = h.home.z + Math.sin(a * 0.85) * h.orbitR;
-      const ny = Math.min(
-        OCEAN_WATER_SURFACE_Y - 1.2,
-        h.home.y + Math.sin(elapsed * 0.65 + h.phase) * h.verticalBob
-      );
-      const dx = nx - h.pos.x;
-      const dz = nz - h.pos.z;
-      h.pos.set(nx, ny, nz);
-      h.yaw = Math.atan2(-dz, dx);
+      h.strikeCooldown = Math.max(0, h.strikeCooldown - dt);
+      const prof = h.combatProfile;
+      const distToObserver = h.pos.distanceTo(observerPos);
+      const isFarFromCamera = distToObserver > 240 && (!secondaryObserverPos || h.pos.distanceToSquared(secondaryObserverPos) > 240 * 240);
+
+      if (chernobogAwakened) {
+        h.combatState = 'recover';
+        h.combatTimer = 0;
+        const fleeOriginZ = chernobogPos?.z ?? -400;
+        const fleeOriginX = chernobogPos?.x ?? 0;
+        _oDir.set(
+          h.pos.x - fleeOriginX + Math.sin(elapsed * 2.4 + h.phase) * 35,
+          -4.5,
+          Math.max(40, h.pos.z - fleeOriginZ)
+        );
+        if (_oDir.lengthSq() > 0.01) {
+          _oDir.normalize();
+          const fSpeed = h.speed * 1.48;
+          h.pos.addScaledVector(_oDir, fSpeed * dt);
+          h.pos.x = THREE.MathUtils.clamp(h.pos.x, -260, 260);
+          h.pos.z = THREE.MathUtils.clamp(h.pos.z, OCEAN_Z_MIN + 20, 990);
+          h.pos.y = THREE.MathUtils.clamp(h.pos.y, -78, OCEAN_WATER_SURFACE_Y - 3.5);
+          h.yaw = Math.atan2(-_oDir.z, _oDir.x);
+        }
+      } else if (prof && observerSubmergedInOcean && distToObserver <= prof.strikeRangeM * 1.8) {
+        if (h.combatState === 'strike') {
+          h.combatTimer += dt;
+          if (h.combatTimer >= 0.65) {
+            h.combatState = 'recover';
+            h.combatTimer = 0;
+            h.strikeCooldown = prof.cooldownSec;
+          }
+        } else if (h.combatState === 'telegraph') {
+          h.combatTimer += dt;
+          if (h.combatTimer >= prof.telegraphSec) {
+            h.combatState = 'strike';
+            h.combatTimer = 0;
+            this.vfxPool.spawn(prof.vfxType, prof.vfxColorHex, h.pos, THREE.MathUtils.clamp(h.group.scale.x * 2.2, 1.8, 6.5));
+            _oKnock.copy(observerPos).sub(h.pos);
+            if (_oKnock.lengthSq() > 0.001) _oKnock.normalize();
+            else _oKnock.set(0, 0.3, 1);
+            this.lastStrikeEvents.push({
+              creatureKey: prof.creatureKey,
+              displayName: prof.displayName,
+              killingStyle: prof.killingStyle,
+              techniqueName: prof.techniqueName,
+              animationStyle: prof.animationStyle,
+              vfxType: prof.vfxType,
+              vfxColorHex: prof.vfxColorHex,
+              damage: prof.baseDamage,
+              statusEffect: prof.statusEffect,
+              deathCauseTitle: prof.deathCauseTitle,
+              gearBypassHint: prof.gearBypassHint,
+              pos: h.pos.clone(),
+              knockbackDir: _oKnock.clone(),
+              distanceM: Math.round(distToObserver),
+            });
+          }
+        } else if (h.strikeCooldown <= 0 && distToObserver <= prof.strikeRangeM) {
+          h.combatState = 'telegraph';
+          h.combatTimer = 0;
+        } else if (h.strikeCooldown <= 0) {
+          h.combatState = 'stalk';
+        }
+      } else {
+        h.combatState = h.strikeCooldown > 0 ? 'recover' : 'patrol';
+        h.combatTimer = 0;
+      }
+
+      if (!chernobogAwakened) {
+        if (h.combatState === 'stalk' || h.combatState === 'telegraph' || h.combatState === 'strike') {
+          _oDir.copy(observerPos).sub(h.pos);
+          const d = _oDir.length();
+          const moveSpd = h.speed * (h.combatState === 'strike' ? 1.45 : 1.15);
+          if (d > 1.2) {
+            _oDir.divideScalar(d);
+            h.pos.addScaledVector(_oDir, Math.min(d, moveSpd * dt));
+            h.pos.y = Math.min(OCEAN_WATER_SURFACE_Y - 1.0, h.pos.y);
+            h.yaw = Math.atan2(-_oDir.z, _oDir.x);
+          }
+        } else {
+          const a = elapsed * (h.speed / Math.max(12, h.orbitR)) + h.phase;
+          const nx = h.home.x + Math.cos(a) * h.orbitR;
+          const nz = h.home.z + Math.sin(a * 0.85) * h.orbitR;
+          const ny = Math.min(
+            OCEAN_WATER_SURFACE_Y - 1.2,
+            h.home.y + Math.sin(elapsed * 0.65 + h.phase) * h.verticalBob
+          );
+          const dx = nx - h.pos.x;
+          const dz = nz - h.pos.z;
+          h.pos.set(nx, ny, nz);
+          h.yaw = Math.atan2(-dz, dx);
+        }
+      }
+
       h.group.position.copy(h.pos);
       h.group.rotation.y = h.yaw;
 
-      if (h.tail) {
-        if (h.category === 'Marine Mammal') {
-          h.tail.rotation.z = Math.sin(elapsed * 3.2 + h.phase) * 0.28; // vertical fluke stroke
+      const isStrike = h.combatState === 'strike';
+      const isTele = h.combatState === 'telegraph';
+      // Distance LOD for bone/flipper articulation
+      if (isFarFromCamera && !isStrike && !isTele && (this.frameTick + i) % (3 * cadence) !== 0) {
+        continue;
+      }
+
+      const atkT = isStrike
+        ? THREE.MathUtils.clamp(h.combatTimer / 0.65, 0, 1)
+        : isTele && prof
+        ? THREE.MathUtils.clamp(h.combatTimer / Math.max(0.25, prof.telegraphSec), 0, 1)
+        : 0;
+
+      if ((isStrike || isTele) && prof) {
+        if (prof.animationStyle === 'death_roll' || prof.animationStyle === 'vortex_spin') {
+          h.group.rotation.x = isStrike ? atkT * Math.PI * 5 : -0.35 * atkT;
+          h.group.rotation.z = THREE.MathUtils.damp(h.group.rotation.z, 0, 8, dt);
+        } else if (prof.animationStyle === 'breach_slam' || prof.animationStyle === 'tail_whip') {
+          h.group.rotation.z = isTele ? 0.52 * atkT : THREE.MathUtils.lerp(0.52, -0.68, atkT);
+          h.group.rotation.x = THREE.MathUtils.damp(h.group.rotation.x, 0, 8, dt);
         } else {
-          h.tail.rotation.y = Math.sin(elapsed * 4.2 + h.phase) * 0.32; // horizontal tail sweep
+          h.group.rotation.z = isStrike ? Math.sin(atkT * Math.PI) * 0.35 : -0.18 * atkT;
+          h.group.rotation.x = Math.sin(elapsed * 18) * (isStrike ? 0.25 : 0.08);
+        }
+      } else {
+        h.group.rotation.x = THREE.MathUtils.damp(h.group.rotation.x, 0, 8, dt);
+        h.group.rotation.z = THREE.MathUtils.damp(h.group.rotation.z, 0, 8, dt);
+      }
+
+      if (h.tail) {
+        const tailFreq = isStrike ? 9.2 : h.category === 'Marine Mammal' ? 3.2 : 4.2;
+        if (h.category === 'Marine Mammal') {
+          h.tail.rotation.z = Math.sin(elapsed * tailFreq + h.phase) * (isStrike ? 0.62 : 0.28);
+        } else {
+          h.tail.rotation.y = Math.sin(elapsed * tailFreq + h.phase) * (isStrike ? 0.68 : 0.32);
         }
       }
       for (let f = 0; f < h.flippers.length; f++) {
-        const amp = h.category === 'Manta Ray' ? 0.42 : 0.18;
-        h.flippers[f].rotation.z = Math.sin(elapsed * 2.6 + h.phase + f * 0.4) * amp;
+        const amp = (h.category === 'Manta Ray' ? 0.42 : 0.18) * (isStrike ? 1.8 : 1.0);
+        h.flippers[f].rotation.z = Math.sin(elapsed * (isStrike ? 7.5 : 2.6) + h.phase + f * 0.4) * amp;
       }
       if (h.lureMat) {
-        const glow = 0.5 + 0.5 * Math.sin(elapsed * 4.0 + h.phase);
-        h.lureMat.color.setRGB(0.15 * glow, 0.78 * glow + 0.2, 1.0);
+        const glow = isStrike ? 1.4 : 0.5 + 0.5 * Math.sin(elapsed * 4.0 + h.phase);
+        h.lureMat.color.setRGB(0.15 * glow, Math.min(1, 0.78 * glow + 0.2), 1.0);
       }
     }
+
+    this.vfxPool.update(dt);
   }
 
   public getTelemetry(observerPos: THREE.Vector3): OceanEcosystemTelemetry {
@@ -539,6 +850,9 @@ export class OceanEcosystem {
         category: h.category,
         habitat: h.habitat,
         distanceM: Math.round(h.pos.distanceTo(observerPos)),
+        killingStyle: h.combatProfile?.killingStyle,
+        techniqueName: h.combatProfile?.techniqueName,
+        combatState: h.combatState,
       }))
       .sort((a, b) => a.distanceM - b.distanceM)
       .slice(0, 8);
@@ -569,6 +883,7 @@ export class OceanEcosystem {
   }
 
   public dispose(): void {
+    this.vfxPool.dispose();
     this.root.parent?.remove(this.root);
     for (let i = 0; i < this.disposables.length; i++) {
       this.disposables[i].dispose();

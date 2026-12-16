@@ -144,7 +144,7 @@ export function evaluateWeatherTarget(input: Omit<WeatherUpdateInput, 'dt' | 'el
       effectiveTimeOfDay: input.userTimeOfDay,
       effectiveRainEnabled: true,
       rainIntensity: 0.52,
-      fogDensity: 0.0038,
+      fogDensity: 0.0029,
       cloudCover: 0.64,
       windSpeedMs: 7.4,
       lightningFrequency: 0,
@@ -158,7 +158,7 @@ export function evaluateWeatherTarget(input: Omit<WeatherUpdateInput, 'dt' | 'el
     effectiveTimeOfDay: input.userTimeOfDay,
     effectiveRainEnabled: false,
     rainIntensity: 0,
-    fogDensity: 0.0032,
+    fogDensity: input.userTimeOfDay === 'dusk' ? 0.0023 : 0.0019,
     cloudCover: baseCloud,
     windSpeedMs: 3.4 + waterPressureRatio * 1.4,
     lightningFrequency: 0,
@@ -169,7 +169,7 @@ export function evaluateWeatherTarget(input: Omit<WeatherUpdateInput, 'dt' | 'el
 export class WeatherSystemManager {
   private currentCondition: WeatherCondition = 'overcast';
   private rainIntensity = 0.45;
-  private fogDensity = 0.0034;
+  private fogDensity = 0.0023;
   private cloudCover = 0.54;
   private windSpeedMs = 6.0;
   private lightningFrequency = 0;

@@ -212,6 +212,8 @@ export interface UnderwaterEcoUpdateInput {
   windSpeedMs?: number;
   activeDisasterTypes?: string[];
   cameraPos?: THREE.Vector3;
+  chernobogAwakened?: boolean;
+  chernobogPos?: { x: number; y: number; z: number };
 }
 
 export interface UnderwaterEcoMetrics {
@@ -237,6 +239,8 @@ export interface BoidStepContext {
   threats: Array<{ x: number; y: number; z: number; radius: number }>;
   elapsed?: number;
   rainIntensity?: number;
+  chernobogAwakened?: boolean;
+  chernobogPos?: { x: number; y: number; z: number };
 }
 
 /**
@@ -809,6 +813,18 @@ export function stepFishSchoolingBoids(boids: FishBoid[], ctx: BoidStepContext):
       }
     }
 
+    if (ctx.chernobogAwakened) {
+      const ch = ctx.chernobogPos;
+      const fx = ch ? b.x - ch.x : b.x + 12;
+      const fz = ch ? b.z - ch.z : b.z + 200;
+      const fDist = Math.max(1.0, Math.hypot(fx, fz));
+      const tNow = ctx.elapsed ?? 0;
+      ax += (fx / fDist) * 14.0 + Math.sin(tNow * 6.5 + b.phase) * 9.0;
+      az += (fz / fDist) * 14.0 + Math.cos(tNow * 6.1 + b.phase) * 9.0;
+      ay -= 4.2;
+      b.suctionStress = 1.0;
+    }
+
     if (ctx.turbidityNormalized > 0.25) {
       ay += Math.sin(b.phase + b.x * 0.2) * ctx.turbidityNormalized * 1.4;
     }
@@ -853,9 +869,14 @@ export function stepFishSchoolingBoids(boids: FishBoid[], ctx: BoidStepContext):
     b.vy += ay * dt;
     b.vz += az * dt;
 
-    // Feeding / resting speed modulation
-    const behaviorSpeedMult =
-      b.behaviorState === 'resting' ? 0.55 : b.behaviorState === 'feeding' ? 1.15 : 1.0;
+    // Feeding / resting / titan-panic speed modulation
+    const behaviorSpeedMult = ctx.chernobogAwakened
+      ? 1.55
+      : b.behaviorState === 'resting'
+      ? 0.55
+      : b.behaviorState === 'feeding'
+      ? 1.15
+      : 1.0;
     const targetSpeed = b.baseSpeed * behaviorSpeedMult * (1.0 + b.suctionStress * 1.15);
     const curSpeed = Math.hypot(b.vx, b.vy, b.vz);
     if (curSpeed > 0.001) {
@@ -2573,69 +2594,79 @@ export class UnderwaterEcosystem {
       threats,
       elapsed: input.elapsed,
       rainIntensity: input.rainIntensity,
+      chernobogAwakened: input.chernobogAwakened,
+      chernobogPos: input.chernobogPos,
     });
 
-    for (let c = 0; c < this.fishCohorts.length; c++) {
-      const cohort = this.fishCohorts[c];
-      for (let k = 0; k < cohort.boidIndices.length; k++) {
-        const b = this.boids[cohort.boidIndices[k]];
-        _originVec.set(b.x, b.y, b.z);
-        _targetDir.set(b.x + b.vx, b.y + b.vy, b.z + b.vz);
-        _lookMat.lookAt(_targetDir, _originVec, _upVec);
-        _dummy.position.copy(_originVec);
-        _dummy.quaternion.setFromRotationMatrix(_lookMat);
-        _dummy.scale.setScalar(b.scale);
-        _dummy.updateMatrix();
-        cohort.mesh.setMatrixAt(k, _dummy.matrix);
-      }
-      cohort.mesh.instanceMatrix.needsUpdate = true;
-    }
+    const camPos = input.cameraPos ?? input.playerPos;
+    const inReservoirCameraRange =
+      camPos.z >= -435 && camPos.z <= 340 && camPos.y >= -45;
+    this.root.visible = inReservoirCameraRange;
 
-    // 6. Tier 2 Mid-Distance Schooling Swarms + Benthic Crabs & Surface Insects (distance/frame-throttled LOD)
-    if (this.frameTick % 2 === 0) {
-      for (let i = 0; i < this.midSchoolAgents.length; i++) {
-        const ms = this.midSchoolAgents[i];
-        const ang = input.elapsed * ms.speed + ms.phase;
-        const px = ms.centerX + Math.cos(ang) * ms.radius;
-        const pz = ms.centerZ + Math.sin(ang) * ms.radius;
-        const py = ms.centerY + Math.sin(ang * 1.7) * 0.65;
-        const vx = -Math.sin(ang) * ms.speed;
-        const vz = Math.cos(ang) * ms.speed;
-        _originVec.set(px, py, pz);
-        _targetDir.set(px + vx, py, pz + vz);
-        _lookMat.lookAt(_targetDir, _originVec, _upVec);
-        _dummy.position.copy(_originVec);
-        _dummy.quaternion.setFromRotationMatrix(_lookMat);
-        _dummy.scale.setScalar(ms.scale);
-        _dummy.updateMatrix();
-        this.midSchoolInst.setMatrixAt(i, _dummy.matrix);
+    if (inReservoirCameraRange) {
+      for (let c = 0; c < this.fishCohorts.length; c++) {
+        const cohort = this.fishCohorts[c];
+        for (let k = 0; k < cohort.boidIndices.length; k++) {
+          const b = this.boids[cohort.boidIndices[k]];
+          _originVec.set(b.x, b.y, b.z);
+          _targetDir.set(b.x + b.vx, b.y + b.vy, b.z + b.vz);
+          _lookMat.lookAt(_targetDir, _originVec, _upVec);
+          _dummy.position.copy(_originVec);
+          _dummy.quaternion.setFromRotationMatrix(_lookMat);
+          _dummy.scale.setScalar(b.scale);
+          _dummy.updateMatrix();
+          cohort.mesh.setMatrixAt(k, _dummy.matrix);
+        }
+        cohort.mesh.instanceMatrix.needsUpdate = true;
       }
-      this.midSchoolInst.instanceMatrix.needsUpdate = true;
-    }
 
-    if (this.frameTick % 4 === 0) {
-      for (let i = 0; i < this.crabHomes.length; i++) {
-        const ch = this.crabHomes[i];
-        const sideMove = Math.sin(input.elapsed * 0.9 + ch.phase) * 1.1;
-        _dummy.position.set(ch.x + sideMove, ch.y, ch.z + Math.cos(input.elapsed * 0.7 + ch.phase) * 0.45);
-        _dummy.rotation.set(0, ch.phase + Math.sin(input.elapsed * 0.4) * 0.25, 0);
-        _dummy.scale.setScalar(ch.scale);
-        _dummy.updateMatrix();
-        this.crabInst.setMatrixAt(i, _dummy.matrix);
+      // 6. Tier 2 Mid-Distance Schooling Swarms + Benthic Crabs & Surface Insects (distance/frame-throttled LOD)
+      if (this.frameTick % 2 === 0) {
+        const schoolFearMult = input.chernobogAwakened ? 2.3 : 1.0;
+        for (let i = 0; i < this.midSchoolAgents.length; i++) {
+          const ms = this.midSchoolAgents[i];
+          const ang = input.elapsed * ms.speed * schoolFearMult + ms.phase;
+          const px = ms.centerX + Math.cos(ang) * ms.radius;
+          const pz = ms.centerZ + Math.sin(ang) * ms.radius;
+          const py = ms.centerY + Math.sin(ang * 1.7) * 0.65 - (input.chernobogAwakened ? 1.2 : 0);
+          const vx = -Math.sin(ang) * ms.speed * schoolFearMult;
+          const vz = Math.cos(ang) * ms.speed * schoolFearMult;
+          _originVec.set(px, py, pz);
+          _targetDir.set(px + vx, py, pz + vz);
+          _lookMat.lookAt(_targetDir, _originVec, _upVec);
+          _dummy.position.copy(_originVec);
+          _dummy.quaternion.setFromRotationMatrix(_lookMat);
+          _dummy.scale.setScalar(ms.scale);
+          _dummy.updateMatrix();
+          this.midSchoolInst.setMatrixAt(i, _dummy.matrix);
+        }
+        this.midSchoolInst.instanceMatrix.needsUpdate = true;
       }
-      this.crabInst.instanceMatrix.needsUpdate = true;
 
-      for (let i = 0; i < this.insectHomes.length; i++) {
-        const ins = this.insectHomes[i];
-        const dart = Math.sin(input.elapsed * (ins.isLarva ? 1.1 : 2.6) + ins.phase);
-        const surfY = ins.isLarva ? ins.y : (i < 80 ? input.primaryWaterY : input.upperWaterY) + 0.03;
-        _dummy.position.set(ins.x + dart * 0.85, surfY, ins.z + Math.cos(input.elapsed * 2.1 + ins.phase) * 0.7);
-        _dummy.rotation.set(0, ins.phase + dart * 0.6, 0);
-        _dummy.scale.setScalar(ins.isLarva ? 1.15 : 0.9);
-        _dummy.updateMatrix();
-        this.insectInst.setMatrixAt(i, _dummy.matrix);
+      if (this.frameTick % 4 === 0) {
+        for (let i = 0; i < this.crabHomes.length; i++) {
+          const ch = this.crabHomes[i];
+          const sideMove = Math.sin(input.elapsed * 0.9 + ch.phase) * 1.1;
+          _dummy.position.set(ch.x + sideMove, ch.y, ch.z + Math.cos(input.elapsed * 0.7 + ch.phase) * 0.45);
+          _dummy.rotation.set(0, ch.phase + Math.sin(input.elapsed * 0.4) * 0.25, 0);
+          _dummy.scale.setScalar(ch.scale);
+          _dummy.updateMatrix();
+          this.crabInst.setMatrixAt(i, _dummy.matrix);
+        }
+        this.crabInst.instanceMatrix.needsUpdate = true;
+
+        for (let i = 0; i < this.insectHomes.length; i++) {
+          const ins = this.insectHomes[i];
+          const dart = Math.sin(input.elapsed * (ins.isLarva ? 1.1 : 2.6) + ins.phase);
+          const surfY = ins.isLarva ? ins.y : (i < 80 ? input.primaryWaterY : input.upperWaterY) + 0.03;
+          _dummy.position.set(ins.x + dart * 0.85, surfY, ins.z + Math.cos(input.elapsed * 2.1 + ins.phase) * 0.7);
+          _dummy.rotation.set(0, ins.phase + dart * 0.6, 0);
+          _dummy.scale.setScalar(ins.isLarva ? 1.15 : 0.9);
+          _dummy.updateMatrix();
+          this.insectInst.setMatrixAt(i, _dummy.matrix);
+        }
+        this.insectInst.instanceMatrix.needsUpdate = true;
       }
-      this.insectInst.instanceMatrix.needsUpdate = true;
     }
 
     const toReservoirTelemetry = (r: ReservoirEcologyState): ReservoirEnvTelemetry => ({
@@ -2831,25 +2862,27 @@ export class SecondaryReservoirEcosystem {
     scene.add(this.root);
   }
 
-  public update(elapsed: number, secondaryWaterY: number): void {
+  public update(elapsed: number, secondaryWaterY: number, chernobogAwakened = false): void {
     this.frameTick++;
-    // Subtle frog breathing & periodic shoreline hops
+    // Subtle frog breathing & periodic shoreline hops (frantic scatter dive when Chernobog awakens)
+    const frogMult = chernobogAwakened ? 2.4 : 1.0;
     for (let i = 0; i < this.frogs.length; i++) {
       const f = this.frogs[i];
-      const hopPhase = (elapsed * 0.7 + f.phase) % 4.0;
+      const hopPhase = (elapsed * 0.7 * frogMult + f.phase) % 4.0;
       const hopArc = hopPhase < 0.5 ? Math.sin((hopPhase / 0.5) * Math.PI) * 0.45 : 0;
-      f.mesh.position.y = Math.max(f.baseY, secondaryWaterY + 0.05) + hopArc;
-      f.mesh.position.x = f.baseX + Math.sin(elapsed * 0.3 + f.phase) * 0.35;
+      f.mesh.position.y = Math.max(f.baseY, secondaryWaterY + 0.05) + hopArc - (chernobogAwakened ? 0.45 : 0);
+      f.mesh.position.x = f.baseX + Math.sin(elapsed * 0.3 * frogMult + f.phase) * (chernobogAwakened ? 1.4 : 0.35);
     }
 
     if (this.frameTick % 3 === 0) {
+      const tadFear = chernobogAwakened ? 2.4 : 1.0;
       for (let i = 0; i < this.tadpoleHomes.length; i++) {
         const th = this.tadpoleHomes[i];
-        const a = elapsed * th.speed + th.phase;
+        const a = elapsed * th.speed * tadFear + th.phase;
         _dummy.position.set(
-          th.cx + Math.cos(a) * 2.4,
+          th.cx + Math.cos(a) * (chernobogAwakened ? 4.2 : 2.4),
           Math.min(secondaryWaterY - 0.35, secondaryWaterY + th.cy),
-          th.cz + Math.sin(a * 1.1) * 2.4
+          th.cz + Math.sin(a * 1.1) * (chernobogAwakened ? 4.2 : 2.4)
         );
         _dummy.rotation.set(0, -a, 0);
         _dummy.scale.setScalar(1.0);

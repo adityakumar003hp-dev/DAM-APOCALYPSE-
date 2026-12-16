@@ -65,13 +65,14 @@ interface GameHUDProps {
   onTouchLook: (dx: number, dy: number) => void;
   onRequestPointerLock: () => void;
   onJoinRoom: (roomId: string) => void;
-  onHeliAction: (kind: 'winch' | 'fire_drop') => void;
+  onHeliAction: (kind: 'winch' | 'fire_drop' | 'guns' | 'rpg' | 'toggle_weapon' | 'toggle_canopy') => void;
   onSkipCinematic: () => void;
   onToggleCinematicPip: () => void;
   onDismissCinematic: () => void;
   onSetSpillwayInspection: (mode: SpillwayInspectionMode) => void;
   onVerticalControl: (dir: 'up' | 'down', active: boolean) => void;
   onToggleVisionMode: () => void;
+  onToggleVoraxisTracker: () => void;
   onTriggerManualDestruction: () => void;
 }
 
@@ -163,6 +164,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onSetSpillwayInspection,
   onVerticalControl,
   onToggleVisionMode,
+  onToggleVoraxisTracker,
   onTriggerManualDestruction,
 }) => {
   const showTouch =
@@ -172,9 +174,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     telemetry.activeVehicle === 'submarine' ||
     telemetry.activeVehicle === 'submarine_deep' ||
     telemetry.activeVehicle === 'submarine_secondary';
+  const isCobraActive =
+    telemetry.activeVehicle === 'helicopter' || telemetry.activeVehicle === 'cobra_primary';
   const showVerticalPad =
     !telemetry.downedInWater &&
-    (telemetry.isSwimming || isSubmarineActive || telemetry.rov.piloting || telemetry.activeVehicle === 'helicopter');
+    (telemetry.isSwimming || isSubmarineActive || telemetry.rov.piloting || isCobraActive);
 
   const [stickOffset, setStickOffset] = useState({ x: 0, y: 0 });
   const [roomDraft, setRoomDraft] = useState(telemetry.multiplayer.roomId);
@@ -279,7 +283,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <span>{b.depthM}m DEPTH</span>
                     <span>·</span>
                     <span>{b.behaviorState}</span>
+                    {b.combatState && b.combatState !== 'patrol' && (
+                      <>
+                        <span>·</span>
+                        <span className="uppercase text-cyan-300 font-bold">{b.combatState}</span>
+                      </>
+                    )}
                   </div>
+                  {b.killingStyle && (
+                    <div className="text-[9px] text-rose-200/90 truncate max-w-[230px]">
+                      {b.killingStyle}{b.techniqueName ? ` · ${b.techniqueName}` : ''}
+                    </div>
+                  )}
                   {b.alertLabel && (
                     <div className="text-[9px] font-bold text-amber-300 mt-0.5">
                       {b.alertLabel}
@@ -289,6 +304,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* ACTIVE AQUATIC CREATURE STATUS VIGNETTE (SILT BLINDNESS / BIO-ELECTRIC SHOCK / VORTEX PULL) */}
+      {telemetry.creatureStatusEffect && (
+        <div
+          className="fixed inset-0 z-0 pointer-events-none flex items-start justify-center pt-16"
+          style={{
+            boxShadow: `inset 0 0 110px ${telemetry.creatureStatusEffect.colorHex}88`,
+          }}
+        >
+          <div
+            className="px-3 py-1 rounded bg-zinc-950/90 border text-[11px] font-mono font-bold tracking-wider uppercase shadow-lg"
+            style={{
+              borderColor: telemetry.creatureStatusEffect.colorHex,
+              color: telemetry.creatureStatusEffect.colorHex,
+            }}
+          >
+            {telemetry.creatureStatusEffect.label} ({telemetry.creatureStatusEffect.remainingSec.toFixed(1)}s)
+          </div>
         </div>
       )}
 
@@ -475,14 +510,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* Center Tactical Green Crosshair when holding firearm */}
-      {isGun && (
+      {/* Center Tactical Green Crosshair when holding firearm or piloting Cobra Gunship */}
+      {(isGun || isCobraActive) && (
         <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
-          <div className="relative w-6 h-6">
-            <span className="absolute left-1/2 top-0 w-0.5 h-2 -translate-x-1/2 bg-green-400" />
-            <span className="absolute left-1/2 bottom-0 w-0.5 h-2 -translate-x-1/2 bg-green-400" />
-            <span className="absolute top-1/2 left-0 h-0.5 w-2 -translate-y-1/2 bg-green-400" />
-            <span className="absolute top-1/2 right-0 h-0.5 w-2 -translate-y-1/2 bg-green-400" />
+          <div className={`relative ${isCobraActive ? 'w-8 h-8' : 'w-6 h-6'}`}>
+            <span className={`absolute left-1/2 top-0 w-0.5 h-2 -translate-x-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
+            <span className={`absolute left-1/2 bottom-0 w-0.5 h-2 -translate-x-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
+            <span className={`absolute top-1/2 left-0 h-0.5 w-2 -translate-y-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
+            <span className={`absolute top-1/2 right-0 h-0.5 w-2 -translate-y-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
           </div>
         </div>
       )}
@@ -792,10 +827,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
 
           {telemetry.inVehicle && telemetry.activeVehicle && (
-            <div className="pointer-events-auto mt-1.5 px-3 py-1 rounded bg-cyan-950/90 border border-cyan-400 flex flex-wrap items-center justify-center gap-2 text-xs font-bold text-cyan-200">
+            <div className="pointer-events-auto mt-1.5 px-3 py-1.5 rounded bg-cyan-950/92 border border-cyan-400 flex flex-wrap items-center justify-center gap-2 text-xs font-bold text-cyan-200 max-w-2xl">
               <span>
-                {telemetry.activeVehicle === 'helicopter'
-                  ? 'AEGIS VTOL · WASD Fly · Space/Up Climb · Shift/C/Down Descend'
+                {isCobraActive
+                  ? `${telemetry.helicopterOps.damLabel} · ALT ${telemetry.helicopterOps.altitudeM}m · WASD Fly · LMB ${telemetry.helicopterOps.weaponMode === 'rpg' ? 'Hydra RPG' : '20mm Gatling'} · RMB RPG · [Q] Swap · [O] Canopy · [R] Rearm`
                   : telemetry.activeVehicle === 'submarine_deep'
                   ? 'DEEP LAKE BATHYSCAPHE · WASD Steer · Space/Up Ascend · Shift/C/Down Dive'
                   : telemetry.activeVehicle === 'submarine_secondary'
@@ -812,29 +847,69 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   ? 'SECONDARY / DOWNSTREAM SPEED BOAT · W/S Throttle · A/D Steer · Shift Boost'
                   : `${telemetry.activeVehicle.toUpperCase()} CYBER-UNIT · WASD Drive`}
               </span>
-              {telemetry.activeVehicle === 'helicopter' && (
-                <>
+              {isCobraActive && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5 font-mono tabular-nums text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => onHeliAction('guns')}
+                    className={`px-2 py-0.5 rounded border cursor-pointer ${
+                      telemetry.helicopterOps.weaponMode === 'guns'
+                        ? 'bg-emerald-700 border-emerald-300 text-white'
+                        : 'bg-zinc-900 border-white/25 text-zinc-200'
+                    }`}
+                  >
+                    20MM {telemetry.helicopterOps.gunAmmo}/{telemetry.helicopterOps.gunMaxAmmo}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onHeliAction('rpg')}
+                    className={`px-2 py-0.5 rounded border cursor-pointer ${
+                      telemetry.helicopterOps.weaponMode === 'rpg'
+                        ? 'bg-orange-700 border-orange-300 text-white'
+                        : 'bg-zinc-900 border-white/25 text-zinc-200'
+                    }`}
+                  >
+                    RPG {telemetry.helicopterOps.rpgAmmo}/{telemetry.helicopterOps.rpgMaxAmmo}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onHeliAction('toggle_weapon')}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-cyan-400/50 text-cyan-200 cursor-pointer"
+                  >
+                    [Q] SWAP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onHeliAction('toggle_canopy')}
+                    className={`px-2 py-0.5 rounded border cursor-pointer ${
+                      telemetry.helicopterOps.canopyOpen
+                        ? 'bg-sky-700 border-sky-300 text-white'
+                        : 'bg-zinc-900 border-white/20 text-zinc-200'
+                    }`}
+                  >
+                    [O] {telemetry.helicopterOps.canopyOpen ? 'CLOSE CANOPY' : 'OPEN CANOPY'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => onHeliAction('winch')}
-                    className={`px-2 py-0.5 rounded text-[10px] cursor-pointer border ${
+                    className={`px-2 py-0.5 rounded cursor-pointer border ${
                       telemetry.helicopterOps.winchActive
                         ? 'bg-amber-600 border-amber-300 text-white'
                         : 'bg-zinc-900 border-white/20 text-zinc-200'
                     }`}
                   >
-                    {telemetry.helicopterOps.winchActive ? 'WINCH: DOWN' : 'DEPLOY WINCH'}
+                    {telemetry.helicopterOps.winchActive ? 'WINCH: DOWN' : 'WINCH'}
                   </button>
                   <button
                     type="button"
                     onClick={() => onHeliAction('fire_drop')}
-                    className="px-2 py-0.5 rounded bg-sky-700 hover:bg-sky-600 border border-sky-300 text-white text-[10px] cursor-pointer"
+                    className="px-2 py-0.5 rounded bg-sky-700 hover:bg-sky-600 border border-sky-300 text-white cursor-pointer"
                   >
                     {telemetry.helicopterOps.fireDropCooldown > 0
                       ? `FOAM (${telemetry.helicopterOps.fireDropCooldown}s)`
-                      : 'CRYO-FOAM DROP'}
+                      : 'CRYO-FOAM'}
                   </button>
-                </>
+                </div>
               )}
               <button
                 type="button"
@@ -909,6 +984,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
               {telemetry.lastUniqueDeath && (
                 <div className="mt-1.5 space-y-1 text-[11px]">
+                  {telemetry.lastUniqueDeath.killingStyle && (
+                    <div className="text-rose-200 font-semibold">
+                      STYLE: {telemetry.lastUniqueDeath.killingStyle}
+                      {telemetry.lastUniqueDeath.techniqueName ? ` · ${telemetry.lastUniqueDeath.techniqueName}` : ''}
+                    </div>
+                  )}
                   <div className="text-red-100">
                     <span className="font-bold text-red-300">CRITERIA MET:</span>{' '}
                     {telemetry.lastUniqueDeath.criteriaMet}
@@ -1170,6 +1251,22 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </span>
           </button>
 
+          <button
+            onClick={onToggleVoraxisTracker}
+            className={`w-14 py-1.5 flex flex-col items-center justify-center rounded-sm border text-white cursor-pointer ${
+              telemetry.voraxisTracker.enabled
+                ? 'bg-rose-800/95 border-rose-400'
+                : 'bg-zinc-900/90 hover:bg-zinc-800 border-white/20'
+            }`}
+            title="Toggle Live Voraxis Tracker [T] — Primordial Expanse Bearing, Distance & Rift Route"
+            aria-label="Toggle Voraxis Tracker"
+          >
+            <Compass className="w-4 h-4 text-rose-300" />
+            <span className="text-[8px] font-mono-num uppercase">
+              {telemetry.voraxisTracker.enabled ? 'VRX ON' : 'TRACK'}
+            </span>
+          </button>
+
           {confirmManualTrigger && !telemetry.manualDestruction.active ? (
             <div className="flex flex-col gap-1 w-24 p-1.5 rounded-sm bg-red-950/95 border border-red-400 text-center">
               <span className="text-[9px] font-mono font-bold text-amber-200 leading-tight">
@@ -1221,7 +1318,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* BOTTOM SECTION */}
       <div className="relative z-10 flex flex-col items-center gap-2">
         {!showTouch && (
-          <div className="hidden md:block fixed bottom-4 left-4 z-10">
+          <div className="hidden md:flex fixed bottom-4 left-4 z-10 flex-col gap-1.5 items-start">
+            {telemetry.voraxisTracker.enabled && (
+              <div className="pointer-events-auto w-[238px] rounded bg-zinc-950/92 border border-rose-500/60 px-2.5 py-2 text-[10px] font-mono tabular-nums shadow-lg">
+                <div className="flex items-center justify-between gap-2 text-rose-300 font-bold">
+                  <span className="flex items-center gap-1">
+                    <Compass className="w-3 h-3 shrink-0" />
+                    VORAXIS TRACKER [T]
+                  </span>
+                  <span>
+                    {telemetry.voraxisTracker.bearingDeg}° {telemetry.voraxisTracker.compassCardinal} · {telemetry.voraxisTracker.distanceM}m
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[9px] text-zinc-200">
+                  <span>{telemetry.voraxisTracker.zoneLabel}</span>
+                  <span className="text-amber-300">
+                    REL {telemetry.voraxisTracker.relativeBearingDeg > 0 ? `+${telemetry.voraxisTracker.relativeBearingDeg}` : telemetry.voraxisTracker.relativeBearingDeg}°
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[9px] text-zinc-400">
+                  POS ({telemetry.voraxisTracker.coords.join(', ')}) · NEST ({telemetry.voraxisTracker.nestCoords.join(', ')})
+                </div>
+                <div className="mt-1 pt-1 border-t border-white/10 text-[9px] text-cyan-200 leading-snug">
+                  {telemetry.voraxisTracker.routeSummary}
+                </div>
+              </div>
+            )}
             <TacticalMinimap telemetry={telemetry} />
           </div>
         )}
@@ -1406,7 +1528,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 DIVE / SURFACE
               </button>
             )}
-            {isGun && (
+            {isCobraActive && (
+              <button
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  onHeliAction('rpg');
+                }}
+                onClick={() => onHeliAction('rpg')}
+                className="w-16 h-16 rounded-full bg-orange-700/85 border-2 border-orange-300 text-xs font-black text-white flex items-center justify-center"
+              >
+                FIRE RPG
+              </button>
+            )}
+            {(isGun || isCobraActive) && (
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
@@ -1415,7 +1549,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 onClick={onReload}
                 className="w-14 h-14 rounded-full bg-black/55 border-2 border-white/35 text-xs font-bold text-white flex items-center justify-center"
               >
-                Reload
+                {isCobraActive ? 'Rearm' : 'Reload'}
               </button>
             )}
 
@@ -1432,7 +1566,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onMouseUp={onPrimaryEnd}
               className="w-16 h-16 rounded-full bg-black/60 border-2 border-white/45 text-xs font-bold text-white flex items-center justify-center"
             >
-              {isGun ? 'Shoot' : 'Use'}
+              {isCobraActive ? '20MM' : isGun ? 'Shoot' : 'Use'}
             </button>
 
             <button

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Monitor, Smartphone, Sparkles, X } from 'lucide-react';
-import { GraphicsPreset, GraphicsSettings, TimeOfDay } from '../game/types';
+import { GraphicsPreset, GraphicsSettings, PerfStatsTelemetry, TimeOfDay } from '../game/types';
 
 interface GraphicsModalProps {
   open: boolean;
@@ -8,6 +8,7 @@ interface GraphicsModalProps {
   fps: number;
   renderResolution: string;
   renderScale: number;
+  perfStats?: PerfStatsTelemetry;
   onChange: (next: GraphicsSettings) => void;
   onClose: () => void;
 }
@@ -18,6 +19,7 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
   fps,
   renderResolution,
   renderScale,
+  perfStats,
   onChange,
   onClose,
 }) => {
@@ -161,7 +163,7 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
                   PC Ultra RT
                 </div>
                 <div className="text-[11px] text-zinc-400 mt-1">
-                  Physics-based IBL, cube reflections, ACES bloom &amp; 2048px soft shadows
+                  Physics-based IBL, planar/cube reflections, volumetric shafts &amp; 4096px soft shadows
                 </div>
               </button>
 
@@ -262,6 +264,87 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
               </div>
             </div>
           </div>
+
+          {perfStats && (
+            <div className="rounded-lg bg-zinc-900/90 border border-white/10 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-display text-xs font-bold tracking-wide text-zinc-200">
+                  RENDERING DIAGNOSTICS &amp; PIPELINE TELEMETRY
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono-num uppercase font-bold ${
+                    perfStats.qualityTier === 'ultra'
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-400/30'
+                      : perfStats.qualityTier === 'high'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                      : perfStats.qualityTier === 'balanced'
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                      : 'bg-rose-500/20 text-rose-300 border border-rose-400/30'
+                  }`}
+                >
+                  TIER: {perfStats.qualityTier}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono-num">
+                <div className="rounded bg-zinc-950/80 border border-white/5 px-2.5 py-1.5">
+                  <div className="text-[10px] text-zinc-400">FRAME PACE</div>
+                  <div className="text-white font-semibold">
+                    {perfStats.fps} FPS · {perfStats.frameTimeMs.toFixed(1)} ms
+                  </div>
+                </div>
+                <div className="rounded bg-zinc-950/80 border border-white/5 px-2.5 py-1.5">
+                  <div className="text-[10px] text-zinc-400">DRAW CALLS</div>
+                  <div className="text-white font-semibold">
+                    {perfStats.drawCalls}{' '}
+                    <span className="text-emerald-400">(-{perfStats.drawCallsSaved})</span>
+                  </div>
+                </div>
+                <div className="rounded bg-zinc-950/80 border border-white/5 px-2.5 py-1.5">
+                  <div className="text-[10px] text-zinc-400">TRIANGLES</div>
+                  <div className="text-white font-semibold">
+                    {(perfStats.triangles / 1000).toFixed(1)}k
+                  </div>
+                </div>
+                <div className="rounded bg-zinc-950/80 border border-white/5 px-2.5 py-1.5">
+                  <div className="text-[10px] text-zinc-400">PLANAR REFL</div>
+                  <div className="text-white font-semibold">
+                    {perfStats.planarReflectionMs.toFixed(2)} ms
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono-num text-zinc-300">
+                <div>
+                  Geo/Tex: <span className="text-white">{perfStats.geometries} / {perfStats.textures}</span>
+                </div>
+                <div>
+                  Shadow Culled: <span className="text-emerald-400">{perfStats.culledShadowCasters}</span>
+                </div>
+                <div>
+                  Heap:{' '}
+                  <span className="text-white">
+                    {perfStats.memoryMb !== null ? `${perfStats.memoryMb} MB` : 'N/A'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="text-[11px] font-mono-num text-zinc-400 pt-1 border-t border-white/10 flex flex-wrap gap-x-4 gap-y-1">
+                <span>
+                  Active:{' '}
+                  <span className="text-sky-300">
+                    {perfStats.activeZones.length > 0 ? perfStats.activeZones.join(', ') : 'none'}
+                  </span>
+                </span>
+                <span>
+                  Culled:{' '}
+                  <span className="text-zinc-300">
+                    {perfStats.culledZones.length > 0 ? perfStats.culledZones.join(', ') : 'none'}
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

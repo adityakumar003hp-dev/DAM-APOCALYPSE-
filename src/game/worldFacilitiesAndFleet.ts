@@ -8,7 +8,7 @@ import {
   WallBox,
 } from './worldBuilder';
 import { CctvCameraPreset, StructuralSectionId, VehicleType } from './types';
-import { createOutboardBoat } from './entities';
+import { CobraHelicopterRig, createCobraHelicopter, createOutboardBoat } from './entities';
 
 export interface ConstructedBarrierSlot {
   id: string;
@@ -45,8 +45,10 @@ export interface FacilitiesAndFleetRefs {
   cctvCameraNodes: Array<{ pos: THREE.Vector3; lookAt: THREE.Vector3; lens: THREE.Mesh }>;
   // Vehicles
   fleetGroups: Record<Exclude<VehicleType, 'atv'>, THREE.Group>;
-  heliMainRotor: THREE.Mesh;
-  heliTailRotor: THREE.Mesh;
+  heliMainRotor: THREE.Object3D;
+  heliTailRotor: THREE.Object3D;
+  secondaryCobraRig: CobraHelicopterRig;
+  cobraRigs: Record<'helicopter' | 'cobra_primary', CobraHelicopterRig>;
   // Underwater Wildlife & Sampling
   fishInst: THREE.InstancedMesh;
   fishSeeds: Array<{ baseX: number; baseY: number; baseZ: number; radius: number; speed: number; phase: number }>;
@@ -464,101 +466,74 @@ export function buildFacilitiesAndFleet(
     radius: 5.5,
   });
 
-  // D. Stealth Ducted VTOL Gunship / Hydro Interceptor (Helipad at X=104, Y=8.0, Z=-18)
-  const helicopterGroup = new THREE.Group();
-  helicopterGroup.position.set(104, 8.0, -18);
-  const vtolBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x475569,
-    roughness: 0.34,
-    metalness: 0.78,
-  });
-  const vtolTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.42,
-    metalness: 0.65,
-  });
-  const vtolIntakeDarkMat = new THREE.MeshStandardMaterial({
-    color: 0x090d14,
-    roughness: 0.55,
-    metalness: 0.72,
-  });
-  const hHull = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.25, 4.9), vtolBodyMat);
-  hHull.position.set(0, 1.52, 0);
-  hHull.castShadow = true;
-  const hSpine = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.42, 3.8), vtolTrimMat);
-  hSpine.position.set(0, 2.28, -0.35);
-  const hNose = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.96, 1.85), cyanGlassMat);
-  hNose.position.set(0, 1.56, 2.65);
-  hNose.rotation.x = 0.22;
-  const hChinSensor = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), darkSteelMat);
-  hChinSensor.position.set(0, 0.88, 2.65);
-  const hBoom = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 4.7), vtolBodyMat);
-  hBoom.position.set(0, 1.82, -4.15);
-  const hTailWing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 0.68), vtolTrimMat);
-  hTailWing.position.set(0, 2.04, -6.0);
-  for (const sx of [-1, 1]) {
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.05, 0.85), vtolBodyMat);
-    fin.position.set(sx * 1.15, 2.48, -6.05);
-    fin.rotation.z = -sx * 0.22;
-    const skid = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 4.3, 8), steelMat);
-    skid.rotation.x = Math.PI / 2;
-    skid.position.set(sx * 1.05, 0.14, 0.25);
-    const strutF = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.92, 6), steelMat);
-    strutF.position.set(sx * 0.88, 0.54, 1.35);
-    strutF.rotation.z = sx * 0.36;
-    const strutR = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.92, 6), steelMat);
-    strutR.position.set(sx * 0.88, 0.54, -0.95);
-    strutR.rotation.z = sx * 0.36;
-    const wingStub = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.18, 1.18), vtolBodyMat);
-    wingStub.position.set(sx * 1.48, 1.86, 0.32);
-    const navStrip = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.06, 0.1), cyanCoreMat);
-    navStrip.position.set(sx * 1.48, 1.96, 0.88);
-    // Enclosed ducted fan nacelle (anodized shroud, recessed stator barrel, hub & 4 fan blades)
-    const nacelle = new THREE.Group();
-    nacelle.position.set(sx * 2.55, 1.86, 0.32);
-    const ductBarrel = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.84, 0.84, 0.48, 18, 1, true),
-      vtolTrimMat
-    );
-    const ductInner = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.76, 0.76, 0.46, 18, 1, true),
-      vtolIntakeDarkMat
-    );
-    ductInner.material.side = THREE.BackSide;
-    const ductLip = new THREE.Mesh(new THREE.TorusGeometry(0.8, 0.08, 8, 18), steelMat);
-    ductLip.rotation.x = Math.PI / 2;
-    ductLip.position.y = 0.22;
-    const ductAccent = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.035, 6, 18), cyanCoreMat);
-    ductAccent.rotation.x = Math.PI / 2;
-    const fanHub = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.36, 10), steelMat);
-    const bladeA = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.04, 0.16), darkSteelMat);
-    const bladeB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 1.38), darkSteelMat);
-    const exhaustCone = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 0.55, 10), darkSteelMat);
-    exhaustCone.rotation.x = Math.PI / 2;
-    exhaustCone.position.set(sx * 0.92, 1.84, -2.55);
-    nacelle.add(ductBarrel, ductInner, ductLip, ductAccent, fanHub, bladeA, bladeB);
-    helicopterGroup.add(fin, skid, strutF, strutR, wingStub, navStrip, nacelle, exhaustCone);
+  // D. Secondary Dam Helipad & Armed AH-1Z Cobra Gunship (X=95..113, Y=8.0, Z=-28..-8; center 104, 8.0, -18)
+  const secPadDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(16.2, 0.06, 16.2),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.25 })
+  );
+  secPadDeck.position.set(104.0, 8.03, -18.0);
+  secPadDeck.receiveShadow = true;
+  scene.add(secPadDeck);
+  const secPadRing = new THREE.Mesh(new THREE.RingGeometry(5.6, 6.2, 32), yellowSafetyMat);
+  secPadRing.rotation.x = -Math.PI / 2;
+  secPadRing.position.set(104.0, 8.065, -18.0);
+  scene.add(secPadRing);
+  for (const [hx, hw, hd] of [
+    [101.6, 0.55, 4.4],
+    [106.4, 0.55, 4.4],
+    [104.0, 4.8, 0.55],
+  ] as Array<[number, number, number]>) {
+    const hMark = new THREE.Mesh(new THREE.BoxGeometry(hw, 0.02, hd), yellowSafetyMat);
+    hMark.position.set(hx, 8.07, -18.0);
+    scene.add(hMark);
   }
-  const heliMainRotor = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.08, 0.28), steelMat);
-  heliMainRotor.position.set(0, 2.72, 0.2);
-  const crossBlade = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 8.8), steelMat);
-  const rotorHub = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.32, 0.36, 10), cyanCoreMat);
-  rotorHub.position.y = -0.1;
-  heliMainRotor.add(crossBlade, rotorHub);
-  const heliTailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.45, 0.22), cyanCoreMat);
-  heliTailRotor.position.set(0.32, 2.02, -6.35);
-  helicopterGroup.add(hHull, hSpine, hNose, hChinSensor, hBoom, hTailWing, heliMainRotor, heliTailRotor);
+  for (const [bx, bz] of [
+    [96.6, -25.4],
+    [111.4, -25.4],
+    [96.6, -10.6],
+    [111.4, -10.6],
+  ] as Array<[number, number]>) {
+    addBox(0.32, 0.45, 0.32, bx, 8.23, bz, darkSteelMat, false, false);
+    addBox(0.24, 0.14, 0.24, bx, 8.52, bz, yellowSafetyMat, false, false);
+  }
+  // Windsock mast & ordnance crate clear of Z=-28.0 (keeps ladder at Z=-29 open)
+  addBox(0.14, 3.2, 0.14, 111.8, 9.6, -26.4, steelMat, false, false);
+  const sockMesh = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.35, 8), workshopOrangeMat);
+  sockMesh.rotation.z = -Math.PI / 2 + 0.18;
+  sockMesh.position.set(112.4, 10.95, -26.4);
+  scene.add(sockMesh);
+  addBox(2.2, 1.05, 1.15, 96.8, 8.53, -26.2, darkSteelMat, true);
+  addBox(1.9, 0.18, 0.9, 96.8, 9.14, -26.2, yellowSafetyMat, false, false);
+  addSign(['SECONDARY DAM HELIPAD', 'AH-1Z COBRA · 20MM + RPG'], 4.2, 1.05, 96.8, 10.4, -26.2, 0, '#050a14', '#facc15');
+
+  const secondaryCobraRig = createCobraHelicopter('secondary');
+  const helicopterGroup = secondaryCobraRig.group;
+  helicopterGroup.position.set(104, 8.0, -18);
+  helicopterGroup.rotation.y = Math.PI;
+  const heliMainRotor = secondaryCobraRig.mainRotor;
+  const heliTailRotor = secondaryCobraRig.tailRotor;
   scene.add(helicopterGroup);
   dynamicObjects.push(helicopterGroup);
-  interactives.push({
-    id: 'board_helicopter',
-    label: 'Aegis VTOL Interceptor',
-    actionText: 'Pilot Stealth VTOL (Aerial Twin-Dam Flight)',
-    type: 'vehicle',
-    extraId: 'helicopter',
-    position: new THREE.Vector3(104, 9.0, -18),
-    radius: 5.8,
-  });
+  interactives.push(
+    {
+      id: 'board_helicopter',
+      label: 'AH-1Z Cobra Gunship (Secondary Dam)',
+      actionText: 'Pilot Secondary AH-1Z Cobra (20mm Gun · 7-Tube RPGs · Winch)',
+      type: 'vehicle',
+      extraId: 'helicopter',
+      position: new THREE.Vector3(104, 9.0, -18),
+      radius: 5.8,
+    },
+    {
+      id: 'inspect_cobra_secondary',
+      label: 'Secondary Cobra Cockpit Canopy',
+      actionText: 'Open/Close Secondary Cobra Canopy & Inspect Dual Cockpit',
+      type: 'cobra_canopy',
+      extraId: 'helicopter',
+      position: new THREE.Vector3(101.6, 8.9, -16.2),
+      radius: 4.8,
+    }
+  );
 
   // E. Three-Zone Deep Research Submersible Fleet (Zone 1 Deep Lake, Zone 2 Primary Reservoir, Zone 3 Secondary Reservoir)
   const buildSubmersible = (
@@ -1080,6 +1055,7 @@ export function buildFacilitiesAndFleet(
       forklift: forkliftGroup,
       excavator: excavatorGroup,
       helicopter: helicopterGroup,
+      cobra_primary: helicopterGroup,
       submarine: submarineGroup,
       submarine_deep: deepSubmarineGroup,
       submarine_secondary: secondarySubmarineGroup,
@@ -1090,6 +1066,11 @@ export function buildFacilitiesAndFleet(
     },
     heliMainRotor,
     heliTailRotor,
+    secondaryCobraRig,
+    cobraRigs: {
+      helicopter: secondaryCobraRig,
+      cobra_primary: secondaryCobraRig,
+    },
     fishInst,
     fishSeeds,
     waterProbes,

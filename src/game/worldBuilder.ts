@@ -54,12 +54,14 @@ import {
   OCEAN_Z_MIN,
 } from './oceanEcosystem';
 import {
+  ABYSSAL_SHAFT_CENTER,
   buildDeepLakeExpansion,
   DEEP_LAKE_BOUNDS,
   DeepLakeExpansionRefs,
   getDeepLakeBedHeight,
   getDeepLakeVerticalTier,
   getSubterraneanFloorAndBounds,
+  PRIMORDIAL_TUNNEL_BOUNDS,
 } from './deepLakeExpansion';
 import {
   buildHadalCavernExpansion,
@@ -83,6 +85,8 @@ import { buildPrimarySpillwayGatesAndDualGalleries } from './galleriesAndPrimary
 import { buildFacilitiesPartA } from './facilityBuildersA';
 import { buildFacilitiesPartB } from './facilityBuildersB';
 import { buildEmergencyEvacuationCenter, EvacCenterRefs } from './evacuationCenter';
+import { WorldSpatialIndex } from './worldSpatialIndex';
+import { optimizeStaticWorldRendering, SceneOptimizationReport } from './sceneOptimizer';
 
 export interface FloorZone {
   minX: number;
@@ -249,6 +253,8 @@ export interface DamWorld {
   facilitiesBundle: DamFacilitiesBundle;
   evacCenter: EvacCenterRefs;
   hologramMaterials: THREE.ShaderMaterial[];
+  spatialIndex: WorldSpatialIndex;
+  optimizationReport: SceneOptimizationReport;
   getLocationName: (x: number, y: number, z: number) => string;
   getGroundHeight: (x: number, y: number, z: number) => number;
   getTerrainHeight: (x: number, z: number) => number;
@@ -305,70 +311,106 @@ export function buildDamWorld(
     uSpillwayCutaway: { value: 0.0 },
   };
 
-  // Shared PBR Materials (physically calibrated normals, reflections, and world-space moisture/weathering)
-  const damConcreteMat = new THREE.MeshStandardMaterial({
+  // Shared High-End PBR Materials (MeshPhysicalMaterial with crevice AO, anisotropic steel, wet-film clearcoat & world weathering)
+  const damConcreteMat = new THREE.MeshPhysicalMaterial({
     map: tex.concreteDam.map,
     normalMap: tex.concreteDam.normalMap,
-    normalScale: new THREE.Vector2(1.55, 1.55),
+    normalScale: new THREE.Vector2(1.65, 1.65),
     roughnessMap: tex.concreteDam.roughnessMap,
-    roughness: 0.88,
+    aoMap: tex.concreteDam.aoMap ?? null,
+    aoMapIntensity: 0.85,
+    roughness: 0.86,
     metalness: 0.06,
-    envMapIntensity: 0.95,
+    ior: 1.48,
+    specularIntensity: 0.65,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.28,
+    envMapIntensity: 1.05,
   });
   applyRealisticSurfaceWeathering(damConcreteMat, weatherUniforms, 'concrete');
 
-  const cleanConcreteMat = new THREE.MeshStandardMaterial({
+  const cleanConcreteMat = new THREE.MeshPhysicalMaterial({
     map: tex.concreteClean.map,
     normalMap: tex.concreteClean.normalMap,
-    normalScale: new THREE.Vector2(1.2, 1.2),
+    normalScale: new THREE.Vector2(1.25, 1.25),
     roughnessMap: tex.concreteClean.roughnessMap,
-    roughness: 0.74,
+    aoMap: tex.concreteClean.aoMap ?? null,
+    aoMapIntensity: 0.72,
+    roughness: 0.72,
     metalness: 0.06,
-    envMapIntensity: 0.95,
+    ior: 1.48,
+    specularIntensity: 0.7,
+    clearcoat: 0.06,
+    clearcoatRoughness: 0.26,
+    envMapIntensity: 1.02,
   });
   applyRealisticSurfaceWeathering(cleanConcreteMat, weatherUniforms, 'concrete');
 
-  const steelMat = new THREE.MeshStandardMaterial({
+  const steelMat = new THREE.MeshPhysicalMaterial({
     map: tex.brushedMetal.map,
     normalMap: tex.brushedMetal.normalMap,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(1.25, 1.25),
     roughnessMap: tex.brushedMetal.roughnessMap,
-    roughness: 0.3,
-    metalness: 0.9,
+    aoMap: tex.brushedMetal.aoMap ?? null,
+    aoMapIntensity: 0.8,
+    roughness: 0.28,
+    metalness: 0.92,
+    anisotropy: 0.78,
+    anisotropyRotation: 0.0,
+    clearcoat: 0.14,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 1.55,
+  });
+
+  const darkSteelMat = new THREE.MeshPhysicalMaterial({
+    color: 0x262c36,
+    normalMap: tex.brushedMetal.normalMap,
+    aoMap: tex.brushedMetal.aoMap ?? null,
+    aoMapIntensity: 0.85,
+    roughness: 0.34,
+    metalness: 0.88,
+    anisotropy: 0.72,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.26,
     envMapIntensity: 1.45,
   });
 
-  const darkSteelMat = new THREE.MeshStandardMaterial({
-    color: 0x262c36,
-    normalMap: tex.brushedMetal.normalMap,
-    roughness: 0.36,
-    metalness: 0.86,
-    envMapIntensity: 1.35,
-  });
-
-  const roadMat = new THREE.MeshStandardMaterial({
+  const roadMat = new THREE.MeshPhysicalMaterial({
     map: tex.asphaltRoad.map,
     normalMap: tex.asphaltRoad.normalMap,
-    normalScale: new THREE.Vector2(1.35, 1.35),
+    normalScale: new THREE.Vector2(1.45, 1.45),
     roughnessMap: tex.asphaltRoad.roughnessMap,
-    roughness: 0.7,
+    aoMap: tex.asphaltRoad.aoMap ?? null,
+    aoMapIntensity: 0.78,
+    roughness: 0.68,
     metalness: 0.1,
-    envMapIntensity: 1.05,
+    ior: 1.45,
+    specularIntensity: 0.82,
+    clearcoat: 0.14,
+    clearcoatRoughness: 0.24,
+    envMapIntensity: 1.15,
   });
   applyRealisticSurfaceWeathering(roadMat, weatherUniforms, 'road');
 
-  const floorTileMat = new THREE.MeshStandardMaterial({
+  const floorTileMat = new THREE.MeshPhysicalMaterial({
     map: tex.floorTile.map,
     normalMap: tex.floorTile.normalMap,
     roughnessMap: tex.floorTile.roughnessMap,
-    roughness: 0.5,
-    metalness: 0.12,
-    envMapIntensity: 1.0,
+    aoMap: tex.floorTile.aoMap ?? null,
+    aoMapIntensity: 0.75,
+    roughness: 0.44,
+    metalness: 0.14,
+    ior: 1.5,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.18,
+    envMapIntensity: 1.15,
   });
 
   const ceilingMat = new THREE.MeshStandardMaterial({
     map: tex.ceilingGrid.map,
     normalMap: tex.ceilingGrid.normalMap,
+    aoMap: tex.ceilingGrid.aoMap ?? null,
+    aoMapIntensity: 0.75,
     roughness: 0.85,
   });
 
@@ -376,18 +418,24 @@ export function buildDamWorld(
     map: tex.woodPlank.map,
     normalMap: tex.woodPlank.normalMap,
     roughnessMap: tex.woodPlank.roughnessMap,
+    aoMap: tex.woodPlank.aoMap ?? null,
+    aoMapIntensity: 0.7,
     roughness: 0.65,
     metalness: 0.04,
   });
 
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x93c5fd,
-    roughness: 0.06,
-    metalness: 0.12,
+    roughness: 0.04,
+    metalness: 0.08,
+    ior: 1.52,
+    reflectivity: 0.92,
+    specularIntensity: 1.0,
     transparent: true,
     opacity: 0.34,
     clearcoat: 1.0,
-    envMapIntensity: 1.5,
+    clearcoatRoughness: 0.03,
+    envMapIntensity: 1.75,
     depthWrite: false,
   });
 
@@ -616,8 +664,10 @@ export function buildDamWorld(
   }
   terrainGeo.computeVertexNormals();
   const normAttr = terrainGeo.attributes.normal;
-  const colors = new Float32Array(posAttr.count * 3);
-  const cShoreSlate = new THREE.Color(0x28323c);
+    const colors = new Float32Array(posAttr.count * 3);
+  const cGoldenSand = new THREE.Color(0xc2a978);
+  const cSortedGravel = new THREE.Color(0x847663);
+  const cDeepSandGravel = new THREE.Color(0x524c41);
   const cLoam = new THREE.Color(0x2c4625);
   const cAlpineRock = new THREE.Color(0x525760);
   const cGraniteCliff = new THREE.Color(0x3a3f47);
@@ -626,11 +676,21 @@ export function buildDamWorld(
 
   for (let i = 0; i < posAttr.count; i++) {
     const h = posAttr.getY(i);
+    const wz = posAttr.getZ(i) - 350;
     const ny = normAttr.getY(i);
     const slope = 1.0 - THREE.MathUtils.clamp(ny, 0, 1);
 
-    if (h < 2.8) {
-      tmpColor.copy(cShoreSlate);
+    const inSecondarySubmerged = wz >= -42 && h < 3.4;
+    const inPrimarySubmerged = wz < -42 && wz >= -405 && h < 59.5;
+    const inDeepLakeSubmerged = wz < -405 && h < 100.0;
+
+    if (inSecondarySubmerged || inPrimarySubmerged || inDeepLakeSubmerged) {
+      const gravelMix = THREE.MathUtils.clamp(slope * 2.15, 0, 1);
+      const baseBed = inDeepLakeSubmerged ? cDeepSandGravel : cGoldenSand;
+      tmpColor.copy(baseBed).lerp(cSortedGravel, gravelMix);
+      if (slope > 0.58) {
+        tmpColor.lerp(cGraniteCliff, THREE.MathUtils.clamp((slope - 0.58) * 2.2, 0, 0.85));
+      }
     } else if (h > 64 && slope < 0.44) {
       const snowBlend = THREE.MathUtils.clamp((h - 64) / 28, 0, 1) * (1.0 - slope * 1.35);
       tmpColor.copy(cAlpineRock).lerp(cSnow, THREE.MathUtils.clamp(snowBlend, 0, 1));
@@ -644,15 +704,42 @@ export function buildDamWorld(
   }
   terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
-  const terrainMat = new THREE.MeshStandardMaterial({
+  // Cut true open holes in terrainMesh index for the 76m Descending Abyssal Shaft & Northern Rift Tunnel mouth (eliminates backface ceilings/plugs)
+  if (terrainGeo.index) {
+    const srcIdx = terrainGeo.index.array;
+    const cleanIdx: number[] = [];
+    for (let t = 0; t < srcIdx.length; t += 3) {
+      const i0 = srcIdx[t];
+      const i1 = srcIdx[t + 1];
+      const i2 = srcIdx[t + 2];
+      const cx = (posAttr.getX(i0) + posAttr.getX(i1) + posAttr.getX(i2)) / 3;
+      const cz = (posAttr.getZ(i0) + posAttr.getZ(i1) + posAttr.getZ(i2)) / 3 - 350;
+
+      const distShaft = Math.hypot(cx - ABYSSAL_SHAFT_CENTER.x, cz - ABYSSAL_SHAFT_CENTER.z);
+      const insideShaftHole = distShaft < ABYSSAL_SHAFT_CENTER.innerShaftRadius - 1.5;
+      const insideRiftCutout =
+        cz < -884 && Math.abs(cx - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 6;
+
+      if (!insideShaftHole && !insideRiftCutout) {
+        cleanIdx.push(i0, i1, i2);
+      }
+    }
+    terrainGeo.setIndex(cleanIdx);
+  }
+
+  const terrainMat = new THREE.MeshPhysicalMaterial({
     vertexColors: true,
     map: tex.rockCliff.map,
     normalMap: tex.rockCliff.normalMap,
-    normalScale: new THREE.Vector2(2.15, 2.15),
+    normalScale: new THREE.Vector2(2.25, 2.25),
     roughnessMap: tex.rockCliff.roughnessMap,
+    aoMap: tex.rockCliff.aoMap ?? null,
+    aoMapIntensity: 0.88,
     roughness: 0.88,
     metalness: 0.05,
-    envMapIntensity: 0.85,
+    ior: 1.46,
+    specularIntensity: 0.55,
+    envMapIntensity: 0.92,
   });
   applyRealisticSurfaceWeathering(terrainMat, weatherUniforms, 'terrain');
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -4600,6 +4687,9 @@ export function buildDamWorld(
     waterMaterial
   );
 
+  facilities.fleetGroups.cobra_primary = expansion.cobraPrimaryRig.group;
+  facilities.cobraRigs.cobra_primary = expansion.cobraPrimaryRig;
+
   // =========================================================
   // 8B. PRIMARY 5 SPILLWAY GATES, DUAL INTERNAL GALLERIES & ALL 23 FACILITIES
   // =========================================================
@@ -4682,39 +4772,45 @@ export function buildDamWorld(
   });
 
   // =========================================================
-  // 9. GROUND HEIGHT & LOCATION QUERY HELPERS
+  // 9. SPATIAL HASH INDEX, GROUND HEIGHT & LOCATION QUERY HELPERS
   // =========================================================
+  const dynamicWalls = new Set<WallBox>([
+    damCenterWallBox,
+    ...damCenterParapetWallBoxes,
+    facilities.securityGateWall,
+    facilities.shelterDoorWall,
+  ]);
+  for (let i = 0; i < specialDoors.length; i++) {
+    dynamicWalls.add(specialDoors[i].wallBox);
+  }
+  for (let i = 0; i < facilities.barrierSlots.length; i++) {
+    dynamicWalls.add(facilities.barrierSlots[i].wallBox);
+  }
+  for (let i = 0; i < facilitiesBundle.garageDoors.length; i++) {
+    dynamicWalls.add(facilitiesBundle.garageDoors[i].wallBox);
+  }
+  const dynamicFloors = new Set<FloorZone>();
+  for (let i = 0; i < facilitiesBundle.relocatables.length; i++) {
+    const rb = facilitiesBundle.relocatables[i];
+    for (let w = 0; w < rb.walls.length; w++) {
+      dynamicWalls.add(rb.walls[w].box);
+    }
+    for (let f = 0; f < rb.floors.length; f++) {
+      dynamicFloors.add(rb.floors[f].zone);
+    }
+  }
+
+  const spatialIndex = new WorldSpatialIndex(walls, floors, ramps, {
+    cellSize: 24,
+    dynamicWalls,
+    dynamicFloors,
+  });
+
   const getGroundHeight = (x: number, currentY: number, z: number): number => {
     if (z <= -1080 || (currentY < 6.0 && z <= -340)) {
       return getSubterraneanFloorAndBounds(x, currentY, z).floorY;
     }
-    // Check ramps first
-    for (const r of ramps) {
-      if (x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ) {
-        const t =
-          r.axis === 'x'
-            ? THREE.MathUtils.clamp((x - r.minX) / (r.maxX - r.minX), 0, 1)
-            : THREE.MathUtils.clamp((z - r.minZ) / (r.maxZ - r.minZ), 0, 1);
-        const ry = THREE.MathUtils.lerp(r.startY, r.endY, t);
-        if (Math.abs(currentY - ry) < 3.4) return ry;
-      }
-    }
-
-    // Check floor platforms closest at or below currentY + step height
-    let bestY = -2.2;
-    let found = false;
-    for (const f of floors) {
-      if (x >= f.minX && x <= f.maxX && z >= f.minZ && z <= f.maxZ) {
-        if (f.y <= currentY + 2.4 && (!found || f.y > bestY)) {
-          bestY = f.y;
-          found = true;
-        }
-      }
-    }
-    if (found) return bestY;
-
-    // Continuous terrain fallback across canyon hills, Vortarix Island beaches/trails & reservoirs
-    return Math.max(-2.2, Math.min(140, getTerrainHeight(x, z)));
+    return spatialIndex.getGroundHeight(x, currentY, z, getTerrainHeight);
   };
 
   const getLocationName = (x: number, y: number, z: number): string => {
@@ -4779,6 +4875,9 @@ export function buildDamWorld(
     }
     if (z >= -426 && z <= -372 && x >= -40 && x <= 70) {
       if (y > 100) return 'Primary Dam Crest';
+      if (y >= 93.8 && y <= 102 && x >= 27 && x <= 49 && z >= -394 && z <= -374) {
+        return 'Primary Dam Helipad';
+      }
       if (y >= 93.8 && y <= 100 && x >= -37 && x <= 56) {
         return x <= 18.5 ? 'Primary Powerhouse Roof' : 'Primary East Wing Roof';
       }
@@ -4892,7 +4991,7 @@ export function buildDamWorld(
       if (y >= 15.5 && y < 21.0) return 'Secondary Dam Inspection Gallery';
       if (x <= 58.5 && y >= 7.5 && y < 13.0) return 'Secondary Dam Drainage Gallery';
     }
-    if (x >= 95 && x <= 113 && z >= -28 && z <= -8 && y >= 7) return 'East Canyon Helipad';
+    if (x >= 95 && x <= 113 && z >= -28 && z <= -8 && y >= 7) return 'Secondary Dam Helipad';
     if (x >= 12 && x <= 113 && z >= -32 && z <= 14) return 'Main Entrance Plaza';
     if (x >= 20 && x <= 38 && z > 14) return 'Approach Bridge Road';
     if (z >= OCEAN_Z_MIN) return `Ocean · ${getOceanHabitatAt(x, y, z).name}`;
@@ -4956,6 +5055,24 @@ export function buildDamWorld(
       obj.updateMatrix();
       obj.matrixAutoUpdate = false;
     }
+  });
+
+  const optimizationReport = optimizeStaticWorldRendering(scene, {
+    dynamicRoots,
+    worldSpaceMaterials: new Set([
+      damConcreteMat,
+      cleanConcreteMat,
+      roadMat,
+      steelMat,
+      terrainMat,
+      floorTileMat,
+    ]),
+    biomeRoots: [
+      deepLake.root,
+      hadalCavern.root,
+      primordialExpanse.root,
+      vortarixIsland.root,
+    ],
   });
 
   return {
@@ -5035,6 +5152,8 @@ export function buildDamWorld(
       ...expansion.hologramMaterials,
       ...facilities.hologramMaterials,
     ],
+    spatialIndex,
+    optimizationReport,
     getLocationName,
     getGroundHeight,
     getTerrainHeight,

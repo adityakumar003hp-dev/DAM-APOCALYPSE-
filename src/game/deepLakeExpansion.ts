@@ -240,14 +240,14 @@ export function getDeepLakeBedHeight(worldX: number, worldZ: number): number {
     108.0
   );
 
-  // Carve smooth submerged underwater portal at the far north end (Z <= -875, X around -10)
-  if (worldZ <= -870 && Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < 52) {
+  // Carve smooth submerged underwater portal at the far north end (Z <= -865, X around -10)
+  if (worldZ <= -865 && Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < 54) {
     const lateral = THREE.MathUtils.clamp(
-      Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) / 52,
+      Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) / 54,
       0,
       1
     );
-    const depthDip = THREE.MathUtils.lerp(4.0, -48.0, THREE.MathUtils.clamp((-870 - worldZ) / 64, 0, 1));
+    const depthDip = THREE.MathUtils.lerp(-4.0, -56.0, THREE.MathUtils.clamp((-865 - worldZ) / 55, 0, 1));
     surfaceBed = Math.min(surfaceBed, THREE.MathUtils.lerp(depthDip, surfaceBed, lateral * lateral));
   }
 
@@ -279,7 +279,7 @@ export function getDeepLakeVerticalTier(
   worldZ: number = -568
 ): DeepLakeVerticalTier {
   if (worldZ < PRIMORDIAL_EXPANSE_BOUNDS.maxZ) return 'primordial_expanse';
-  if (worldZ < -885 && worldY < 58) return 'primordial_tunnel';
+  if (worldZ < -885 && worldY < 92) return 'primordial_tunnel';
   if (worldY > 4.0) return 'upper_deep_lake';
   if (worldY >= SUNKEN_PLAIN_BOUNDS.floorY - 6.0) return 'sunken_plain_900ft';
   if (worldY > HADAL_CAVERN_BOUNDS.ceilingY) return 'descending_shaft';
@@ -325,7 +325,7 @@ export function getSubterraneanFloorAndBounds(
     worldZ <= PRIMORDIAL_TUNNEL_BOUNDS.maxZ &&
     worldZ > PRIMORDIAL_EXPANSE_BOUNDS.maxZ &&
     Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth &&
-    currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY + 4;
+    currentY <= 92;
   if (inTunnelCorridor) {
     const t = THREE.MathUtils.clamp(
       (PRIMORDIAL_TUNNEL_BOUNDS.maxZ - worldZ) /
@@ -335,9 +335,9 @@ export function getSubterraneanFloorAndBounds(
     );
     const tunnelFloor = THREE.MathUtils.lerp(-24, -295, t);
     const tunnelCeil = THREE.MathUtils.lerp(
-      DEEP_LAKE_BOUNDS.waterSurfaceY - 0.6,
+      88,
       PRIMORDIAL_TUNNEL_BOUNDS.ceilingY,
-      Math.min(1, t * 1.4)
+      Math.min(1, t * 1.25)
     );
     return {
       tier: 'primordial_tunnel',
@@ -356,7 +356,7 @@ export function getSubterraneanFloorAndBounds(
     const canEnterTunnel =
       worldZ < -850 &&
       Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 4 &&
-      currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY;
+      currentY <= 92;
     return {
       tier,
       floorY: getDeepLakeBedHeight(worldX, worldZ),
@@ -521,7 +521,12 @@ export function getDeepLakeSimulatedDepthM(
 
 export interface DeepLakeExpansionRefs {
   root: THREE.Group;
-  update: (elapsed: number, cameraPos: THREE.Vector3, waterSurfaceY: number) => void;
+  update: (
+    elapsed: number,
+    cameraPos: THREE.Vector3,
+    waterSurfaceY: number,
+    secondaryObserverPos?: THREE.Vector3 | null
+  ) => void;
   dispose: () => void;
 }
 
@@ -676,12 +681,17 @@ export function buildDeepLakeExpansion(
     root.add(rock);
   }
 
-  // 5. Soft Abyssal Mud Flats & Subtle Deep Bio-Mineral Seams (Chasm floor & Eastern Canyon)
-  const mudFlatGeo = new THREE.CylinderGeometry(28, 32, 0.8, 18);
-  const mudFlat = new THREE.Mesh(mudFlatGeo, siltMat);
+  // 5. Rippled Abyssal Sand Flats, Gravel Bars & Subtle Deep Bio-Mineral Seams (Chasm floor & Eastern Canyon)
+  const mudFlatGeo = new THREE.CylinderGeometry(32, 38, 0.9, 22);
+  const sandFlatMat = new THREE.MeshStandardMaterial({
+    color: 0x7d6d52,
+    roughness: 0.94,
+    metalness: 0.03,
+  });
+  const mudFlat = new THREE.Mesh(mudFlatGeo, sandFlatMat);
   mudFlat.position.set(DEEP_LAKE_FEATURES.siltMudBasin.x, getTerrainHeight(-4, -558) + 0.1, DEEP_LAKE_FEATURES.siltMudBasin.z);
   root.add(mudFlat);
-  disposables.push(mudFlatGeo);
+  disposables.push(mudFlatGeo, sandFlatMat);
 
   for (let c = 0; c < 12; c++) {
     const ang = (c / 12) * Math.PI * 2;
@@ -763,18 +773,36 @@ export function buildDeepLakeExpansion(
 
   return {
     root,
-    update: (elapsed: number, cameraPos: THREE.Vector3, waterSurfaceY: number) => {
-      const inDeepLakeView =
+    update: (
+      elapsed: number,
+      cameraPos: THREE.Vector3,
+      waterSurfaceY: number,
+      secondaryObserverPos: THREE.Vector3 | null = null
+    ) => {
+      const camInView =
         cameraPos.z <= -420 &&
         cameraPos.z >= DEEP_LAKE_BOUNDS.minZ - 15 &&
         cameraPos.x >= DEEP_LAKE_BOUNDS.minX - 20 &&
         cameraPos.x <= DEEP_LAKE_BOUNDS.maxX + 20;
+      const pipInView =
+        secondaryObserverPos !== null &&
+        secondaryObserverPos.z <= -420 &&
+        secondaryObserverPos.z >= DEEP_LAKE_BOUNDS.minZ - 15 &&
+        secondaryObserverPos.x >= DEEP_LAKE_BOUNDS.minX - 20 &&
+        secondaryObserverPos.x <= DEEP_LAKE_BOUNDS.maxX + 20;
+      const inDeepLakeView = camInView || pipInView;
       abyssalPoints.visible = inDeepLakeView;
       if (inDeepLakeView) {
         snowUniforms.uTime.value = elapsed;
-        const depth = Math.max(0, waterSurfaceY - cameraPos.y);
+        const lowestY = pipInView && (!camInView || secondaryObserverPos!.y < cameraPos.y)
+          ? secondaryObserverPos!.y
+          : cameraPos.y;
+        const depth = Math.max(0, waterSurfaceY - lowestY);
+        chasmGlow.visible = depth > 14;
         snowUniforms.uIntensity.value = THREE.MathUtils.clamp(0.35 + depth / 75.0, 0.35, 1.0);
         bioCrystalMat.opacity = 0.48 + Math.sin(elapsed * 2.1) * 0.22;
+      } else {
+        chasmGlow.visible = false;
       }
     },
     dispose: () => {

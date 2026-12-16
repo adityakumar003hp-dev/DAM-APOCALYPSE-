@@ -6,6 +6,12 @@ import {
   PrimaryGiantCreatureSpec,
   PrimaryHazardSpec,
 } from './marineCatalog';
+import {
+  AquaticStrikeVfxPool,
+  CreatureCombatProfile,
+  CreatureStrikeEvent,
+  getPrimaryGiantCombatProfile,
+} from './creatureCombatProfiles';
 import { GiantCreatureTelemetry, PrimaryHazardAlert } from './types';
 
 export type GiantZoneId = 'deep_lake' | 'primary_reservoir' | 'secondary_reservoir';
@@ -37,6 +43,8 @@ export interface PrimaryReservoirStepInput {
   hasShield: boolean;
   morningGloryFlowM3s: number;
   flashlightOn: boolean;
+  chernobogAwakened?: boolean;
+  chernobogPos?: { x: number; y: number; z: number };
   conduitTransfer?: PrimaryGiantConduitTransferConfig;
 }
 
@@ -74,10 +82,14 @@ interface GiantCreatureRuntime {
   currentZone: GiantZoneId;
   conduitTransit: GiantConduitTransit | null;
   portalCooldown: number;
-  behaviorState: 'patrol' | 'hunt' | 'cave_explore' | 'camouflage' | 'feeding' | 'conduit_suction';
+  behaviorState: 'patrol' | 'hunt' | 'cave_explore' | 'camouflage' | 'feeding' | 'conduit_suction' | 'flee';
   camouflageBlend: number;
   distanceM: number;
   lungeCooldown: number;
+  combatProfile: CreatureCombatProfile;
+  combatState: 'patrol' | 'stalk' | 'telegraph' | 'strike' | 'recover';
+  combatTimer: number;
+  strikeCooldown: number;
 }
 
 const _vTmp = new THREE.Vector3();
@@ -101,6 +113,10 @@ function buildGiantCreatureMesh(
   | 'camouflageBlend'
   | 'distanceM'
   | 'lungeCooldown'
+  | 'combatProfile'
+  | 'combatState'
+  | 'combatTimer'
+  | 'strikeCooldown'
 > {
   const group = new THREE.Group();
   const bodyMats: THREE.MeshStandardMaterial[] = [];
@@ -391,6 +407,8 @@ function buildGiantCreatureMesh(
 
 export class PrimaryReservoirEcosystem {
   public readonly root = new THREE.Group();
+  public readonly lastStrikeEvents: CreatureStrikeEvent[] = [];
+  private vfxPool: AquaticStrikeVfxPool;
   private disposables: Array<{ dispose: () => void }> = [];
   private giants: GiantCreatureRuntime[] = [];
   private ventPlumes: THREE.Mesh[] = [];
@@ -402,6 +420,7 @@ export class PrimaryReservoirEcosystem {
   ) {
     this.buildDeepGeography(getTerrainHeight);
     this.spawnTenGiantCreatures();
+    this.vfxPool = new AquaticStrikeVfxPool(scene, 10);
     scene.add(this.root);
   }
 
@@ -616,12 +635,17 @@ export class PrimaryReservoirEcosystem {
         camouflageBlend: 0,
         distanceM: 999,
         lungeCooldown: 0,
+        combatProfile: getPrimaryGiantCombatProfile(spec.id),
+        combatState: 'patrol',
+        combatTimer: 0,
+        strikeCooldown: 0,
       });
     }
   }
 
   public update(input: PrimaryReservoirStepInput): void {
     const { dt, elapsed, waterSurfaceY, activePos, inPrimaryReservoir } = input;
+    this.lastStrikeEvents.length = 0;
 
     // Subtle hydrothermal vent plumes & cave crystal pulse
     for (let i = 0; i < this.ventPlumes.length; i++) {
@@ -776,12 +800,16 @@ export class PrimaryReservoirEcosystem {
             : g.currentZone === 'secondary_reservoir'
             ? cfg?.secondaryWaterY ?? 0
             : waterSurfaceY;
+        const chAwake = Boolean(input.chernobogAwakened);
         const nearPrey =
+          !chAwake &&
           ((g.currentZone === 'primary_reservoir' && inPrimaryReservoir) || g.currentZone !== 'primary_reservoir') &&
           dist < detectRange &&
           activePos.y < zoneSurfaceY - 1.5;
 
-        if (nearPrey && g.lungeCooldown <= 0) {
+        if (chAwake) {
+          g.behaviorState = 'flee';
+        } else if (nearPrey && g.lungeCooldown <= 0) {
           g.behaviorState = 'hunt';
         } else if (g.spec.canCamouflage && !nearPrey && Math.sin(elapsed * 0.22 + g.phase) > 0.35) {
           g.behaviorState = 'camouflage';
@@ -794,7 +822,19 @@ export class PrimaryReservoirEcosystem {
         }
 
         // Target waypoint inside current reservoir bounds
-        if (g.behaviorState === 'hunt') {
+        if (g.behaviorState === 'flee') {
+          const chPos = input.chernobogPos;
+          const fx = chPos ? g.pos.x - chPos.x : g.pos.x + 12;
+          const fz = chPos ? g.pos.z - chPos.z : g.pos.z + 140;
+          const fDist = Math.hypot(fx, fz);
+          const dirX = fDist > 0.5 ? fx / fDist : Math.cos(g.phase);
+          const dirZ = fDist > 0.5 ? fz / fDist : Math.sin(g.phase);
+          _vTmp.set(
+            g.pos.x + dirX * 52 + Math.sin(elapsed * 3.1 + g.phase) * 26,
+            Math.max(12, zoneSurfaceY - g.spec.preferredDepthM[1] * 0.85 + Math.sin(elapsed * 4.0 + g.phase) * 3.0),
+            g.pos.z + dirZ * 52 + Math.cos(elapsed * 2.8 + g.phase) * 26
+          );
+        } else if (g.behaviorState === 'hunt') {
           _vTmp.copy(activePos);
         } else {
           const ang = elapsed * (0.14 + (i % 3) * 0.03) + g.phase;
@@ -844,7 +884,9 @@ export class PrimaryReservoirEcosystem {
         if (dLen > 0.25) {
           _vDir.divideScalar(dLen);
           const speed =
-            g.behaviorState === 'hunt'
+            g.behaviorState === 'flee'
+              ? g.spec.huntSpeed * 1.38
+              : g.behaviorState === 'hunt'
               ? g.spec.huntSpeed
               : g.behaviorState === 'camouflage'
               ? g.spec.cruiseSpeed * 0.3
@@ -856,12 +898,60 @@ export class PrimaryReservoirEcosystem {
           let dyaw = targetYaw - g.yaw;
           while (dyaw > Math.PI) dyaw -= Math.PI * 2;
           while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-          g.yaw += dyaw * Math.min(1, dt * (g.behaviorState === 'hunt' ? 3.8 : 2.1));
+          g.yaw += dyaw * Math.min(1, dt * (g.behaviorState === 'hunt' || g.behaviorState === 'flee' ? 4.2 : 2.1));
         }
 
-        if (g.behaviorState === 'hunt' && dist < 7.5) {
-          g.lungeCooldown = 6.0;
+        g.lungeCooldown = Math.max(0, g.lungeCooldown - dt);
+        g.strikeCooldown = Math.max(0, g.strikeCooldown - dt);
+        if (nearPrey && dist <= g.combatProfile.strikeRangeM * 1.65) {
+          if (g.combatState === 'strike') {
+            g.combatTimer += dt;
+            if (g.combatTimer >= 0.65) {
+              g.combatState = 'recover';
+              g.combatTimer = 0;
+              g.strikeCooldown = g.combatProfile.cooldownSec;
+              g.lungeCooldown = g.combatProfile.cooldownSec;
+            }
+          } else if (g.combatState === 'telegraph') {
+            g.combatTimer += dt;
+            if (g.combatTimer >= g.combatProfile.telegraphSec) {
+              g.combatState = 'strike';
+              g.combatTimer = 0;
+              const vfxScale = THREE.MathUtils.clamp(g.spec.lengthM * 0.25, 2.2, 6.0);
+              this.vfxPool.spawn(g.combatProfile.vfxType, g.combatProfile.vfxColorHex, g.pos, vfxScale);
+              const knock = _vDir.copy(activePos).sub(g.pos);
+              if (knock.lengthSq() > 0.001) knock.normalize();
+              else knock.set(0, 0.35, 1);
+              this.lastStrikeEvents.push({
+                creatureKey: g.combatProfile.creatureKey,
+                displayName: g.combatProfile.displayName,
+                killingStyle: g.combatProfile.killingStyle,
+                techniqueName: g.combatProfile.techniqueName,
+                animationStyle: g.combatProfile.animationStyle,
+                vfxType: g.combatProfile.vfxType,
+                vfxColorHex: g.combatProfile.vfxColorHex,
+                damage: g.combatProfile.baseDamage,
+                statusEffect: g.combatProfile.statusEffect,
+                deathCauseTitle: g.combatProfile.deathCauseTitle,
+                gearBypassHint: g.combatProfile.gearBypassHint,
+                pos: g.pos.clone(),
+                knockbackDir: knock.clone(),
+                distanceM: Math.round(dist),
+              });
+            }
+          } else if (g.strikeCooldown <= 0 && dist <= g.combatProfile.strikeRangeM) {
+            g.combatState = 'telegraph';
+            g.combatTimer = 0;
+          } else if (g.strikeCooldown <= 0) {
+            g.combatState = 'stalk';
+          }
+        } else {
+          g.combatState = g.strikeCooldown > 0 ? 'recover' : 'patrol';
+          g.combatTimer = 0;
         }
+      } else {
+        g.combatState = 'patrol';
+        g.combatTimer = 0;
       }
 
       // Camouflage color shift (Giant Octopus / Eel / Snakehead / Cave Dweller)
@@ -887,40 +977,71 @@ export class PrimaryReservoirEcosystem {
 
       g.group.position.copy(g.pos);
       g.group.rotation.y = g.yaw;
+      const isStriking = g.combatState === 'strike';
+      const isTelegraph = g.combatState === 'telegraph';
+      const atkP = isStriking
+        ? THREE.MathUtils.clamp(g.combatTimer / 0.65, 0, 1)
+        : isTelegraph
+        ? THREE.MathUtils.clamp(g.combatTimer / Math.max(0.25, g.combatProfile.telegraphSec), 0, 1)
+        : 0;
+
+      // Distinct giant strike roll/pitch kinematics
+      if (isStriking || isTelegraph) {
+        if (g.combatProfile.animationStyle === 'death_roll') {
+          g.group.rotation.x = isStriking ? atkP * Math.PI * 6 : -0.35 * atkP;
+          g.group.rotation.z = THREE.MathUtils.damp(g.group.rotation.z, 0, 8, dt);
+        } else if (g.combatProfile.animationStyle === 'breach_slam') {
+          g.group.rotation.z = isTelegraph ? 0.55 * atkP : THREE.MathUtils.lerp(0.55, -0.62, atkP);
+          g.group.rotation.x = THREE.MathUtils.damp(g.group.rotation.x, 0, 8, dt);
+        } else if (g.combatProfile.animationStyle === 'electro_coil') {
+          g.group.rotation.x = Math.sin(elapsed * 28) * (isStriking ? 0.45 : 0.15);
+          g.group.rotation.z = Math.cos(elapsed * 24) * 0.18;
+        } else {
+          g.group.rotation.z = isStriking ? Math.sin(atkP * Math.PI) * 0.28 : -0.18 * atkP;
+          g.group.rotation.x = THREE.MathUtils.damp(g.group.rotation.x, 0, 8, dt);
+        }
+      } else {
+        g.group.rotation.x = THREE.MathUtils.damp(g.group.rotation.x, 0, 8, dt);
+        g.group.rotation.z = THREE.MathUtils.damp(g.group.rotation.z, 0, 8, dt);
+      }
+
       const targetGiantScale = inConduitTransit ? 0.72 : 1.0;
       const curGiantScale = THREE.MathUtils.damp(g.group.scale.x, targetGiantScale, 6.0, dt);
       g.group.scale.setScalar(curGiantScale);
 
       // Species-specific articulated kinematics
-      const swimFreq = g.behaviorState === 'hunt' ? 5.8 : 2.6;
-      const swimAmp = g.behaviorState === 'hunt' ? 0.34 : 0.18;
+      const swimFreq = isStriking ? 9.5 : g.behaviorState === 'hunt' ? 5.8 : 2.6;
+      const swimAmp = isStriking ? 0.48 : g.behaviorState === 'hunt' ? 0.34 : 0.18;
       for (let t = 0; t < g.tailSegments.length; t++) {
         g.tailSegments[t].rotation.y = Math.sin(elapsed * swimFreq + g.phase - t * 0.7) * swimAmp * (1 + t * 0.3);
       }
       for (let b = 0; b < g.bodySegments.length; b++) {
         if (g.spec.id === 'giant_eel') {
-          g.bodySegments[b].rotation.y = Math.sin(elapsed * swimFreq * 1.2 + g.phase - b * 0.75) * 0.36;
+          g.bodySegments[b].rotation.y = Math.sin(elapsed * swimFreq * 1.2 + g.phase - b * 0.75) * (isStriking ? 0.62 : 0.36);
         } else {
           g.bodySegments[b].rotation.z = Math.sin(elapsed * 2.1 + g.phase) * 0.08;
         }
       }
       for (let a = 0; a < g.tentacles.length; a++) {
         const arm = g.tentacles[a];
+        const flare = isStriking && g.combatProfile.animationStyle === 'tentacle_strangle' ? 1.85 : 1.0;
         for (let s = 0; s < arm.length; s++) {
-          arm[s].rotation.y = Math.sin(elapsed * (swimFreq * 0.75) + a * 0.8 - s * 0.6) * (0.28 + s * 0.14);
-          arm[s].rotation.z = Math.cos(elapsed * 2.1 + a * 0.9 - s * 0.5) * 0.18;
+          arm[s].rotation.y = Math.sin(elapsed * (swimFreq * 0.75) + a * 0.8 - s * 0.6) * (0.28 + s * 0.14) * flare;
+          arm[s].rotation.z = Math.cos(elapsed * 2.1 + a * 0.9 - s * 0.5) * 0.18 * flare;
         }
       }
       for (let f = 0; f < g.flippers.length; f++) {
         g.flippers[f].rotation.z = Math.sin(elapsed * swimFreq + f * Math.PI) * 0.24;
       }
       if (g.jaw) {
-        g.jaw.rotation.z =
-          g.behaviorState === 'hunt' || g.behaviorState === 'feeding'
-            ? -0.22 - Math.abs(Math.sin(elapsed * 4.5 + g.phase)) * 0.25
-            : -0.04;
+        g.jaw.rotation.z = isStriking
+          ? -0.82 * Math.sin(atkP * Math.PI)
+          : g.behaviorState === 'hunt' || g.behaviorState === 'feeding'
+          ? -0.22 - Math.abs(Math.sin(elapsed * 4.5 + g.phase)) * 0.25
+          : -0.04;
       }
     }
+    this.vfxPool.update(dt);
   }
 
   public getGiantById(id: GiantCreatureId): GiantCreatureRuntime | undefined {
@@ -938,10 +1059,15 @@ export class PrimaryReservoirEcosystem {
       distanceM: Math.round(g.distanceM),
       isCamouflaged: g.camouflageBlend > 0.45,
       encounterProbabilityPct: Math.round(g.spec.encounterProbability * 100),
+      killingStyle: g.combatProfile.killingStyle,
+      techniqueName: g.combatProfile.techniqueName,
+      behaviorPattern: g.combatProfile.behaviorPattern,
+      combatState: g.combatState,
     }));
   }
 
   public dispose(): void {
+    this.vfxPool.dispose();
     this.root.parent?.remove(this.root);
     for (let i = 0; i < this.disposables.length; i++) {
       this.disposables[i].dispose();

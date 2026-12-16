@@ -177,7 +177,8 @@ const INITIAL_TELEMETRY: DamTelemetry = {
     { id: 'truck', name: 'Heavy Maintenance Truck', status: 'PARKED', location: 'Workshop Yard', speedKmh: 0 },
     { id: 'excavator', name: 'Gorge Excavator', status: 'PARKED', location: 'Connecting Gorge', speedKmh: 0 },
     { id: 'forklift', name: 'Workshop Utility Forklift', status: 'PARKED', location: 'Workshop Bay', speedKmh: 0 },
-    { id: 'helicopter', name: 'Bell-412 Hydro Helicopter', status: 'PARKED', location: 'East Helipad', speedKmh: 0 },
+    { id: 'helicopter', name: 'Secondary Dam AH-1Z Cobra Gunship', status: 'PARKED', location: 'Secondary Dam East Helipad', speedKmh: 0 },
+    { id: 'cobra_primary', name: 'Primary Dam AH-1Z Cobra Gunship', status: 'PARKED', location: 'Primary Dam East Wing Helipad', speedKmh: 0 },
     { id: 'submarine', name: 'Primary Reservoir Research Sub', status: 'PARKED', location: 'Primary Reservoir', speedKmh: 0 },
     { id: 'submarine_deep', name: 'Deep Lake Bathyscaphe Sub', status: 'PARKED', location: 'Deep Lake (Zone 1)', speedKmh: 0 },
     { id: 'submarine_secondary', name: 'Secondary Littoral Explorer Sub', status: 'PARKED', location: 'Secondary Reservoir', speedKmh: 0 },
@@ -259,7 +260,38 @@ const INITIAL_TELEMETRY: DamTelemetry = {
     cooldown: 0,
     gatesJammedUntil: 0,
   },
-  helicopterOps: { winchActive: false, fireDropCooldown: 0, rescuedCount: 0 },
+  helicopterOps: {
+    active: false,
+    vehicleId: null,
+    damLabel: 'STANDBY',
+    altitudeM: 0,
+    weaponMode: 'guns',
+    gunAmmo: 400,
+    gunMaxAmmo: 400,
+    rpgAmmo: 14,
+    rpgMaxAmmo: 14,
+    gunCooldown: 0,
+    rpgCooldown: 0,
+    canopyOpen: false,
+    winchActive: false,
+    fireDropCooldown: 0,
+    rescuedCount: 0,
+  },
+  voraxisTracker: {
+    enabled: true,
+    distanceM: 2050,
+    depthM: 230,
+    bearingDeg: 0,
+    relativeBearingDeg: 0,
+    compassCardinal: 'N',
+    coords: [-12, -156, -2060],
+    nestCoords: [-12, -156, -2060],
+    zoneLabel: 'Primordial Expanse (Voraxis Sanctuary)',
+    routeSummary: 'Deep Lake North -> Rift Tunnel (Z:-870..-1100, Y<=56) -> Primordial Expanse (X:-12, Y:-156, Z:-2060)',
+    discovered: false,
+    awakened: false,
+    behaviorState: 'DORMANT',
+  },
   downstreamVillage: { bridgeFlooded: false, powerOnline: true, buildingsInundated: 0 },
   hazardMapZones: { collapseCenter: { x: -12, z: -38, radius: 70 }, waveZ: null, active: false },
   careerStats: { ..._initCareer.stats, escapesCompleted: _initCareer.stats.escapesCompleted ?? 0 },
@@ -474,6 +506,21 @@ const INITIAL_TELEMETRY: DamTelemetry = {
   facilitiesOverview: [],
   relocatableBuildings: [],
   relocateFeedback: null,
+  perfStats: {
+    fps: 60,
+    frameTimeMs: 16.6,
+    qualityTier: 'high',
+    drawCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    activeZones: ['surface'],
+    culledZones: ['hadal_cavern', 'primordial_expanse', 'ocean'],
+    drawCallsSaved: 0,
+    culledShadowCasters: 0,
+    planarReflectionMs: 0,
+    memoryMb: null,
+  },
 };
 
 export default function App() {
@@ -743,6 +790,7 @@ export default function App() {
           onDismissCinematic={() => engineRef.current?.dismissCinematic()}
           onSetSpillwayInspection={(mode) => engineRef.current?.setSpillwayInspectionMode(mode)}
           onToggleVisionMode={() => engineRef.current?.toggleAquaticVisionMode()}
+          onToggleVoraxisTracker={() => engineRef.current?.toggleVoraxisTracker()}
           onTriggerManualDestruction={() => engineRef.current?.triggerManualDestructionSequence()}
         />
       )}
@@ -771,6 +819,7 @@ export default function App() {
         fps={telemetry.fps}
         renderResolution={telemetry.renderResolution}
         renderScale={telemetry.renderScale}
+        perfStats={telemetry.perfStats}
         onChange={handleGraphicsChange}
         onClose={() => setGraphicsModalOpen(false)}
       />

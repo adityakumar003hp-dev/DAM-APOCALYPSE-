@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeAdaptive1080pPixelRatio,
+  shouldStepAdaptiveResolution,
+  snapCoordToTexelGrid,
   stepAdaptiveScale,
   TARGET_1080P_MAX_PIXELS,
 } from '../adaptiveScaling';
@@ -88,6 +90,29 @@ test('stepAdaptiveScale applies smooth 60 FPS hysteresis without thrashing', () 
     isMobileDevice: true,
   });
   assert.equal(recovered, 0.88);
+});
+
+test('shouldStepAdaptiveResolution enforces startup warmup and hysteresis cooldown', () => {
+  assert.equal(
+    shouldStepAdaptiveResolution({ elapsedSec: 1.2, lastStepElapsedSec: 0 }),
+    false
+  );
+  assert.equal(
+    shouldStepAdaptiveResolution({ elapsedSec: 2.5, lastStepElapsedSec: 2.0 }),
+    false
+  );
+  assert.equal(
+    shouldStepAdaptiveResolution({ elapsedSec: 3.4, lastStepElapsedSec: 2.0 }),
+    true
+  );
+});
+
+test('snapCoordToTexelGrid aligns shadow coordinates to exact shadow-map texel steps', () => {
+  const step = 164 / 2048;
+  const s1 = snapCoordToTexelGrid(12.3456, 164, 2048);
+  const s2 = snapCoordToTexelGrid(12.3456 + step * 0.25, 164, 2048);
+  assert.equal(s1, s2);
+  assert.ok(Math.abs(s1 - 12.3456) <= step);
 });
 
 test('createReservoirWaterMaterial enables crystalline translucency and mobile analytic wave shader', () => {

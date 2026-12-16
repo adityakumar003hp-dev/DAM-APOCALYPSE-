@@ -15,6 +15,7 @@ export const CHERNOBOG_WORLD_HEIGHT_M = 84; // Matches full Primary Dam height i
 export const CHERNOBOG_LORE_HEIGHT_M = 260;
 export const CHERNOBOG_LORE_LENGTH_M = 650;
 export const CHERNOBOG_CAVERN_SLEEP_POS = { x: -12, y: -408, z: -568 } as const;
+export const CHERNOBOG_PRIMARY_DAM_DUEL_POS = { x: -12, y: 146, z: -414 } as const;
 export const CHERNOBOG_INTERRUPT_RADIUS_WORLD = 96;
 
 export type ChernobogZoneId = 'deep_lake' | 'primary_reservoir' | 'secondary_reservoir';
@@ -49,6 +50,8 @@ export interface ChernobogSimInput {
   primaryWaterY: number;
   secondaryWaterY: number;
   visionModeActive: boolean;
+  primaryDamDuelTarget?: { x: number; y: number; z: number } | null;
+  voraxisPos?: { x: number; y: number; z: number } | null;
   conduitTransfer?: ChernobogConduitConfig;
 }
 
@@ -56,6 +59,7 @@ export interface ChernobogSimResult {
   discovered: boolean;
   behaviorState: AetherChernobogBehaviorState;
   awakened: boolean;
+  awakenedElapsedSec: number;
   barrierActive: boolean;
   beamFiring: boolean;
   cherenkovOutputPct: number;
@@ -73,6 +77,7 @@ export interface ChernobogStateSnapshot {
   behaviorState: AetherChernobogBehaviorState;
   currentZone: ChernobogZoneId;
   awakened: boolean;
+  awakenedElapsedSec: number;
   scaleFactor: number;
   cherenkovOutputPct: number;
   barrierActive: boolean;
@@ -99,6 +104,7 @@ export function createInitialChernobogState(): ChernobogStateSnapshot {
     behaviorState: 'HADAL_DORMANCY',
     currentZone: 'deep_lake',
     awakened: false,
+    awakenedElapsedSec: 0,
     scaleFactor: 1.0,
     cherenkovOutputPct: 14,
     barrierActive: false,
@@ -186,17 +192,32 @@ export function stepChernobogSimulation(
     state.conduitTransit = null;
     state.scaleFactor = THREE.MathUtils.damp(state.scaleFactor, 1.0, 5.0, dt);
 
-    const rdx = CHERNOBOG_CAVERN_SLEEP_POS.x - state.x;
-    const rdy = CHERNOBOG_CAVERN_SLEEP_POS.y - state.y;
-    const rdz = CHERNOBOG_CAVERN_SLEEP_POS.z - state.z;
+    // If defeated mid-air above Primary Dam, dive first to the Deep Lake Abyssal Shaft portal
+    // before plunging vertically back down into the 150,000-ft subterranean cavern.
+    const shaftDistXZ = Math.hypot(state.x - ABYSSAL_SHAFT_CENTER.x, state.z - ABYSSAL_SHAFT_CENTER.z);
+    const needShaftAlign = state.y > -20 && shaftDistXZ > 22;
+    const retreatTargetX = needShaftAlign ? ABYSSAL_SHAFT_CENTER.x : CHERNOBOG_CAVERN_SLEEP_POS.x;
+    const retreatTargetY = needShaftAlign ? 12.0 : CHERNOBOG_CAVERN_SLEEP_POS.y;
+    const retreatTargetZ = needShaftAlign ? ABYSSAL_SHAFT_CENTER.z : CHERNOBOG_CAVERN_SLEEP_POS.z;
+
+    const rdx = retreatTargetX - state.x;
+    const rdy = retreatTargetY - state.y;
+    const rdz = retreatTargetZ - state.z;
     const retreatDist = Math.hypot(rdx, rdy, rdz);
-    if (retreatDist <= 4.5) {
+    const totalSleepDist = Math.hypot(
+      CHERNOBOG_CAVERN_SLEEP_POS.x - state.x,
+      CHERNOBOG_CAVERN_SLEEP_POS.y - state.y,
+      CHERNOBOG_CAVERN_SLEEP_POS.z - state.z
+    );
+
+    if (totalSleepDist <= 4.5) {
       state.x = CHERNOBOG_CAVERN_SLEEP_POS.x;
       state.y = CHERNOBOG_CAVERN_SLEEP_POS.y;
       state.z = CHERNOBOG_CAVERN_SLEEP_POS.z;
       state.yaw = 0.28;
       state.currentZone = 'deep_lake';
       state.awakened = false;
+      state.awakenedElapsedSec = 0;
       state.voraxisSuppressedRetreat = false;
       state.energyDrainedByVoraxis = true;
       state.behaviorState = 'HADAL_DORMANCY';
@@ -205,21 +226,26 @@ export function stepChernobogSimulation(
       state.activeAlert =
         'AETHER-CHERNOBOG ENERGYLESS (0%) — FORCED BACK TO ORIGINAL 150,000-FT RESTING SPOT';
     } else {
-      const retreatSpeed = 120.0;
+      const retreatSpeed = state.y > -80 ? 145.0 : 125.0;
       const step = Math.min(retreatDist, retreatSpeed * dt);
-      state.x += (rdx / retreatDist) * step;
-      state.y += (rdy / retreatDist) * step;
-      state.z += (rdz / retreatDist) * step;
-      state.yaw = Math.atan2(rdx, rdz);
+      if (retreatDist > 0.001) {
+        state.x += (rdx / retreatDist) * step;
+        state.y += (rdy / retreatDist) * step;
+        state.z += (rdz / retreatDist) * step;
+        if (Math.hypot(rdx, rdz) > 0.5) {
+          state.yaw = Math.atan2(rdx, rdz);
+        }
+      }
       state.currentZone = 'deep_lake';
       state.behaviorState = 'CAVERN_PATROL';
       state.activeAlert =
-        'AETHER-CHERNOBOG DRAINED ENERGYLESS BY VORAXIS — RETREATING TO 150,000-FT CAVERN';
+        'AETHER-CHERNOBOG ENERGY NULLIFIED BY VORAXIS — PLUNGING UNDERGROUND TO 150,000-FT CAVERN';
     }
     return {
       discovered: state.discovered,
       behaviorState: state.behaviorState,
       awakened: state.awakened,
+      awakenedElapsedSec: state.awakenedElapsedSec,
       barrierActive: false,
       beamFiring: false,
       cherenkovOutputPct: 0,
@@ -230,6 +256,7 @@ export function stepChernobogSimulation(
 
   // 1. Always sleeps stealthily at 150,000-ft depth until player/submarine/organism interrupts its sleep
   if (!state.awakened) {
+    state.awakenedElapsedSec = 0;
     const interrupted = probeDistWorld <= triggerRadius || (input.intruderCount ?? 0) > 0;
     if (!interrupted) {
       state.behaviorState = 'HADAL_DORMANCY';
@@ -247,6 +274,7 @@ export function stepChernobogSimulation(
         discovered: state.discovered,
         behaviorState: state.behaviorState,
         awakened: false,
+        awakenedElapsedSec: 0,
         barrierActive: false,
         beamFiring: false,
         cherenkovOutputPct: state.cherenkovOutputPct,
@@ -258,6 +286,7 @@ export function stepChernobogSimulation(
     // Wake up!
     state.discovered = true;
     state.awakened = true;
+    state.awakenedElapsedSec = 0;
     state.energyDrainedByVoraxis = false;
     state.behaviorState = 'CHERNOBOG_AWAKENING';
     state.stateTimer = 0;
@@ -267,6 +296,8 @@ export function stepChernobogSimulation(
     state.beamFiring = false;
     state.activeAlert = 'AETHER-CHERNOBOG AWAKENING AT 150,000 FT — CHERENKOV FISSION REACTOR SURGING';
   }
+
+  state.awakenedElapsedSec += dt;
 
   let targetX = state.x;
   let targetY = state.y;
@@ -332,6 +363,7 @@ export function stepChernobogSimulation(
       discovered: state.discovered,
       behaviorState: state.behaviorState,
       awakened: state.awakened,
+      awakenedElapsedSec: state.awakenedElapsedSec,
       barrierActive: state.barrierActive,
       beamFiring: state.beamFiring,
       cherenkovOutputPct: state.cherenkovOutputPct,
@@ -371,8 +403,22 @@ export function stepChernobogSimulation(
   }
 
   // 3. Awakened State Progression:
-  //    CHERNOBOG_AWAKENING (3.5s) -> GAMMA_BARRIER_SURGE (7s) -> CAVERN_PATROL (11s) -> WINGED_ASCENT -> RESERVOIR_FLIGHT
-  if (state.behaviorState === 'CHERNOBOG_AWAKENING') {
+  //    If Voraxis aerial interception duel is active above Primary Dam, surge there directly
+  if (input.primaryDamDuelTarget) {
+    state.conduitTransit = null;
+    state.scaleFactor = THREE.MathUtils.damp(state.scaleFactor, 1.0, 6.0, dt);
+    state.behaviorState = 'RESERVOIR_FLIGHT';
+    state.currentZone = 'deep_lake';
+    const dTarget = input.primaryDamDuelTarget;
+    targetX = dTarget.x + Math.sin(input.elapsed * 1.45) * 18;
+    targetY = dTarget.y + Math.cos(input.elapsed * 2.1) * 7;
+    targetZ = dTarget.z + Math.cos(input.elapsed * 1.1) * 10;
+    moveSpeed = state.y < 10 ? 118.0 : 68.0;
+    state.barrierActive = true;
+    state.beamFiring = Math.sin(input.elapsed * 4.2) > -0.15;
+    state.cherenkovOutputPct = 100;
+    state.activeAlert = 'AETHER-CHERNOBOG LOCKED IN MID-AIR TITAN DUEL ABOVE PRIMARY DAM!';
+  } else if (state.behaviorState === 'CHERNOBOG_AWAKENING') {
     targetX = CHERNOBOG_CAVERN_SLEEP_POS.x;
     targetY = CHERNOBOG_CAVERN_SLEEP_POS.y + 8;
     targetZ = CHERNOBOG_CAVERN_SLEEP_POS.z;
@@ -465,7 +511,13 @@ export function stepChernobogSimulation(
     state.x += (toX / distTo) * step;
     state.y += (toY / distTo) * step;
     state.z += (toZ / distTo) * step;
-    if (!state.beamFiring && Math.hypot(toX, toZ) > 0.8) {
+    if (input.primaryDamDuelTarget && input.voraxisPos) {
+      const desiredYaw = Math.atan2(input.voraxisPos.x - state.x, input.voraxisPos.z - state.z);
+      let diff = desiredYaw - state.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      state.yaw += diff * Math.min(1, dt * 5.0);
+    } else if (!state.beamFiring && Math.hypot(toX, toZ) > 0.8) {
       const desiredYaw = Math.atan2(toX, toZ);
       let diff = desiredYaw - state.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -478,6 +530,7 @@ export function stepChernobogSimulation(
     discovered: state.discovered,
     behaviorState: state.behaviorState,
     awakened: state.awakened,
+    awakenedElapsedSec: state.awakenedElapsedSec,
     barrierActive: state.barrierActive,
     beamFiring: state.beamFiring,
     cherenkovOutputPct: state.cherenkovOutputPct,
@@ -1403,6 +1456,8 @@ export class AetherChernobogManager {
     };
   }
 
+  private animFrameTick = 0;
+
   public update(
     input: ChernobogSimInput,
     _creatures: AquaticCreatureInstance[]
@@ -1415,10 +1470,21 @@ export class AetherChernobogManager {
     rig.root.rotation.y = state.yaw;
     rig.root.scale.setScalar(state.scaleFactor);
 
+    this.animFrameTick++;
+    if (!rig.root.visible) {
+      return sim;
+    }
+
     const isFlying =
       state.behaviorState === 'WINGED_ASCENT' ||
       state.behaviorState === 'RESERVOIR_FLIGHT';
     const isSleeping = state.behaviorState === 'HADAL_DORMANCY';
+
+    // When sleeping peacefully in the cavern, articulate breathing/crystals at 1/4 cadence
+    if (isSleeping && !state.beamFiring && !state.barrierActive && this.animFrameTick % 4 !== 0) {
+      rig.visionOutlineMesh.visible = input.visionModeActive;
+      return sim;
+    }
 
     // Realistic crouched sleeping posture vs towering awakened stance
     const targetBodyY = isSleeping ? -4.2 + Math.sin(t * 0.65) * 0.45 : Math.sin(t * 1.4) * 0.7;

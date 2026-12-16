@@ -38,6 +38,7 @@ export interface BotUpdateContext {
   dt: number;
   elapsed: number;
   playing: boolean;
+  cameraPos?: THREE.Vector3;
   playerPos: THREE.Vector3;
   playerRole: TeamRole;
   playerAlive: boolean;
@@ -67,6 +68,7 @@ export class BotManager {
   private bots: BotActor[] = [];
   private c4Pool: ActiveC4Charge[] = [];
   private maxC4 = 4;
+  private animTick = 0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -291,6 +293,7 @@ export class BotManager {
 
   public update(ctx: BotUpdateContext): void {
     const { dt, elapsed, playing } = ctx;
+    this.animTick++;
 
     // Step timed C4 charges
     for (let i = 0; i < this.c4Pool.length; i++) {
@@ -306,9 +309,14 @@ export class BotManager {
     }
 
     if (!playing) {
-      for (const b of this.bots) {
-        b.rig.root.visible = b.isAlive;
-        animateCharacterRig(b.rig, 0, dt, false, 0, false);
+      if (this.animTick % 2 === 0) {
+        for (let i = 0; i < this.bots.length; i++) {
+          const b = this.bots[i];
+          b.rig.root.visible = b.isAlive;
+          if (b.isAlive) {
+            animateCharacterRig(b.rig, 0, dt, false, 0, false);
+          }
+        }
       }
       return;
     }
@@ -318,7 +326,29 @@ export class BotManager {
       ctx.playerRole === 'special_raider' ||
       ctx.playerRole === 'oil_raider';
 
-    for (const bot of this.bots) {
+    let firstDamagedTurbineIdx = -1;
+    let firstActiveFracIdx = -1;
+    let firstActiveTurbineIdx = -1;
+    for (let t = 0; t < ctx.turbines.length; t++) {
+      const tb = ctx.turbines[t];
+      if (firstDamagedTurbineIdx < 0 && (!tb.active || tb.health < 90)) {
+        firstDamagedTurbineIdx = t;
+      }
+      if (firstActiveTurbineIdx < 0 && tb.active && tb.health > 25) {
+        firstActiveTurbineIdx = t;
+      }
+    }
+    for (let f = 0; f < ctx.fractures.length; f++) {
+      if (ctx.fractures[f].active) {
+        firstActiveFracIdx = f;
+        break;
+      }
+    }
+
+    const obs = ctx.cameraPos ?? ctx.playerPos;
+
+    for (let bi = 0; bi < this.bots.length; bi++) {
+      const bot = this.bots[bi];
       if (!bot.isAlive) {
         bot.respawnTimer -= dt;
         if (bot.respawnTimer <= 0) {
@@ -348,7 +378,8 @@ export class BotManager {
             combatTargetPos = ctx.playerPos;
           }
         }
-        for (const other of this.bots) {
+        for (let oi = 0; oi < this.bots.length; oi++) {
+          const other = this.bots[oi];
           if (!other.isAlive || other.faction === 'raider') continue;
           const d = bot.pos.distanceTo(other.pos);
           if (d < minDist) {
@@ -365,7 +396,8 @@ export class BotManager {
             combatTargetPos = ctx.playerPos;
           }
         }
-        for (const other of this.bots) {
+        for (let oi = 0; oi < this.bots.length; oi++) {
+          const other = this.bots[oi];
           if (!other.isAlive || other.faction !== 'raider') continue;
           const d = bot.pos.distanceTo(other.pos);
           if (d < minDist) {
@@ -379,41 +411,40 @@ export class BotManager {
       // Patrol / Objective Navigation
       let moveTarget = bot.waypoints[bot.wpIndex];
       if (bot.faction === 'engineer') {
-        // Engineers seek damaged turbines or active fractures
-        const dmgTurbineIdx = ctx.turbines.findIndex((t) => !t.active || t.health < 90);
-        if (dmgTurbineIdx >= 0) {
-          const tx = -35 + dmgTurbineIdx * 10;
+        if (firstDamagedTurbineIdx >= 0) {
+          const tx = -35 + firstDamagedTurbineIdx * 10;
           _tmpTarget.set(tx, 8.0, -10.5);
           moveTarget = _tmpTarget;
           if (bot.pos.distanceTo(moveTarget) < 3.6 && bot.actionCooldown <= 0) {
             bot.actionCooldown = 3.2;
-            ctx.onRepairTurbine(dmgTurbineIdx, 22);
+            ctx.onRepairTurbine(firstDamagedTurbineIdx, 22);
           }
-        } else {
-          const activeFracIdx = ctx.fractures.findIndex((f) => f.active);
-          if (activeFracIdx >= 0 && bot.actionCooldown <= 0) {
-            bot.actionCooldown = 6.5;
-            ctx.onRepairFracture(activeFracIdx);
-          }
+        } else if (firstActiveFracIdx >= 0 && bot.actionCooldown <= 0) {
+          bot.actionCooldown = 6.5;
+          ctx.onRepairFracture(firstActiveFracIdx);
         }
       } else if (bot.faction === 'raider' && !combatTargetPos && bot.id !== 'bot_raider_1') {
-        // Non-crest raiders plant C4 near turbines periodically
-        const activeTurbIdx = ctx.turbines.findIndex((t) => t.active && t.health > 25);
-        if (activeTurbIdx >= 0) {
-          _tmpTarget.set(-35 + activeTurbIdx * 10, 8.0, -7.2);
+        if (firstActiveTurbineIdx >= 0) {
+          _tmpTarget.set(-35 + firstActiveTurbineIdx * 10, 8.0, -7.2);
           moveTarget = _tmpTarget;
           if (bot.pos.distanceTo(moveTarget) < 3.5 && bot.actionCooldown <= 0) {
-            const slot = this.c4Pool.find((c) => !c.active);
+            let slot: ActiveC4Charge | undefined;
+            for (let ci = 0; ci < this.c4Pool.length; ci++) {
+              if (!this.c4Pool[ci].active) {
+                slot = this.c4Pool[ci];
+                break;
+              }
+            }
             if (slot) {
               bot.actionCooldown = 22.0;
               slot.active = true;
               slot.timeRemaining = 14.0;
-              slot.targetTurbineIdx = activeTurbIdx;
+              slot.targetTurbineIdx = firstActiveTurbineIdx;
               slot.pos.copy(moveTarget).setY(8.25);
               slot.mesh.position.copy(slot.pos);
               slot.mesh.visible = true;
               ctx.onPlantC4Alert(
-                `RAIDER C4 PLANTED on Turbine ${activeTurbIdx + 1}! Press [E] near turbine to DEFUSE (14s)!`
+                `RAIDER C4 PLANTED on Turbine ${firstActiveTurbineIdx + 1}! Press [E] near turbine to DEFUSE (14s)!`
               );
             }
           }
@@ -454,7 +485,6 @@ export class BotManager {
           _tmpTarget.addScaledVector(_tmpDir, 0.8);
           ctx.onFireTracer(_tmpTarget, _tmpDir, 68, bot.faction === 'raider' ? 9 : 14, bot.faction === 'raider');
 
-          // Slight AI-vs-AI skirmish attrition when bots exchange fire
           if (combatTargetBot && Math.random() < 0.45) {
             combatTargetBot.health = Math.max(0, combatTargetBot.health - 16);
             if (combatTargetBot.health <= 0) {
@@ -468,7 +498,21 @@ export class BotManager {
 
       bot.rig.root.position.copy(bot.pos);
       bot.rig.root.rotation.y = bot.yaw;
-      animateCharacterRig(bot.rig, moveAmt, dt, isAiming, 0, bot.pos.y < ctx.floodSurgeY - 0.3);
+
+      const obsDistSq =
+        (bot.pos.x - obs.x) * (bot.pos.x - obs.x) +
+        (bot.pos.y - obs.y) * (bot.pos.y - obs.y) +
+        (bot.pos.z - obs.z) * (bot.pos.z - obs.z);
+      if (obsDistSq < 115 * 115 || (this.animTick + bi) % 3 === 0) {
+        animateCharacterRig(
+          bot.rig,
+          moveAmt,
+          obsDistSq < 115 * 115 ? dt : dt * 3,
+          isAiming,
+          0,
+          bot.pos.y < ctx.floodSurgeY - 0.3
+        );
+      }
     }
   }
 }

@@ -123,7 +123,8 @@ export type TabletAction =
   | 'scale_building'
   | 'reset_building'
   | 'trigger_manual_destruction'
-  | 'trigger_voraxis_ability';
+  | 'trigger_voraxis_ability'
+  | 'toggle_voraxis_tracker';
 
 interface DamTabletModalProps {
   open: boolean;
@@ -437,7 +438,9 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                       ['medical', 'Medical Bay & Blast Shelter'],
                       ['security', 'Security Gatehouse & CCTV Room'],
                       ['workshop', 'Maintenance Workshop & Yard'],
-                      ['helicopter', 'Board East Canyon Helicopter'],
+                      ['cobra_primary', 'Board Primary Dam AH-1Z Cobra (East Wing Helipad)'],
+                      ['helicopter', 'Board Secondary Dam AH-1Z Cobra (East Helipad)'],
+                      ['voraxis_nest_gate', 'Deep Lake North Rift (Voraxis Nest Route)'],
                       ['submarine_deep', 'Submarine: Deep Lake (Zone 1)'],
                       ['submarine', 'Submarine: Primary Reservoir (Zone 2)'],
                       ['submarine_secondary', 'Submarine: Secondary Reservoir (Zone 3)'],
@@ -460,6 +463,22 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                         <span className="truncate">{title}</span>
                       </button>
                     ))}
+                  </div>
+                  <div className="mt-3 p-2.5 rounded bg-rose-950/60 border border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                    <div className="text-rose-100">
+                      <span className="font-bold text-rose-300">VORAXIS LIVE TRACKER:</span>{' '}
+                      {telemetry.voraxisTracker.bearingDeg}° {telemetry.voraxisTracker.compassCardinal} · {telemetry.voraxisTracker.distanceM}m · Coords ({telemetry.voraxisTracker.coords.join(', ')}) · Nest ({telemetry.voraxisTracker.nestCoords.join(', ')})
+                    </div>
+                    <button
+                      onClick={() => onAction('toggle_voraxis_tracker')}
+                      className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                        telemetry.voraxisTracker.enabled
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                      }`}
+                    >
+                      {telemetry.voraxisTracker.enabled ? 'HUD TRACKER: ON' : 'ENABLE HUD TRACKER'}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1434,9 +1453,16 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                     <div className="p-2 rounded bg-zinc-900 border border-white/10">
                       <div className="font-bold text-sky-200 mb-1">Nearest Tracked Marine Wildlife</div>
                       {telemetry.oceanEcosystem.wildlifeSightings.slice(0, 4).map((w) => (
-                        <div key={w.name} className="flex justify-between font-mono-num text-[10px] text-zinc-300">
-                          <span>{w.name} ({w.category})</span>
-                          <span className="text-cyan-300">{w.distanceM}m</span>
+                        <div key={w.name} className="text-[10px] text-zinc-300 border-b border-white/5 py-0.5 last:border-none">
+                          <div className="flex justify-between font-mono-num">
+                            <span>{w.name} ({w.category})</span>
+                            <span className="text-cyan-300">{w.distanceM}m</span>
+                          </div>
+                          {w.killingStyle && (
+                            <div className="text-[9px] text-rose-300/90 truncate">
+                              {w.killingStyle} · {w.techniqueName}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -2151,8 +2177,15 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                         <div className="text-[10px] font-mono-num text-cyan-300">
                           {g.lengthM}m · {g.distanceM}m away · {g.encounterProbabilityPct}% odds
                         </div>
+                        {g.killingStyle && (
+                          <div className="text-[9px] text-rose-300 truncate" title={`${g.killingStyle} — ${g.techniqueName}`}>
+                            {g.killingStyle} · {g.techniqueName}
+                          </div>
+                        )}
                         <div className="flex items-center justify-between text-[10px]">
-                          <span className="text-amber-300 uppercase font-mono-num">{g.behaviorState}</span>
+                          <span className="text-amber-300 uppercase font-mono-num">
+                            {g.behaviorState}{g.combatState && g.combatState !== 'patrol' ? ` (${g.combatState})` : ''}
+                          </span>
                           {g.isCamouflaged && <span className="text-emerald-300">CAMO</span>}
                         </div>
                       </div>
@@ -2405,8 +2438,15 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                           <div className="text-[10px] text-zinc-400 truncate">
                             {c.habitatName} · {c.distinguishingFeatures.join(' · ')}
                           </div>
+                          {c.killingStyle && (
+                            <div className="text-[10px] text-rose-300/95 truncate" title={c.behaviorPattern}>
+                              Style: {c.killingStyle} · {c.techniqueName}
+                            </div>
+                          )}
                           <div className="flex items-center justify-between font-mono-num text-[10px] pt-0.5 border-t border-white/5">
-                            <span className="text-emerald-300 uppercase">{c.behaviorState}</span>
+                            <span className="text-emerald-300 uppercase">
+                              {c.behaviorState}{c.combatState && c.combatState !== 'patrol' ? ` [${c.combatState}]` : ''}
+                            </span>
                             <span className="text-zinc-400">
                               Depth {c.simulatedDepthM}m · {c.distanceM}m away
                             </span>
@@ -3557,6 +3597,66 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                       {telemetry.voraxis.activeAlert}
                     </div>
                   )}
+
+                  {/* Live Location, Compass Bearing & Route Tracker */}
+                  <div className="mt-3 p-3.5 rounded-lg bg-zinc-950/95 border border-rose-400/50 space-y-2 font-mono tabular-nums text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display font-bold text-rose-300">
+                        LIVE LOCATION, BEARING &amp; NEST ROUTE TRACKER
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => onAction('toggle_voraxis_tracker')}
+                          className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                            telemetry.voraxisTracker.enabled
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                          }`}
+                        >
+                          {telemetry.voraxisTracker.enabled ? 'HUD TRACKER [T]: ON' : 'HUD TRACKER [T]: OFF'}
+                        </button>
+                        <button
+                          onClick={() => onAction('toggle_vision_mode')}
+                          className="px-2.5 py-1 rounded bg-violet-700 hover:bg-violet-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          BIO-SONAR VISION [N]
+                        </button>
+                        <button
+                          onClick={() => {
+                            onAction('teleport_sector', 0, 'voraxis_nest_gate');
+                            onClose();
+                          }}
+                          className="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          DISPATCH TO NORTH RIFT GATE
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                      <div className="p-2 rounded bg-zinc-900 border border-white/10">
+                        <div className="text-zinc-400 text-[10px]">EXACT WORLD LOCATION</div>
+                        <div className="font-bold text-white">{telemetry.voraxisTracker.zoneLabel}</div>
+                        <div className="text-cyan-300">Live: {telemetry.voraxisTracker.coords.join(', ')}</div>
+                      </div>
+                      <div className="p-2 rounded bg-zinc-900 border border-white/10">
+                        <div className="text-zinc-400 text-[10px]">LIVE COMPASS BEARING &amp; RANGE</div>
+                        <div className="font-bold text-rose-300">
+                          {telemetry.voraxisTracker.bearingDeg}° {telemetry.voraxisTracker.compassCardinal} · {telemetry.voraxisTracker.distanceM.toLocaleString()}m
+                        </div>
+                        <div className="text-amber-300">
+                          Rel Heading: {telemetry.voraxisTracker.relativeBearingDeg > 0 ? `+${telemetry.voraxisTracker.relativeBearingDeg}` : telemetry.voraxisTracker.relativeBearingDeg}° · Depth {telemetry.voraxisTracker.depthM}m
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-zinc-900 border border-white/10">
+                        <div className="text-zinc-400 text-[10px]">SANCTUARY NEST COORDINATES</div>
+                        <div className="font-bold text-emerald-300">X: -12 · Y: -156 · Z: -2060</div>
+                        <div className="text-zinc-300">Rift Entry: Z -870 to -1100 (Dive Y ≤ 56)</div>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-cyan-200">
+                      ROUTE: {telemetry.voraxisTracker.routeSummary}
+                    </div>
+                  </div>
                 </div>
 
                 {/* 12 Functional Abilities Matrix */}
