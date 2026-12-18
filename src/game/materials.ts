@@ -182,17 +182,18 @@ export function createReservoirWaterMaterial(): {
 
         vec3 N;
         float h0;
-        if (uMobileMode > 0.5) {
-          // Ultra-fast mobile analytic wave derivative (zero texture/hash noise taps per pixel)
+        if (uMobileMode > 0.5 || distFade <= 0.015) {
+          // Ultra-fast mobile / far-distance analytic wave derivative (zero noise taps per distant ocean/lake pixel)
           float wx1 = p.x * 0.42 + p.y * 0.18 + flow * 1.45;
           float wz1 = p.y * 0.37 - p.x * 0.16 + flow * 1.15;
           float wx2 = p.x * 0.94 - p.y * 0.62 - flow * 1.95;
           float wz2 = p.y * 0.88 + p.x * 0.55 - flow * 1.65;
           h0 = 0.5 + 0.24 * sin(wx1) * cos(wz1) + 0.14 * sin(wx2 + wz2);
+          float analyticFade = max(distFade, 0.14);
           float dhdx = (0.24 * 0.42 * cos(wx1) * cos(wz1) - 0.24 * (-0.16) * sin(wx1) * sin(wz1)
-            + 0.14 * (0.94 + 0.55) * cos(wx2 + wz2)) * distFade;
+            + 0.14 * (0.94 + 0.55) * cos(wx2 + wz2)) * analyticFade;
           float dhdz = (0.24 * 0.18 * cos(wx1) * cos(wz1) - 0.24 * 0.37 * sin(wx1) * sin(wz1)
-            + 0.14 * (-0.62 + 0.88) * cos(wx2 + wz2)) * distFade;
+            + 0.14 * (-0.62 + 0.88) * cos(wx2 + wz2)) * analyticFade;
           float mobileGain = mix(1.35, 1.9, uRealisticMode);
           N = normalize(vec3(-dhdx * mobileGain, 1.0, -dhdz * mobileGain));
         } else {

@@ -5,6 +5,8 @@ import { WorldSpatialIndex } from '../worldSpatialIndex';
 import { optimizeStaticWorldRendering } from '../sceneOptimizer';
 import { evaluateBiomeVisibility } from '../visibilityDirector';
 import { getQualityTierBudget, stepQualityTier } from '../adaptiveScaling';
+import { MonitorScreenRenderer, TextureLibrary } from '../textures';
+import { createReservoirWaterMaterial } from '../materials';
 import type { FloorZone, RampZone, WallBox } from '../worldBuilder';
 
 function referenceHitsWall(walls: readonly WallBox[], x: number, y: number, z: number, r = 0.45): boolean {
@@ -266,4 +268,116 @@ test('stepQualityTier & getQualityTierBudget enforce hysteresis and hardware cap
   assert.equal(mobileBudget.tier, 'balanced');
   assert.ok(mobileBudget.planarReflectionIntervalFrames >= 4);
   assert.ok(mobileBudget.shadowUpdateIntervalFrames >= 2);
+});
+
+test('TextureLibrary & MonitorScreenRenderer enforce smooth trilinear filtering and POT zero-stutter dynamic monitors', () => {
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  const noop = () => undefined;
+  const grad = { addColorStop: noop };
+  (globalThis as { document?: unknown }).document = {
+    createElement: () => ({
+      width: 512,
+      height: 512,
+      getContext: () => ({
+        fillStyle: '#000',
+        strokeStyle: '#000',
+        lineWidth: 1,
+        lineCap: 'butt',
+        font: '12px sans-serif',
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        fillRect: noop,
+        strokeRect: noop,
+        clearRect: noop,
+        save: noop,
+        restore: noop,
+        translate: noop,
+        rotate: noop,
+        scale: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        arcTo: noop,
+        ellipse: noop,
+        rect: noop,
+        roundRect: noop,
+        fill: noop,
+        stroke: noop,
+        clip: noop,
+        fillText: noop,
+        strokeText: noop,
+        measureText: (text: string) => ({ width: text.length * 7 }),
+        setLineDash: noop,
+        getLineDash: () => [],
+        createLinearGradient: () => grad,
+        createRadialGradient: () => grad,
+        createPattern: () => ({}),
+        drawImage: noop,
+        createImageData: (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(w * h * 4),
+        }),
+        getImageData: (_x: number, _y: number, w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(w * h * 4),
+        }),
+        putImageData: noop,
+      }),
+    }),
+  };
+
+  try {
+    const tex = new TextureLibrary(8, true);
+    try {
+      assert.equal(tex.concreteDam.map.minFilter, THREE.LinearMipmapLinearFilter);
+      assert.equal(tex.concreteDam.map.magFilter, THREE.LinearFilter);
+      assert.equal(tex.concreteDam.normalMap.minFilter, THREE.LinearMipmapLinearFilter);
+      assert.equal(tex.concreteDam.aoMap?.minFilter, THREE.LinearMipmapLinearFilter);
+      assert.equal(tex.vaultDoorTex.minFilter, THREE.LinearMipmapLinearFilter);
+      assert.equal(tex.vaultDoorTex.generateMipmaps, true);
+      assert.equal(tex.pcScreenTex.minFilter, THREE.LinearMipmapLinearFilter);
+    } finally {
+      tex.dispose();
+    }
+
+    const monitors = new MonitorScreenRenderer(8);
+    try {
+      const monitorTexs = [
+        monitors.waterScreenTex,
+        monitors.statusScreenTex,
+        monitors.turbineScreenTex,
+        monitors.flowScreenTex,
+        monitors.quotaScreenTex,
+        monitors.primaryScreenTex,
+      ];
+      const isPowerOfTwo = (n: number) => n > 0 && (n & (n - 1)) === 0;
+      for (const mTex of monitorTexs) {
+        const img = mTex.image as { width: number; height: number };
+        assert.ok(isPowerOfTwo(img.width) && isPowerOfTwo(img.height), `Expected POT monitor canvas, got ${img.width}x${img.height}`);
+        assert.equal(mTex.generateMipmaps, false);
+        assert.equal(mTex.minFilter, THREE.LinearFilter);
+        assert.equal(mTex.magFilter, THREE.LinearFilter);
+      }
+    } finally {
+      monitors.dispose();
+    }
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  }
+});
+
+test('createReservoirWaterMaterial includes far-distance wave fast path to cut ocean/lake fragment ALU cost', () => {
+  const water = createReservoirWaterMaterial();
+  assert.ok(water.material.fragmentShader.includes('distFade <= 0.015'));
+  water.material.dispose();
 });

@@ -64,6 +64,12 @@ import { DamReconstructionManager } from './DamReconstructionManager';
 import { PlayerRespawnManager } from './PlayerRespawnManager';
 import { BotManager } from './BotManager';
 import { MultiplayerClient, RemotePlayerPacket } from './multiplayerClient';
+import {
+  MAX_SERVER_PLAYERS,
+  PublicServerInfo,
+  SERVER_MAPS,
+  ServerMapId,
+} from './multiplayerTypes';
 import { loadCareerProfile, resetCareerProfile, saveCareerProfile } from './careerStorage';
 import { CinematicDirector, CINEMATIC_EVENT_CATALOG } from './CinematicDirector';
 import { ManualDestructionController } from './manualDestruction';
@@ -240,21 +246,21 @@ const RayTraceGradingShader = {
       vec3 sharpDelta = clamp((c - blur) * sharpGain, vec3(-0.085), vec3(0.085));
       c = max(vec3(0.0), c + sharpDelta);
 
-      // Screen-space radial volumetric crepuscular light-shaft scattering around sun / sky gaps
+      // Screen-space radial volumetric crepuscular light-shaft scattering around sun / sky gaps (6-tap high-throughput path)
       if (uSunRayStrength > 0.01 && uSubmerged < 0.65) {
-        vec2 deltaUv = (uv - uSunScreenPos) * 0.055;
+        vec2 deltaUv = (uv - uSunScreenPos) * 0.088;
         vec2 sampleUv = uv;
         float decay = 1.0;
         float godRayAccum = 0.0;
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 6; i++) {
           sampleUv -= deltaUv;
           vec3 tap = texture2D(tDiffuse, clamp(sampleUv, vec2(0.004), vec2(0.996))).rgb;
           float tapLum = dot(tap, vec3(0.2126, 0.7152, 0.0722));
           godRayAccum += smoothstep(0.68, 1.35, tapLum) * decay;
-          decay *= 0.84;
+          decay *= 0.78;
         }
         float sunProxFade = 1.0 - smoothstep(0.25, 1.15, distance(uv, uSunScreenPos));
-        c += uSunRayColor * (godRayAccum * 0.042 * uSunRayStrength * (0.45 + 0.55 * sunProxFade));
+        c += uSunRayColor * (godRayAccum * 0.052 * uSunRayStrength * (0.45 + 0.55 * sunProxFade));
       }
 
       if (uSubmerged > 0.01) {
@@ -588,6 +594,22 @@ export class DamEngine {
   private rtPass: ShaderPass | null = null;
   private interiorPointLights: THREE.PointLight[] = [];
   private relocateFeedback: string | null = null;
+  private static readonly FLEET_VEHICLE_KEYS = [
+    'truck',
+    'forklift',
+    'excavator',
+    'helicopter',
+    'cobra_primary',
+    'submarine',
+    'submarine_deep',
+    'submarine_secondary',
+    'boat',
+    'boat_primary',
+    'boat_deep_lake',
+    'boat_ocean',
+  ] as const;
+  private static readonly HELI_KEYS = ['helicopter', 'cobra_primary'] as const;
+  private readonly _primaryTurbineActiveScratch: boolean[] = [true, true, true, true, true];
 
   private boltCoreGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.68, 6);
   private boltTrailGeo = new THREE.CylinderGeometry(0.015, 0.065, 1.85, 6);
@@ -746,9 +768,16 @@ export class DamEngine {
   private botManager!: BotManager;
   private mpClient!: MultiplayerClient;
   private mpConnected = false;
-  private mpRoomId = 'DAM-ALPHA';
+  private mpReconnecting = false;
+  private mpRoomId = '';
   private mpPlayerId = 'local';
   private mpPeerCount = 0;
+  private mpPingMs = 18;
+  private mpServerInfo: PublicServerInfo | null = null;
+  private mpMatchMode = false;
+  private onMpMatchStartedCb?: (server: PublicServerInfo) => void;
+  private onMpJoinRejectedCb?: (code: string, message: string) => void;
+  private onMpMatchErrorCb?: (message: string) => void;
   private isRemoteUpdate = false;
   private lastMpMoveSent = 0;
   private remoteRigs = new Map<
@@ -850,7 +879,15 @@ export class DamEngine {
   private nextFractureVariant = 0;
 
   // Startup Preview Stage, Evacuation Boats & Disaster Cycle
-  private previewStage: 'intro' | 'menu' | 'mode_select' | 'playing' = 'intro';
+  private previewStage:
+    | 'intro'
+    | 'role_select'
+    | 'menu'
+    | 'mode_select'
+    | 'multiplayer_menu'
+    | 'server_browser'
+    | 'waiting_room'
+    | 'playing' = 'intro';
   private snapCameraNextFrame = true;
   private introElapsed = 0;
   private evacuationActive = false;
@@ -1065,9 +1102,7 @@ export class DamEngine {
     this.sunLight.position.set(55, 88, 62);
     this.sunLight.castShadow = !this.isSoftwareGl && this.graphics.shadowsEnabled;
     const initShadowRes =
-      !this.isMobileDevice && this.graphics.preset === 'pc_ultra_rt'
-        ? Math.min(4096, maxTex)
-        : !this.isMobileDevice && this.graphics.realisticMode
+      !this.isMobileDevice && (this.graphics.preset === 'pc_ultra_rt' || this.graphics.realisticMode)
         ? Math.min(2048, maxTex)
         : Math.min(1024, maxTex);
     this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
@@ -1282,13 +1317,17 @@ export class DamEngine {
 
   private initMultiplayerClient(): void {
     this.mpClient = new MultiplayerClient({
-      onStatusChange: (connected, roomId, playerId, peerCount) => {
+      onStatusChange: (connected, roomId, playerId, peerCount, meta) => {
         this.mpConnected = connected;
+        this.mpReconnecting = Boolean(meta?.reconnecting);
         this.mpRoomId = roomId;
         this.mpPlayerId = playerId;
         this.mpPeerCount = peerCount;
+        if (typeof meta?.pingMs === 'number') this.mpPingMs = meta.pingMs;
+        if (meta?.serverInfo !== undefined) this.mpServerInfo = meta.serverInfo;
+        this.emitTelemetry();
       },
-      onRoomSync: (players, shared) => {
+      onRoomSync: (players, shared, _serverTime, serverInfo) => {
         // Clear stale rigs not in room
         const ids = new Set(players.map((p) => p.id));
         for (const [rid, entry] of this.remoteRigs.entries()) {
@@ -1299,6 +1338,9 @@ export class DamEngine {
         }
         for (const p of players) {
           this.upsertRemotePlayer(p);
+        }
+        if (serverInfo) {
+          this.mpServerInfo = serverInfo;
         }
         if (shared) {
           this.isRemoteUpdate = true;
@@ -1311,10 +1353,37 @@ export class DamEngine {
           });
           this.isRemoteUpdate = false;
         }
+        this.emitTelemetry();
+      },
+      onRoomStateUpdate: (serverInfo) => {
+        this.mpServerInfo = serverInfo;
+        this.emitTelemetry();
+      },
+      onMatchCountdown: (serverInfo) => {
+        this.mpServerInfo = serverInfo;
+        this.emitTelemetry();
+      },
+      onMatchStarted: (serverInfo) => {
+        this.mpServerInfo = serverInfo;
+        this.setMultiplayerMatchMode(true);
+        this.applyServerMapAndMode(serverInfo.mapId, serverInfo.gameMode, false);
+        this.onMpMatchStartedCb?.(serverInfo);
+        this.emitTelemetry();
+      },
+      onJoinRejected: (code, message) => {
+        this.mpConnected = false;
+        this.mpReconnecting = false;
+        this.mpRoomId = '';
+        this.mpServerInfo = null;
+        this.onMpJoinRejectedCb?.(code, message);
+        this.emitTelemetry();
+      },
+      onMatchError: (message) => {
+        this.onMpMatchErrorCb?.(message);
       },
       onPlayerJoined: (player) => {
         this.upsertRemotePlayer(player);
-        this.showAlert(`${player.name} (${player.role.toUpperCase()}) joined room ${this.mpRoomId}`);
+        this.showAlert(`${player.name} (${player.role.toUpperCase()}) joined server ${this.mpRoomId}`);
       },
       onPlayerMoved: (player) => {
         this.upsertRemotePlayer(player);
@@ -1357,18 +1426,101 @@ export class DamEngine {
       },
     });
     this.mpPlayerId = this.mpClient.getPlayerId();
-    this.mpClient.connect('DAM-ALPHA', {
-      role: this.role,
-      x: this.playerPos.x,
-      y: this.playerPos.y,
-      z: this.playerPos.z,
-      yaw: this.playerYaw,
-      tool: this.equippedTool,
-      health: this.health,
-      maxHealth: this.maxHealth,
-      isAlive: true,
-      isSwimming: this.isSwimming,
+  }
+
+  public getMultiplayerClient(): MultiplayerClient {
+    return this.mpClient;
+  }
+
+  public setMultiplayerCallbacks(cbs: {
+    onMatchStarted?: (server: PublicServerInfo) => void;
+    onJoinRejected?: (code: string, message: string) => void;
+    onMatchError?: (message: string) => void;
+  }): void {
+    this.onMpMatchStartedCb = cbs.onMatchStarted;
+    this.onMpJoinRejectedCb = cbs.onJoinRejected;
+    this.onMpMatchErrorCb = cbs.onMatchError;
+  }
+
+  public setPlayerCallsign(name: string): void {
+    this.mpClient.setPlayerName(name);
+    if (this.mpConnected) {
+      this.mpClient.updateWaitingRole(this.role, this.selectedSpawnDam, name);
+    }
+    this.emitTelemetry();
+  }
+
+  public setMultiplayerMatchMode(enabled: boolean): void {
+    this.mpMatchMode = enabled;
+    // Strict human-only 14-player matches: never spawn or run AI bots as substitute players
+    this.botManager.setEnabled(!enabled);
+    if (!enabled) {
+      for (const [, entry] of this.remoteRigs.entries()) {
+        this.scene.remove(entry.rig.root);
+      }
+      this.remoteRigs.clear();
+    }
+    this.emitTelemetry();
+  }
+
+  public isMultiplayerMatchMode(): boolean {
+    return this.mpMatchMode;
+  }
+
+  public applyServerMapAndMode(
+    mapId: ServerMapId,
+    gameMode: GameModeId,
+    inWaitingRoom = false
+  ): void {
+    this.setGameMode(gameMode, {
+      preserveRole: true,
+      skipAutoVehicle: inWaitingRoom,
     });
+    const mapDef = SERVER_MAPS.find((m) => m.id === mapId);
+    if (mapDef?.spawnOverride && !this.inVehicle) {
+      this.playerPos.set(mapDef.spawnOverride.x, mapDef.spawnOverride.y, mapDef.spawnOverride.z);
+      this.playerVel.set(0, 0, 0);
+      this.cameraYaw = mapDef.spawnOverride.yaw;
+      this.snapCameraNextFrame = true;
+    } else if (!this.inVehicle) {
+      this.spawnPlayerForRole(this.role, this.selectedSpawnDam);
+    }
+  }
+
+  public joinVerifiedServer(server: PublicServerInfo, accessTicket?: string): void {
+    this.mpRoomId = server.id;
+    this.mpServerInfo = server;
+    this.setMultiplayerMatchMode(true);
+    this.applyServerMapAndMode(server.mapId, server.gameMode, server.status !== 'in_progress');
+    this.mpClient.connect(
+      server.id,
+      {
+        role: this.role,
+        spawnDam: this.selectedSpawnDam,
+        x: this.playerPos.x,
+        y: this.playerPos.y,
+        z: this.playerPos.z,
+        yaw: this.playerYaw,
+        tool: this.equippedTool,
+        health: this.health,
+        maxHealth: this.maxHealth,
+        isAlive: !this.respawnManager.isPlayerDowned('local_player'),
+        isSwimming: this.isSwimming,
+      },
+      accessTicket
+    );
+    this.emitTelemetry();
+  }
+
+  public leaveMultiplayerServer(): void {
+    this.mpClient.leaveServer();
+    this.mpConnected = false;
+    this.mpReconnecting = false;
+    this.mpRoomId = '';
+    this.mpPeerCount = 0;
+    this.mpServerInfo = null;
+    this.setMultiplayerMatchMode(false);
+    this.emitTelemetry();
   }
 
   private upsertRemotePlayer(p: RemotePlayerPacket): void {
@@ -1399,23 +1551,19 @@ export class DamEngine {
     }
   }
 
-  public joinMultiplayerRoom(roomId: string): void {
-    const clean = roomId.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 18) || 'DAM-ALPHA';
-    this.mpRoomId = clean;
-    this.mpClient.connect(clean, {
-      role: this.role,
-      x: this.playerPos.x,
-      y: this.playerPos.y,
-      z: this.playerPos.z,
-      yaw: this.playerYaw,
-      tool: this.equippedTool,
-      health: this.health,
-      maxHealth: this.maxHealth,
-      isAlive: !this.respawnManager.isPlayerDowned('local_player'),
-      isSwimming: this.isSwimming,
-    });
-    this.showAlert(`Connecting to Multiplayer Room: ${clean}...`);
-    this.emitTelemetry();
+  public async joinMultiplayerRoom(roomId: string): Promise<void> {
+    const clean = roomId.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || 'SRV-001';
+    try {
+      const verify = await this.mpClient.verifyJoinServer(clean);
+      if (!verify.ok || !verify.server) {
+        this.showAlert(verify.message || `Unable to join server ${clean}`);
+        return;
+      }
+      this.joinVerifiedServer(verify.server, verify.accessTicket);
+      this.showAlert(`Connected to Multiplayer Server ${clean} (${verify.server.playerCount + 1}/${MAX_SERVER_PLAYERS})`);
+    } catch {
+      this.showAlert(`Failed to reach server ${clean}`);
+    }
   }
 
   public toggleVoraxisTracker(): boolean {
@@ -2214,9 +2362,7 @@ export class DamEngine {
       !this.isMobileDevice &&
       this.graphics.preset !== 'mobile_60fps' &&
       canHalfFloatFbo &&
-      maxSamples >= 4
-        ? 4
-        : !this.isMobileDevice && canHalfFloatFbo && maxSamples >= 2
+      maxSamples >= 2
         ? 2
         : 0;
     const composerTarget = new THREE.WebGLRenderTarget(
@@ -2362,9 +2508,7 @@ export class DamEngine {
       this.flashlightOn && !this.isSoftwareGl && !this.isMobileDevice && next.shadowsEnabled;
     const maxTex = this.renderer.capabilities.maxTextureSize || 2048;
     const targetShadowSize =
-      !this.isMobileDevice && next.preset === 'pc_ultra_rt'
-        ? Math.min(4096, maxTex)
-        : !this.isMobileDevice && next.realisticMode
+      !this.isMobileDevice && (next.preset === 'pc_ultra_rt' || next.realisticMode)
         ? Math.min(2048, maxTex)
         : 1024;
     if (this.sunLight.shadow.mapSize.x !== targetShadowSize) {
@@ -2603,7 +2747,17 @@ export class DamEngine {
   // =========================================================
   // PUBLIC GAMEPLAY ACTIONS (Called from HUD / Modals)
   // =========================================================
-  public setPreviewStage(stage: 'intro' | 'menu' | 'mode_select' | 'playing'): void {
+  public setPreviewStage(
+    stage:
+      | 'intro'
+      | 'role_select'
+      | 'menu'
+      | 'mode_select'
+      | 'multiplayer_menu'
+      | 'server_browser'
+      | 'waiting_room'
+      | 'playing'
+  ): void {
     const prevStage = this.previewStage;
     this.previewStage = stage;
     if (prevStage !== stage) {
@@ -2658,6 +2812,9 @@ export class DamEngine {
     this.roleMissionText = `${cfg.missionBanner} [${damLabel}]`;
     this.missionTimer = 6.5;
     this.persistCareer();
+    if (this.mpConnected) {
+      this.mpClient.updateWaitingRole(role, spawnDam);
+    }
     this.emitTelemetry();
     return true;
   }
@@ -2811,7 +2968,10 @@ export class DamEngine {
     this.emitTelemetry();
   }
 
-  public setGameMode(mode: GameModeId): void {
+  public setGameMode(
+    mode: GameModeId,
+    options?: { preserveRole?: boolean; skipAutoVehicle?: boolean }
+  ): void {
     this.gameMode = mode;
     this.activeCctvId = null;
     this.inVehicle = false;
@@ -2835,9 +2995,13 @@ export class DamEngine {
       this.applyTimeOfDay('daylight');
       if (!this.inventory.includes('scuba')) this.inventory.push('scuba');
       this.equippedTool = 'scuba';
-      this.boardVehicle('submarine');
+      if (!options?.skipAutoVehicle) {
+        this.boardVehicle('submarine');
+      }
     } else if (mode === 'realistic_engineer') {
-      this.selectTeam('engineer');
+      if (!options?.preserveRole) {
+        this.selectTeam('engineer');
+      }
       this.hydro.difficulty = 'hard';
       this.disasterDirector.setDifficulty('hard');
       this.setVisualizationMode('xray_dam');
@@ -5679,7 +5843,8 @@ export class DamEngine {
       }
     }
 
-    if (elapsed - this.lastUiEmit > 0.145) {
+    const telemetryInterval = this.previewStage === 'playing' ? 0.16 : 0.45;
+    if (elapsed - this.lastUiEmit > telemetryInterval) {
       this.lastUiEmit = elapsed;
       this.emitTelemetry();
     }
@@ -7133,7 +7298,7 @@ export class DamEngine {
       return;
     }
 
-    if (this.previewStage === 'menu' || this.previewStage === 'mode_select') {
+    if (this.previewStage !== 'playing') {
       // Scenic alpine & dam panoramic orbit matching the Main Page screenshot
       _v1.set(-48 + Math.sin(elapsed * 0.18) * 14, 34 + Math.cos(elapsed * 0.15) * 3, 72);
       _v2.set(-12, 24, -18);
@@ -7440,7 +7605,10 @@ export class DamEngine {
   }
 
   private updateDamSimulation(dt: number, elapsed: number): void {
-    const activeCount = this.turbines.filter((t) => t.active).length;
+    let activeCount = 0;
+    for (let i = 0; i < this.turbines.length; i++) {
+      if (this.turbines[i].active) activeCount++;
+    }
 
     // Hydrostatic Head Pressure Ratio H/H0 and Torricelli Orifice Velocity sqrt(H/H0)
     const headHeight = Math.max(20, this.waterLevel - 110);
@@ -7459,16 +7627,26 @@ export class DamEngine {
     }
 
     // Accumulate active leak seepage & structural integrity loss across active procedural fractures + underwater leaks
-    const activeUnderwaterLeaks = this.world.expansion.underwaterLeaks.filter((l) => l.active).length;
-    const activeFireCount = this.world.expansion.fireClusters.filter((f) => f.active).length;
+    let activeUnderwaterLeaks = 0;
+    const uLeaks = this.world.expansion.underwaterLeaks;
+    for (let i = 0; i < uLeaks.length; i++) {
+      if (uLeaks[i].active) activeUnderwaterLeaks++;
+    }
+    let activeFireCount = 0;
+    const fClusters = this.world.expansion.fireClusters;
+    for (let i = 0; i < fClusters.length; i++) {
+      if (fClusters[i].active) activeFireCount++;
+    }
 
     let activeLeakCount = activeUnderwaterLeaks;
+    let activeFractureCount = 0;
     let fractureDrain = 0;
     let integrityDrain = activeUnderwaterLeaks * 0.22 + this.disasterDirector.earthquakeIntensity * 0.55;
     for (let i = 0; i < this.fractures.length; i++) {
       const f = this.fractures[i];
       if (!f.active) continue;
       activeLeakCount++;
+      activeFractureCount++;
       f.severity = Math.min(1.0, f.severity + dt * (0.012 + Math.max(0, headRatio - 0.75) * 0.022));
       fractureDrain += (0.28 + f.severity * 0.75) * torricelliSqrt;
       integrityDrain += 0.36 + f.severity * 0.72;
@@ -7504,7 +7682,11 @@ export class DamEngine {
     }
 
     // Step Structural Health Manager (Part 13)
-    const builtBarriers = this.world.facilities.barrierSlots.filter((b) => b.built).length;
+    let builtBarriers = 0;
+    const bSlots = this.world.facilities.barrierSlots;
+    for (let i = 0; i < bSlots.length; i++) {
+      if (bSlots[i].built) builtBarriers++;
+    }
     const structRes = this.structural.step({
       dt,
       elapsed,
@@ -7519,7 +7701,7 @@ export class DamEngine {
       activeFires: activeFireCount,
       blackoutActive: this.hydro.grid.blackoutActive,
       underwaterLeaks: activeUnderwaterLeaks,
-      activeFractures: this.fractures.filter((f) => f.active).length,
+      activeFractures: activeFractureCount,
       constructedBarriers: builtBarriers,
     });
 
@@ -8648,60 +8830,8 @@ export class DamEngine {
       }
     }
 
-    // Periodic real-time HDR CubeCamera reflection refresh (captures helicopter, titans, lightning & dynamic clouds)
-    const isMobileOrLowRt =
-      this.graphics.preset === 'mobile_60fps' ||
-      (this.isMobileDevice && this.graphics.preset !== 'pc_ultra_rt');
-    const cubeInterval =
-      this.qualityTier === 'ultra' ? 8 : this.qualityTier === 'high' ? 12 : 20;
-    if (
-      this.cubeCam &&
-      !this.isSoftwareGl &&
-      !this.contextLost &&
-      !isMobileOrLowRt &&
-      (this.graphics.rayTracedReflections || this.graphics.realisticMode) &&
-      this.frameCount % cubeInterval === 0
-    ) {
-      const prevWaterVis = this.world.waterMesh.visible;
-      const prevUpperVis = this.world.upperWaterMesh.visible;
-      const prevSecVis = this.world.secondaryWaterMesh.visible;
-      const prevCatchVis = this.world.expansion.upperCatchmentWater.visible;
-      const prevHadalCube = this.world.hadalCavern.root.visible;
-      const prevPrimCube = this.world.primordialExpanse.root.visible;
-      this.world.waterMesh.visible = false;
-      this.world.upperWaterMesh.visible = false;
-      this.world.secondaryWaterMesh.visible = false;
-      this.world.expansion.upperCatchmentWater.visible = false;
-      this.world.hadalCavern.root.visible = false;
-      this.world.primordialExpanse.root.visible = false;
-      for (let r = 0; r < this.world.expansion.connectingRiverMeshes.length; r++) {
-        this.world.expansion.connectingRiverMeshes[r].visible = false;
-      }
-      this.cubeCam.position.set(
-        THREE.MathUtils.clamp(this.playerPos.x * 0.25, -45, 45),
-        Math.max(8, this.playerPos.y + 4),
-        camPos.z < -260 ? -340 : 12
-      );
-      const prevShadowAutoCube = this.renderer.shadowMap.autoUpdate;
-      this.renderer.shadowMap.autoUpdate = false;
-      try {
-        this.cubeCam.update(this.renderer, this.scene);
-      } catch {
-        // Ignore transient GPU cubemap update failure
-      } finally {
-        this.renderer.shadowMap.autoUpdate = prevShadowAutoCube;
-        this.world.waterMesh.visible = prevWaterVis;
-        this.world.upperWaterMesh.visible = prevUpperVis;
-        this.world.secondaryWaterMesh.visible = prevSecVis;
-        this.world.expansion.upperCatchmentWater.visible = prevCatchVis;
-        this.world.hadalCavern.root.visible = prevHadalCube;
-        this.world.primordialExpanse.root.visible = prevPrimCube;
-        for (let r = 0; r < this.world.expansion.connectingRiverMeshes.length; r++) {
-          this.world.expansion.connectingRiverMeshes[r].visible = true;
-        }
-      }
-    }
-
+    // Dynamic environment lighting relies on applyTimeOfDay() cubemap bake + live planarReflRT,
+    // avoiding periodic 6-face full-scene CubeCamera render spikes every 8-20 frames.
     this.waterUniforms.uLightningFlash.value = this.lightningFlash;
 
     // Update 3D Live Monitors cleanly only when texture redraw interval expires (throttled on mobile to eliminate GPU upload stutters)
@@ -8711,15 +8841,18 @@ export class DamEngine {
       this.monitors.update(this.latestTelemetry ?? this.buildTelemetrySnapshot(), elapsed);
     }
 
-    // Update Ambience Audio continuously from live turbine spin ratios (fades to zero when all stop)
-    const secSpinSum = this.turbines.reduce(
-      (s, t) => s + (t.rpmRatio ?? (t.active && t.health > 20 ? 1 : 0)),
-      0
-    );
-    const primSpinSum = this.hydro.primaryDam.turbines.reduce(
-      (s, t) => s + (t.rpmRatio ?? (t.active && t.health > 20 ? 1 : 0)),
-      0
-    );
+    // Update Ambience Audio continuously from live turbine spin ratios (zero per-frame closures)
+    let secSpinSum = 0;
+    for (let i = 0; i < this.turbines.length; i++) {
+      const t = this.turbines[i];
+      secSpinSum += t.rpmRatio ?? (t.active && t.health > 20 ? 1 : 0);
+    }
+    let primSpinSum = 0;
+    const pTurbsAmb = this.hydro.primaryDam.turbines;
+    for (let i = 0; i < pTurbsAmb.length; i++) {
+      const t = pTurbsAmb[i];
+      primSpinSum += t.rpmRatio ?? (t.active && t.health > 20 ? 1 : 0);
+    }
     this.sound.updateAmbience(secSpinSum, this.weatherState.effectiveRainEnabled, isCrit, primSpinSum);
 
     // Timers
@@ -9900,9 +10033,9 @@ export class DamEngine {
     exp.atvGroup.position.copy(this.atvPos);
     exp.atvGroup.rotation.y = this.atvYaw;
     if (this.inVehicle && (Math.abs(this.touchMove.x) > 0.1 || Math.abs(this.touchMove.y) > 0.1 || this.keys['KeyW'] || this.keys['KeyS'])) {
-      exp.atvWheels.forEach((w) => {
-        w.rotation.x += dt * 14;
-      });
+      for (let wi = 0; wi < exp.atvWheels.length; wi++) {
+        exp.atvWheels[wi].rotation.x += dt * 14;
+      }
     }
 
     exp.rovGroup.visible = this.rovDeployed;
@@ -9939,7 +10072,8 @@ export class DamEngine {
 
     // Sync Vehicle Fleet 3D Transforms, Speed Boat Wakes/Props, Helicopter Rotors & Doors
     const fac = this.world.facilities;
-    (['truck', 'forklift', 'excavator', 'helicopter', 'cobra_primary', 'submarine', 'submarine_deep', 'submarine_secondary', 'boat', 'boat_primary', 'boat_deep_lake', 'boat_ocean'] as const).forEach((vt) => {
+    for (let fi = 0; fi < DamEngine.FLEET_VEHICLE_KEYS.length; fi++) {
+      const vt = DamEngine.FLEET_VEHICLE_KEYS[fi];
       const grp = fac.fleetGroups[vt];
       const st = this.vehicleStates[vt];
       if (grp && st) {
@@ -9991,8 +10125,9 @@ export class DamEngine {
           grp.rotation.y = st.yaw;
         }
       }
-    });
-    for (const heliId of ['helicopter', 'cobra_primary'] as const) {
+    }
+    for (let hi = 0; hi < DamEngine.HELI_KEYS.length; hi++) {
+      const heliId = DamEngine.HELI_KEYS[hi];
       const rig = fac.cobraRigs[heliId];
       if (!rig) continue;
       const st = this.vehicleStates[heliId];
@@ -10177,11 +10312,14 @@ export class DamEngine {
       this.world.vortarixIsland.update(elapsed);
     }
     const chernobogFear = this.aetherChernobog.getFearSource();
-    const activePrimaryTurbineRatio =
-      this.hydro.primaryDam.turbines.reduce(
-        (sum, t) => sum + THREE.MathUtils.clamp(t.effectIntensity ?? (t.active && t.health > 10 ? 1 : 0), 0, 1),
-        0
-      ) / Math.max(1, this.hydro.primaryDam.turbines.length);
+    let primaryEffSum = 0;
+    const pTurbList = this.hydro.primaryDam.turbines;
+    for (let i = 0; i < pTurbList.length; i++) {
+      const t = pTurbList[i];
+      const val = t.effectIntensity ?? (t.active && t.health > 10 ? 1 : 0);
+      primaryEffSum += val < 0 ? 0 : val > 1 ? 1 : val;
+    }
+    const activePrimaryTurbineRatio = primaryEffSum / Math.max(1, pTurbList.length);
     const acousticEvents = this.fortyCreatures.update({
       dt,
       elapsed,
@@ -10256,7 +10394,11 @@ export class DamEngine {
         ? inPrimaryBounds
         : activeProbePos.z >= 36 && activeProbePos.z < 205;
     let totalPTurbFlow = 0;
-    for (let i = 0; i < pTurbs.length; i++) totalPTurbFlow += pTurbs[i].flowM3s;
+    this._primaryTurbineActiveScratch.length = pTurbs.length;
+    for (let i = 0; i < pTurbs.length; i++) {
+      totalPTurbFlow += pTurbs[i].flowM3s;
+      this._primaryTurbineActiveScratch[i] = pTurbs[i].active;
+    }
     this.lastTiamatResult = this.tiamatPrime.update(
       {
         dt,
@@ -10264,7 +10406,7 @@ export class DamEngine {
         deepLakeWaterY: deepLakeSurfaceY,
         primaryWaterY: this.world.upperWaterMesh.position.y,
         secondaryWaterY: this.world.secondaryWaterMesh.position.y,
-        primaryTurbinesActive: pTurbs.map((t) => t.active),
+        primaryTurbinesActive: this._primaryTurbineActiveScratch,
         primaryTurbineTotalFlowM3s: totalPTurbFlow,
         probePos: activeProbePos,
         probeInDeepLake: probeInTiamatZone,
@@ -10937,9 +11079,18 @@ export class DamEngine {
       })),
       multiplayer: {
         connected: this.mpConnected,
+        reconnecting: this.mpReconnecting,
         roomId: this.mpRoomId,
+        serverName: this.mpServerInfo?.name || (this.mpConnected ? this.mpRoomId : 'Offline Solo'),
         playerId: this.mpPlayerId,
+        playerName: this.mpClient.getPlayerName(),
         peerCount: this.mpPeerCount,
+        maxPlayers: MAX_SERVER_PLAYERS,
+        pingMs: this.mpPingMs,
+        isHost: Boolean(this.mpServerInfo && this.mpServerInfo.hostPlayerId === this.mpPlayerId),
+        matchStatus: this.mpServerInfo ? this.mpServerInfo.status : 'offline',
+        countdownRemainingSec: this.mpServerInfo?.countdownRemainingSec ?? null,
+        roster: this.mpServerInfo?.playersPreview || [],
       },
       scadaHack: {
         active: this.scadaHackActive,

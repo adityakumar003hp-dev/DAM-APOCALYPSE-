@@ -1279,7 +1279,31 @@ export interface DamTelemetry {
   playerCoords: { x: number; y: number; z: number; yaw: number };
   bots: BotRadarPing[];
   remotePlayers: RemotePlayerTelemetry[];
-  multiplayer: { connected: boolean; roomId: string; playerId: string; peerCount: number };
+  multiplayer: {
+    connected: boolean;
+    reconnecting: boolean;
+    roomId: string;
+    serverName: string;
+    playerId: string;
+    playerName: string;
+    peerCount: number;
+    maxPlayers: number;
+    pingMs: number;
+    isHost: boolean;
+    matchStatus: 'offline' | 'waiting' | 'starting' | 'in_progress' | 'full';
+    countdownRemainingSec: number | null;
+    roster: Array<{
+      id: string;
+      name: string;
+      role: TeamRole;
+      spawnDam: DamSpawnTarget;
+      ready: boolean;
+      isHost: boolean;
+      pingMs: number;
+      spawned: boolean;
+      isAlive: boolean;
+    }>;
+  };
   scadaHack: ScadaHackTelemetry;
   helicopterOps: HelicopterOpsTelemetry;
   downstreamVillage: DownstreamVillageTelemetry;

@@ -251,7 +251,21 @@ const INITIAL_TELEMETRY: DamTelemetry = {
   playerCoords: { x: -18, y: 8, z: -14, yaw: Math.PI },
   bots: [],
   remotePlayers: [],
-  multiplayer: { connected: false, roomId: 'DAM-ALPHA', playerId: 'local', peerCount: 0 },
+  multiplayer: {
+    connected: false,
+    reconnecting: false,
+    roomId: '',
+    serverName: 'Offline Solo',
+    playerId: 'local',
+    playerName: 'Unit-LOCAL',
+    peerCount: 0,
+    maxPlayers: 14,
+    pingMs: 18,
+    isHost: false,
+    matchStatus: 'offline',
+    countdownRemainingSec: null,
+    roster: [],
+  },
   scadaHack: {
     active: false,
     progressPct: 0,
@@ -551,6 +565,9 @@ export default function App() {
 
   const [telemetry, setTelemetry] = useState<DamTelemetry>(INITIAL_TELEMETRY);
   const [appStage, setAppStage] = useState<AppStage>('intro');
+  const [callsign, setCallsign] = useState<string>('Operator-01');
+  const [mpClientRefState, setMpClientRefState] = useState<ReturnType<DamEngine['getMultiplayerClient']> | null>(null);
+  const [joinErrorBanner, setJoinErrorBanner] = useState<string | null>(null);
   const [teamModalOpen, setTeamModalOpen] = useState<boolean>(false);
   const [shopModalOpen, setShopModalOpen] = useState<boolean>(false);
   const [graphicsModalOpen, setGraphicsModalOpen] = useState<boolean>(false);
@@ -558,10 +575,10 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [webglLost, setWebglLost] = useState<boolean>(false);
 
-  // Auto-advance initial 3D flyover intro -> Main Menu after 3.8s
+  // Auto-advance initial 3D flyover intro -> Role Selection after 3.8s
   useEffect(() => {
     if (appStage !== 'intro') return;
-    const t = window.setTimeout(() => setAppStage('menu'), 3800);
+    const t = window.setTimeout(() => setAppStage('role_select'), 3800);
     return () => window.clearTimeout(t);
   }, [appStage]);
 
@@ -577,6 +594,23 @@ export default function App() {
       setTelemetry(next);
     });
     engine.setPreviewStage('intro');
+    const mp = engine.getMultiplayerClient();
+    setMpClientRefState(mp);
+    setCallsign(mp.getPlayerName());
+    engine.setMultiplayerCallbacks({
+      onMatchStarted: () => {
+        engine.sound.resume();
+        setJoinErrorBanner(null);
+        setAppStage('playing');
+      },
+      onJoinRejected: (_code, message) => {
+        setJoinErrorBanner(message);
+        setAppStage('server_browser');
+      },
+      onMatchError: (message) => {
+        setJoinErrorBanner(message);
+      },
+    });
     engine.setOnOpenTablet(() => {
       document.exitPointerLock?.();
       setTabletModalOpen(true);
@@ -599,6 +633,7 @@ export default function App() {
       canvas?.removeEventListener('webglcontextrestored', handleRestored);
       engine.dispose();
       engineRef.current = null;
+      setMpClientRefState(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -702,24 +737,65 @@ export default function App() {
       <MainMenuOverlay
         stage={appStage}
         graphics={graphics}
+        telemetry={telemetry}
+        mpClient={mpClientRefState}
+        callsign={callsign}
         selectedRole={telemetry.role}
         selectedSpawnDam={telemetry.selectedSpawnDam}
         selectedGameMode={telemetry.gameMode}
         unlockedRoles={telemetry.unlockedRoles}
         points={telemetry.points}
+        joinErrorBanner={joinErrorBanner}
+        onClearJoinError={() => setJoinErrorBanner(null)}
+        onChangeCallsign={(name) => {
+          setCallsign(name);
+          engineRef.current?.setPlayerCallsign(name);
+        }}
         onSkipIntro={() => {
           engineRef.current?.sound.resume();
-          setAppStage('menu');
+          setAppStage('role_select');
         }}
-        onPlayFromMenu={() => {
+        onProceedToServerSelect={() => {
           engineRef.current?.sound.resume();
+          setJoinErrorBanner(null);
+          setAppStage('server_browser');
+        }}
+        onPlaySoloFromMenu={() => {
+          engineRef.current?.sound.resume();
+          engineRef.current?.leaveMultiplayerServer();
           setAppStage('mode_select');
         }}
+        onOpenMultiplayerMenu={() => {
+          engineRef.current?.sound.resume();
+          setJoinErrorBanner(null);
+          setAppStage('multiplayer_menu');
+        }}
+        onOpenRoleSelect={() => {
+          engineRef.current?.sound.resume();
+          setAppStage('role_select');
+        }}
+        onSetStage={(nextStage) => setAppStage(nextStage)}
         onGraphicsChange={handleGraphicsChange}
         onSelectRole={handleSelectTeam}
         onSelectGameMode={(mode) => engineRef.current?.setGameMode(mode)}
-        onStartGame={() => {
+        onStartSoloGame={() => {
           engineRef.current?.sound.resume();
+          engineRef.current?.leaveMultiplayerServer();
+          engineRef.current?.setMultiplayerMatchMode(false);
+          setAppStage('playing');
+        }}
+        onServerJoined={(server, accessTicket) => {
+          engineRef.current?.sound.resume();
+          setJoinErrorBanner(null);
+          engineRef.current?.joinVerifiedServer(server, accessTicket);
+        }}
+        onLeaveServer={() => {
+          engineRef.current?.leaveMultiplayerServer();
+          setAppStage('server_browser');
+        }}
+        onEnterMultiplayerMatch={() => {
+          engineRef.current?.sound.resume();
+          engineRef.current?.setMultiplayerMatchMode(true);
           setAppStage('playing');
         }}
         onBackToMenu={() => setAppStage('menu')}
@@ -767,6 +843,7 @@ export default function App() {
             engineRef.current?.exitRov();
             engineRef.current?.exitCctv();
             engineRef.current?.exitEvacBoat();
+            engineRef.current?.leaveMultiplayerServer();
             setTabletModalOpen(false);
             setTeamModalOpen(false);
             setShopModalOpen(false);

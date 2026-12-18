@@ -3,97 +3,27 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-
-interface PlayerNetState {
-  id: string;
-  name: string;
-  role: string;
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  tool: string;
-  health: number;
-  maxHealth: number;
-  isAlive: boolean;
-  isSwimming: boolean;
-  lastSeen: number;
-}
-
-interface ScadaHackState {
-  active: boolean;
-  endsAt: number;
-  location: string;
-  attackerId: string | null;
-  cooldownUntil: number;
-  gatesJammedUntil: number;
-}
-
-interface RoomSharedDamState {
-  waterLevel: number;
-  damIntegrity: number;
-  turbinesActive: boolean[];
-  primaryTurbinesActive: boolean[];
-  emvOpenings: number[];
-  primaryGateOpenings: number[];
-  scadaHack: ScadaHackState;
-}
-
-interface RoomState {
-  id: string;
-  players: Map<string, PlayerNetState>;
-  clients: Map<string, WebSocket>;
-  shared: RoomSharedDamState;
-}
+import {
+  AuthoritativeServerRegistry,
+  sanitizeServerId,
+  type GameServerInstance,
+} from './src/game/serverRegistry.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const rooms = new Map<string, RoomState>();
+const registry = new AuthoritativeServerRegistry(true);
+const lobbyWatchers = new Set<WebSocket>();
 
-function sanitizeRoomId(raw: string | null | undefined): string {
-  const cleaned = String(raw || 'DAM-ALPHA')
-    .toUpperCase()
-    .replace(/[^A-Z0-9_-]/g, '')
-    .slice(0, 18);
-  return cleaned || 'DAM-ALPHA';
-}
-
-function getOrCreateRoom(roomId: string): RoomState {
-  const key = sanitizeRoomId(roomId);
-  let room = rooms.get(key);
-  if (!room) {
-    room = {
-      id: key,
-      players: new Map(),
-      clients: new Map(),
-      shared: {
-        waterLevel: 221,
-        damIntegrity: 100,
-        turbinesActive: [true, true, true, true, true],
-        primaryTurbinesActive: [true, true, true, true, true],
-        emvOpenings: [0, 0, 0, 0],
-        primaryGateOpenings: [0, 0, 0, 0, 0],
-        scadaHack: {
-          active: false,
-          endsAt: 0,
-          location: 'Main Control Room',
-          attackerId: null,
-          cooldownUntil: 0,
-          gatesJammedUntil: 0,
-        },
-      },
-    };
-    rooms.set(key, room);
-  }
-  return room;
-}
-
-function broadcast(room: RoomState, payload: unknown, exceptPlayerId?: string): void {
+function broadcastToRoom(
+  srv: GameServerInstance,
+  payload: unknown,
+  exceptPlayerId?: string
+): void {
   const raw = JSON.stringify(payload);
-  for (const [pid, ws] of room.clients.entries()) {
+  for (const [pid, ws] of srv.clients.entries()) {
     if (exceptPlayerId && pid === exceptPlayerId) continue;
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(raw);
@@ -101,16 +31,132 @@ function broadcast(room: RoomState, payload: unknown, exceptPlayerId?: string): 
   }
 }
 
+function broadcastRoomRoster(srv: GameServerInstance): void {
+  const info = registry.toPublicInfo(srv);
+  broadcastToRoom(srv, {
+    type: 'lobby:room_state',
+    server: info,
+    serverTime: Date.now(),
+  });
+}
+
+function broadcastLobbyServers(): void {
+  if (lobbyWatchers.size === 0) return;
+  const payload = JSON.stringify({
+    type: 'lobby:servers',
+    servers: registry.listServers(),
+    totalOnlinePlayers: registry.getTotalOnlinePlayers(),
+    serverTime: Date.now(),
+  });
+  for (const ws of lobbyWatchers) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(payload);
+    }
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req, res) => {
-    const activeRooms = Array.from(rooms.values()).map((r) => ({
-      roomId: r.id,
-      players: r.players.size,
-    }));
-    res.json({ ok: true, rooms: activeRooms });
+    const servers = registry.listServers();
+    res.json({
+      ok: true,
+      serverCount: servers.length,
+      totalOnlinePlayers: registry.getTotalOnlinePlayers(),
+      infrastructure: registry.getInfrastructureInfo(),
+      rooms: servers.map((s) => ({
+        roomId: s.id,
+        name: s.name,
+        players: s.playerCount,
+        maxPlayers: s.maxPlayers,
+        status: s.status,
+      })),
+    });
+  });
+
+  app.get('/api/ping', (_req, res) => {
+    res.json({ ok: true, serverTime: Date.now() });
+  });
+
+  app.get('/api/servers', (req, res) => {
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const hasSlots = req.query.hasSlots === 'true' || req.query.hasSlots === '1';
+
+    res.json({
+      ok: true,
+      servers: registry.listServers({ search, region, status, hasSlots }),
+      totalOnlinePlayers: registry.getTotalOnlinePlayers(),
+      serverTime: Date.now(),
+      infrastructure: registry.getInfrastructureInfo(),
+    });
+  });
+
+  app.get('/api/servers/:id', (req, res) => {
+    const srv = registry.getServer(req.params.id);
+    if (!srv) {
+      res.status(404).json({ ok: false, error: 'Server not found.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      server: registry.toPublicInfo(srv),
+      serverTime: Date.now(),
+    });
+  });
+
+  app.post('/api/servers', (req, res) => {
+    const result = registry.createServer(req.body || {});
+    if (!result.ok || !result.server) {
+      res.status(400).json({ ok: false, error: result.error || 'Failed to create server.' });
+      return;
+    }
+    broadcastLobbyServers();
+    res.status(201).json({
+      ok: true,
+      server: result.server,
+      accessTicket: result.accessTicket,
+    });
+  });
+
+  app.post('/api/servers/:id/verify', (req, res) => {
+    const body = (req.body || {}) as {
+      playerId?: string;
+      password?: string;
+      sessionToken?: string;
+    };
+    const result = registry.verifyJoin(req.params.id, {
+      playerId: String(body.playerId || ''),
+      password: typeof body.password === 'string' ? body.password : undefined,
+      sessionToken: typeof body.sessionToken === 'string' ? body.sessionToken : undefined,
+    });
+    if (!result.ok) {
+      const statusCode =
+        result.errorCode === 'SERVER_NOT_FOUND'
+          ? 404
+          : result.errorCode === 'INVALID_PASSWORD'
+          ? 403
+          : 409;
+      res.status(statusCode).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/matchmaking/quick-join', (req, res) => {
+    const body = (req.body || {}) as { playerId?: string; preferredRegion?: string };
+    const result = registry.quickJoin({
+      playerId: String(body.playerId || ''),
+      preferredRegion: body.preferredRegion as never,
+    });
+    if (!result.ok) {
+      res.status(409).json(result);
+      return;
+    }
+    res.json(result);
   });
 
   const server = http.createServer(app);
@@ -119,6 +165,7 @@ async function startServer(): Promise<void> {
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
     if (url.pathname !== '/ws') {
+      socket.destroy();
       return;
     }
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -127,9 +174,53 @@ async function startServer(): Promise<void> {
   });
 
   wss.on('connection', (ws: WebSocket, _request: http.IncomingMessage, url: URL) => {
-    const roomId = sanitizeRoomId(url.searchParams.get('room'));
-    const room = getOrCreateRoom(roomId);
+    const mode = url.searchParams.get('mode');
+    if (mode === 'lobby') {
+      lobbyWatchers.add(ws);
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'lobby:servers',
+            servers: registry.listServers(),
+            totalOnlinePlayers: registry.getTotalOnlinePlayers(),
+            serverTime: Date.now(),
+          })
+        );
+      }
+      ws.on('message', (data) => {
+        try {
+          const msg = JSON.parse(String(data)) as Record<string, unknown>;
+          if (msg.type === 'ping' && ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'pong',
+                clientTime: Number(msg.clientTime) || Date.now(),
+                serverTime: Date.now(),
+              })
+            );
+          } else if (msg.type === 'refresh' && ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'lobby:servers',
+                servers: registry.listServers(),
+                totalOnlinePlayers: registry.getTotalOnlinePlayers(),
+                serverTime: Date.now(),
+              })
+            );
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      });
+      ws.on('close', () => {
+        lobbyWatchers.delete(ws);
+      });
+      return;
+    }
+
+    const roomId = sanitizeServerId(url.searchParams.get('room'));
     let currentPlayerId = '';
+    let joinedServerId = '';
 
     ws.on('message', (data) => {
       let msg: Record<string, unknown>;
@@ -143,105 +234,258 @@ async function startServer(): Promise<void> {
       const now = Date.now();
 
       if (type === 'join') {
-        const pid = String(msg.playerId || `op-${Math.random().toString(36).slice(2, 8)}`).slice(0, 28);
-        currentPlayerId = pid;
-        const pState: PlayerNetState = {
-          id: pid,
-          name: String(msg.name || pid).slice(0, 24),
-          role: String(msg.role || 'engineer'),
-          x: Number(msg.x) || -18,
-          y: Number(msg.y) || 8,
-          z: Number(msg.z) || -14,
-          yaw: Number(msg.yaw) || 0,
-          tool: String(msg.tool || 'wrench'),
-          health: Number(msg.health) || 100,
-          maxHealth: Number(msg.maxHealth) || 100,
+        if (currentPlayerId) {
+          // Prevent duplicate join/spawn from same socket
+          return;
+        }
+        const res = registry.joinPlayer(roomId, ws, {
+          playerId: String(msg.playerId || ''),
+          sessionToken: String(msg.sessionToken || ''),
+          accessTicket: typeof msg.accessTicket === 'string' ? msg.accessTicket : undefined,
+          name: typeof msg.name === 'string' ? msg.name : undefined,
+          role: typeof msg.role === 'string' ? msg.role : undefined,
+          spawnDam: typeof msg.spawnDam === 'string' ? msg.spawnDam : undefined,
+          x: Number(msg.x),
+          y: Number(msg.y),
+          z: Number(msg.z),
+          yaw: Number(msg.yaw),
+          tool: typeof msg.tool === 'string' ? msg.tool : undefined,
+          health: Number(msg.health),
+          maxHealth: Number(msg.maxHealth),
           isAlive: msg.isAlive !== false,
           isSwimming: Boolean(msg.isSwimming),
-          lastSeen: now,
-        };
-        room.players.set(pid, pState);
-        room.clients.set(pid, ws);
+          pingMs: Number(msg.pingMs),
+        });
 
-        // Initial authoritative full room sync to joining client
+        if (!res.ok || !res.server || !res.player) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'join:rejected',
+                code: res.code || 'JOIN_REJECTED',
+                message: res.message || 'Unable to join server.',
+              })
+            );
+          }
+          ws.close(4000, res.code || 'JOIN_REJECTED');
+          return;
+        }
+
+        if (res.previousSocket && res.previousSocket !== ws) {
+          try {
+            res.previousSocket.close(4001, 'REPLACED_BY_RECONNECT');
+          } catch {
+            // ignore
+          }
+        }
+
+        currentPlayerId = res.player.id;
+        joinedServerId = res.server.id;
+        const srv = res.server;
+        const publicInfo = registry.toPublicInfo(srv, now);
+
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(
             JSON.stringify({
               type: 'room:sync',
-              roomId: room.id,
-              playerId: pid,
-              players: Array.from(room.players.values()),
-              shared: room.shared,
+              roomId: srv.id,
+              playerId: currentPlayerId,
+              players: Array.from(srv.players.values()).map((p) => ({
+                id: p.id,
+                name: p.name,
+                role: p.role,
+                spawnDam: p.spawnDam,
+                ready: p.ready,
+                pingMs: p.pingMs,
+                spawned: p.spawned,
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                yaw: p.yaw,
+                tool: p.tool,
+                health: p.health,
+                maxHealth: p.maxHealth,
+                isAlive: p.isAlive,
+                isSwimming: p.isSwimming,
+              })),
+              shared: srv.shared,
+              server: publicInfo,
               serverTime: now,
             })
           );
         }
 
-        // Notify peers
-        broadcast(room, { type: 'player:joined', player: pState }, pid);
+        broadcastToRoom(
+          srv,
+          {
+            type: 'player:joined',
+            player: {
+              id: res.player.id,
+              name: res.player.name,
+              role: res.player.role,
+              spawnDam: res.player.spawnDam,
+              ready: res.player.ready,
+              pingMs: res.player.pingMs,
+              spawned: res.player.spawned,
+              x: res.player.x,
+              y: res.player.y,
+              z: res.player.z,
+              yaw: res.player.yaw,
+              tool: res.player.tool,
+              health: res.player.health,
+              maxHealth: res.player.maxHealth,
+              isAlive: res.player.isAlive,
+              isSwimming: res.player.isSwimming,
+            },
+          },
+          currentPlayerId
+        );
+        broadcastRoomRoster(srv);
+        broadcastLobbyServers();
         return;
       }
 
-      if (!currentPlayerId) return;
-      const existing = room.players.get(currentPlayerId);
-      if (existing) existing.lastSeen = now;
+      if (!currentPlayerId || !joinedServerId) return;
+      const srv = registry.getServer(joinedServerId);
+      if (!srv) return;
+      const existing = srv.players.get(currentPlayerId);
+      if (!existing) return;
+      existing.lastSeen = now;
+      srv.lastActiveAt = now;
 
-      if (type === 'move' && existing) {
-        existing.x = Number(msg.x) || existing.x;
-        existing.y = Number(msg.y) || existing.y;
-        existing.z = Number(msg.z) || existing.z;
-        existing.yaw = Number(msg.yaw) || 0;
-        existing.role = String(msg.role || existing.role);
-        existing.tool = String(msg.tool || existing.tool);
+      if (type === 'leave') {
+        registry.removePlayer(srv.id, currentPlayerId);
+        currentPlayerId = '';
+        broadcastToRoom(srv, { type: 'player:left', playerId: existing.id });
+        broadcastRoomRoster(srv);
+        broadcastLobbyServers();
+        ws.close(1000, 'LEFT_SERVER');
+        return;
+      }
+
+      if (type === 'player_ready') {
+        registry.setPlayerReady(srv.id, currentPlayerId, Boolean(msg.ready));
+        broadcastRoomRoster(srv);
+        broadcastLobbyServers();
+        return;
+      }
+
+      if (type === 'player_role') {
+        registry.updatePlayerWaitingRole(
+          srv.id,
+          currentPlayerId,
+          String(msg.role || existing.role),
+          String(msg.spawnDam || existing.spawnDam),
+          typeof msg.name === 'string' ? msg.name : undefined
+        );
+        broadcastRoomRoster(srv);
+        broadcastLobbyServers();
+        return;
+      }
+
+      if (type === 'start_match') {
+        const res = registry.startMatchCountdown(srv.id, currentPlayerId);
+        if (!res.ok) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'match:error', message: res.error || 'Cannot start match.' }));
+          }
+          return;
+        }
+        broadcastToRoom(srv, {
+          type: 'match:countdown',
+          server: registry.toPublicInfo(srv, now),
+          countdownEndsAt: srv.countdownEndsAt,
+          serverTime: now,
+        });
+        broadcastLobbyServers();
+        return;
+      }
+
+      if (type === 'move') {
+        existing.x = Number.isFinite(Number(msg.x)) ? Number(msg.x) : existing.x;
+        existing.y = Number.isFinite(Number(msg.y)) ? Number(msg.y) : existing.y;
+        existing.z = Number.isFinite(Number(msg.z)) ? Number(msg.z) : existing.z;
+        existing.yaw = Number.isFinite(Number(msg.yaw)) ? Number(msg.yaw) : existing.yaw;
+        existing.role = (typeof msg.role === 'string' ? msg.role : existing.role) as never;
+        existing.tool = String(msg.tool || existing.tool).slice(0, 24);
         existing.health = Number.isFinite(Number(msg.health)) ? Number(msg.health) : existing.health;
-        existing.maxHealth = Number.isFinite(Number(msg.maxHealth)) ? Number(msg.maxHealth) : existing.maxHealth;
+        existing.maxHealth = Number.isFinite(Number(msg.maxHealth))
+          ? Number(msg.maxHealth)
+          : existing.maxHealth;
         existing.isAlive = msg.isAlive !== false;
         existing.isSwimming = Boolean(msg.isSwimming);
+        existing.spawned = true;
 
-        broadcast(room, { type: 'player:moved', player: existing }, currentPlayerId);
+        broadcastToRoom(
+          srv,
+          {
+            type: 'player:moved',
+            player: {
+              id: existing.id,
+              name: existing.name,
+              role: existing.role,
+              x: existing.x,
+              y: existing.y,
+              z: existing.z,
+              yaw: existing.yaw,
+              tool: existing.tool,
+              health: existing.health,
+              maxHealth: existing.maxHealth,
+              isAlive: existing.isAlive,
+              isSwimming: existing.isSwimming,
+            },
+          },
+          currentPlayerId
+        );
       } else if (type === 'dam_action') {
         const action = String(msg.action || '');
         const idx = Number(msg.targetIdx) || 0;
         const val = msg.extraValue;
 
         if (action === 'toggle_turbine' && idx >= 0 && idx < 5) {
-          room.shared.turbinesActive[idx] = Boolean(val ?? !room.shared.turbinesActive[idx]);
+          srv.shared.turbinesActive[idx] = Boolean(val ?? !srv.shared.turbinesActive[idx]);
         } else if (action === 'primary_turbine_toggle' && idx >= 0 && idx < 5) {
-          room.shared.primaryTurbinesActive[idx] = Boolean(val ?? !room.shared.primaryTurbinesActive[idx]);
+          srv.shared.primaryTurbinesActive[idx] = Boolean(
+            val ?? !srv.shared.primaryTurbinesActive[idx]
+          );
         } else if (action === 'emv_set' && idx >= 0 && idx < 4) {
-          room.shared.emvOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
+          srv.shared.emvOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
         } else if (action === 'primary_gate_set' && idx >= 0 && idx < 5) {
-          room.shared.primaryGateOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
+          srv.shared.primaryGateOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
         }
 
-        broadcast(
-          room,
+        broadcastToRoom(
+          srv,
           {
             type: 'dam:action',
             actorId: currentPlayerId,
             action,
             targetIdx: idx,
             extraValue: val,
-            shared: room.shared,
+            shared: srv.shared,
           },
           currentPlayerId
         );
       } else if (type === 'scada_hack_start') {
-        if (!room.shared.scadaHack.active && now >= room.shared.scadaHack.cooldownUntil) {
-          room.shared.scadaHack.active = true;
-          room.shared.scadaHack.endsAt = now + 15000;
-          room.shared.scadaHack.location = String(msg.location || 'Main Control Room');
-          room.shared.scadaHack.attackerId = currentPlayerId;
-          broadcast(room, { type: 'scada:update', scadaHack: room.shared.scadaHack, serverTime: now });
+        if (!srv.shared.scadaHack.active && now >= srv.shared.scadaHack.cooldownUntil) {
+          srv.shared.scadaHack.active = true;
+          srv.shared.scadaHack.endsAt = now + 15000;
+          srv.shared.scadaHack.location = String(msg.location || 'Main Control Room').slice(0, 60);
+          srv.shared.scadaHack.attackerId = currentPlayerId;
+          broadcastToRoom(srv, {
+            type: 'scada:update',
+            scadaHack: srv.shared.scadaHack,
+            serverTime: now,
+          });
         }
       } else if (type === 'scada_hack_counter') {
-        if (room.shared.scadaHack.active) {
-          room.shared.scadaHack.active = false;
-          room.shared.scadaHack.attackerId = null;
-          room.shared.scadaHack.cooldownUntil = now + 20000;
-          broadcast(room, {
+        if (srv.shared.scadaHack.active) {
+          srv.shared.scadaHack.active = false;
+          srv.shared.scadaHack.attackerId = null;
+          srv.shared.scadaHack.cooldownUntil = now + 20000;
+          broadcastToRoom(srv, {
             type: 'scada:update',
-            scadaHack: room.shared.scadaHack,
+            scadaHack: srv.shared.scadaHack,
             thwartedBy: currentPlayerId,
             serverTime: now,
           });
@@ -249,7 +493,7 @@ async function startServer(): Promise<void> {
       } else if (type === 'combat_hit') {
         const targetId = String(msg.targetId || '');
         const dmg = Math.max(0, Math.min(150, Number(msg.damage) || 0));
-        const targetWs = room.clients.get(targetId);
+        const targetWs = srv.clients.get(targetId);
         if (targetWs && targetWs.readyState === WebSocket.OPEN) {
           targetWs.send(
             JSON.stringify({
@@ -260,46 +504,78 @@ async function startServer(): Promise<void> {
           );
         }
       } else if (type === 'ping') {
+        if (Number.isFinite(Number(msg.lastPingMs))) {
+          existing.pingMs = Math.max(1, Math.min(999, Math.round(Number(msg.lastPingMs))));
+        }
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'pong', serverTime: now }));
+          ws.send(
+            JSON.stringify({
+              type: 'pong',
+              clientTime: Number(msg.clientTime) || now,
+              serverTime: now,
+            })
+          );
         }
       }
     });
 
     ws.on('close', () => {
-      if (!currentPlayerId) return;
-      room.clients.delete(currentPlayerId);
-      room.players.delete(currentPlayerId);
-      broadcast(room, { type: 'player:left', playerId: currentPlayerId });
-      if (room.players.size === 0) {
-        rooms.delete(room.id);
+      if (!currentPlayerId || !joinedServerId) return;
+      const srv = registry.getServer(joinedServerId);
+      if (!srv) return;
+      // Only remove if this closing socket is still the active socket for currentPlayerId
+      const activeWs = srv.clients.get(currentPlayerId);
+      if (activeWs && activeWs !== ws) return;
+
+      const removed = registry.removePlayer(joinedServerId, currentPlayerId);
+      if (removed.removed && removed.server) {
+        broadcastToRoom(removed.server, { type: 'player:left', playerId: currentPlayerId });
+        broadcastRoomRoster(removed.server);
+        broadcastLobbyServers();
       }
     });
   });
 
-  // Authoritative server tick for timed SCADA hacks and stale connection sweep
+  // Authoritative server tick: match countdowns, SCADA hacks, stale connection sweeps & custom room TTL
   setInterval(() => {
     const now = Date.now();
-    for (const room of rooms.values()) {
-      if (room.shared.scadaHack.active && now >= room.shared.scadaHack.endsAt) {
-        room.shared.scadaHack.active = false;
-        room.shared.scadaHack.attackerId = null;
-        room.shared.scadaHack.gatesJammedUntil = now + 22000;
-        room.shared.scadaHack.cooldownUntil = now + 30000;
-        broadcast(room, {
-          type: 'scada:update',
-          scadaHack: room.shared.scadaHack,
-          breached: true,
-          serverTime: now,
-        });
+    const tickRes = registry.tick(now);
+    let lobbyDirty = false;
+
+    for (const srv of tickRes.startedServers) {
+      broadcastToRoom(srv, {
+        type: 'match:started',
+        server: registry.toPublicInfo(srv, now),
+        serverTime: now,
+      });
+      broadcastRoomRoster(srv);
+      lobbyDirty = true;
+    }
+
+    for (const srv of tickRes.scadaBreachedServers) {
+      broadcastToRoom(srv, {
+        type: 'scada:update',
+        scadaHack: srv.shared.scadaHack,
+        breached: true,
+        serverTime: now,
+      });
+    }
+
+    for (const t of tickRes.timedOutPlayers) {
+      const srv = registry.getServer(t.serverId);
+      if (srv) {
+        broadcastToRoom(srv, { type: 'player:left', playerId: t.playerId });
+        broadcastRoomRoster(srv);
       }
-      for (const [pid, pl] of room.players.entries()) {
-        if (now - pl.lastSeen > 25000) {
-          room.players.delete(pid);
-          room.clients.delete(pid);
-          broadcast(room, { type: 'player:left', playerId: pid });
-        }
-      }
+      lobbyDirty = true;
+    }
+
+    if (tickRes.removedCustomServers.length > 0) {
+      lobbyDirty = true;
+    }
+
+    if (lobbyDirty) {
+      broadcastLobbyServers();
     }
   }, 500);
 
@@ -319,7 +595,7 @@ async function startServer(): Promise<void> {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[HydroOps] Full-stack Express + WebSocket server listening on port ${PORT}`);
+    console.log(`[HydroOps] Authoritative 14-Player Express + WebSocket server listening on port ${PORT}`);
   });
 }
 

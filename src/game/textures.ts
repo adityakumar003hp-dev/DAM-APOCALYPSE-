@@ -1,9 +1,23 @@
 import * as THREE from 'three';
 import { DamTelemetry } from './types';
 
+const HASH_LUT_SIZE = 256;
+const HASH_LUT = new Float32Array(HASH_LUT_SIZE * HASH_LUT_SIZE);
+for (let ly = 0; ly < HASH_LUT_SIZE; ly++) {
+  for (let lx = 0; lx < HASH_LUT_SIZE; lx++) {
+    const n = Math.sin(lx * 127.1 + ly * 311.7) * 43758.5453123;
+    HASH_LUT[(ly << 8) | lx] = n - Math.floor(n);
+  }
+}
+
 function hash2D(x: number, y: number): number {
-  const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-  return n - Math.floor(n);
+  let h =
+    Math.imul(Math.floor(x * 1024) ^ 0x9e3779b9, 0x85ebca6b) ^
+    Math.imul(Math.floor(y * 1024) ^ 0xc2b2ae35, 0x27d4eb2f);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12;
+  return ((h >>> 0) & 0xffffff) / 16777216;
 }
 
 function seamlessNoise2D(x: number, y: number, period: number): number {
@@ -18,10 +32,14 @@ function seamlessNoise2D(x: number, y: number, period: number): number {
   const x1 = (x0 + 1) % p;
   const y0 = ((iy % p) + p) % p;
   const y1 = (y0 + 1) % p;
-  const a = hash2D(x0, y0);
-  const b = hash2D(x1, y0);
-  const c = hash2D(x0, y1);
-  const d = hash2D(x1, y1);
+  const x0m = x0 & 255;
+  const x1m = x1 & 255;
+  const y0m = (y0 & 255) << 8;
+  const y1m = (y1 & 255) << 8;
+  const a = HASH_LUT[y0m | x0m];
+  const b = HASH_LUT[y0m | x1m];
+  const c = HASH_LUT[y1m | x0m];
+  const d = HASH_LUT[y1m | x1m];
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
@@ -46,29 +64,33 @@ function createHeightToNormalMap(
 ): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
+    const ym = ((y - 1 + size) % size) * size;
+    const yp = ((y + 1) % size) * size;
+    const yRow = y * size;
     for (let x = 0; x < size; x++) {
       const xm = (x - 1 + size) % size;
       const xp = (x + 1) % size;
-      const ym = (y - 1 + size) % size;
-      const yp = (y + 1) % size;
 
-      const dx = (heightData[y * size + xp] - heightData[y * size + xm]) * strength;
-      const dy = (heightData[yp * size + x] - heightData[ym * size + x]) * strength;
-      const len = Math.sqrt(dx * dx + dy * dy + 1);
-      const nx = (-dx / len) * 0.5 + 0.5;
-      const ny = (-dy / len) * 0.5 + 0.5;
-      const nz = (1 / len) * 0.5 + 0.5;
+      const dx = (heightData[yRow + xp] - heightData[yRow + xm]) * strength;
+      const dy = (heightData[yp + x] - heightData[ym + x]) * strength;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const nx = (-dx * invLen) * 0.5 + 0.5;
+      const ny = (-dy * invLen) * 0.5 + 0.5;
+      const nz = invLen * 0.5 + 0.5;
 
-      const idx = (y * size + x) * 4;
-      data[idx] = Math.round(nx * 255);
-      data[idx + 1] = Math.round(ny * 255);
-      data[idx + 2] = Math.round(nz * 255);
+      const idx = (yRow + x) * 4;
+      data[idx] = (nx * 255 + 0.5) | 0;
+      data[idx + 1] = (ny * 255 + 0.5) | 0;
+      data[idx + 2] = (nz * 255 + 0.5) | 0;
       data[idx + 3] = 255;
     }
   }
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
@@ -78,8 +100,26 @@ function createHeightToAOMap(
   size: number,
   strength: number
 ): THREE.DataTexture {
-  const data = new Uint8Array(size * size * 4);
-  const radii = [1, 3, 6];
+  // Compute soft crevice AO on a downsampled <=256 grid (~16x-25x faster boot synthesis with smoother low-freq occlusion)
+  const aoSize = Math.min(256, size);
+  const stepRatio = size / aoSize;
+  const sampledH =
+    aoSize === size
+      ? heightData
+      : (() => {
+          const buf = new Float32Array(aoSize * aoSize);
+          for (let y = 0; y < aoSize; y++) {
+            const sy = Math.min(size - 1, Math.floor(y * stepRatio)) * size;
+            const dRow = y * aoSize;
+            for (let x = 0; x < aoSize; x++) {
+              buf[dRow + x] = heightData[sy + Math.min(size - 1, Math.floor(x * stepRatio))];
+            }
+          }
+          return buf;
+        })();
+
+  const data = new Uint8Array(aoSize * aoSize * 4);
+  const radii = aoSize >= 256 ? [1, 2, 4] : [1, 2, 3];
   const dirs: ReadonlyArray<[number, number]> = [
     [1, 0],
     [-1, 0],
@@ -90,36 +130,42 @@ function createHeightToAOMap(
     [1, -1],
     [-1, -1],
   ];
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const hCenter = heightData[y * size + x];
+  for (let y = 0; y < aoSize; y++) {
+    const yRow = y * aoSize;
+    for (let x = 0; x < aoSize; x++) {
+      const hCenter = sampledH[yRow + x];
       let occlusion = 0;
       let weightSum = 0;
       for (let ri = 0; ri < radii.length; ri++) {
         const r = radii[ri];
         const w = 1 / (ri + 1);
         for (let di = 0; di < dirs.length; di++) {
-          const sx = (x + dirs[di][0] * r + size) % size;
-          const sy = (y + dirs[di][1] * r + size) % size;
-          const diff = heightData[sy * size + sx] - hCenter;
+          const sx = (x + dirs[di][0] * r + aoSize) % aoSize;
+          const sy = (y + dirs[di][1] * r + aoSize) % aoSize;
+          const diff = sampledH[sy * aoSize + sx] - hCenter;
           if (diff > 0) {
-            occlusion += Math.min(1, diff * strength) * w;
+            const clampedDiff = diff * strength;
+            occlusion += (clampedDiff > 1 ? 1 : clampedDiff) * w;
           }
           weightSum += w;
         }
       }
-      const ao = THREE.MathUtils.clamp(1.0 - (occlusion / Math.max(0.001, weightSum)) * 2.15, 0.32, 1.0);
-      const byteVal = Math.round(ao * 255);
-      const idx = (y * size + x) * 4;
+      const rawAo = 1.0 - (occlusion / Math.max(0.001, weightSum)) * 2.15;
+      const ao = rawAo < 0.32 ? 0.32 : rawAo > 1.0 ? 1.0 : rawAo;
+      const byteVal = (ao * 255 + 0.5) | 0;
+      const idx = (yRow + x) * 4;
       data[idx] = byteVal;
       data[idx + 1] = byteVal;
       data[idx + 2] = byteVal;
       data[idx + 3] = 255;
     }
   }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  const tex = new THREE.DataTexture(data, aoSize, aoSize, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.channel = 0;
   tex.colorSpace = THREE.NoColorSpace;
   tex.needsUpdate = true;
@@ -261,8 +307,23 @@ export class TextureLibrary {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
     tex.anisotropy = this.maxAniso;
     tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.needsUpdate = true;
+    this.disposables.push(tex);
+    return tex;
+  }
+
+  private registerStaticCanvas(c: HTMLCanvasElement): THREE.CanvasTexture {
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = this.maxAniso;
     tex.needsUpdate = true;
     this.disposables.push(tex);
     return tex;
@@ -747,12 +808,7 @@ export class TextureLibrary {
     ctx.fillStyle = '#38bdf8';
     ctx.fillText('BIOMETRIC SEAL', 128, 336);
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    tex.needsUpdate = true;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildHazardStripe(): THREE.CanvasTexture {
@@ -1141,11 +1197,7 @@ export class TextureLibrary {
       ctx.font = '800 26px "JetBrains Mono", monospace';
       ctx.fillText(cd.label, cd.x + 60, 196);
     });
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildLoadoutBoard(): THREE.CanvasTexture {
@@ -1183,11 +1235,7 @@ export class TextureLibrary {
       ctx.font = '700 18px "Chakra Petch", sans-serif';
       ctx.fillText(s.label, s.x, 224);
     });
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildCautionPlaque(): THREE.CanvasTexture {
@@ -1204,11 +1252,7 @@ export class TextureLibrary {
     ctx.textAlign = 'center';
     ctx.font = '900 40px "Chakra Petch", sans-serif';
     ctx.fillText('CAUTION', 128, 108);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildElevatorSign(): THREE.CanvasTexture {
@@ -1228,11 +1272,7 @@ export class TextureLibrary {
     ctx.strokeRect(48, 114, 160, 112);
     ctx.font = '800 32px "Chakra Petch", sans-serif';
     ctx.fillText('ELEVATOR', 128, 276);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildPcScreenTexture(): THREE.CanvasTexture {
@@ -1251,10 +1291,7 @@ export class TextureLibrary {
     ctx.fillRect(160, 20, 78, 52);
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 140, 256, 20);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildAgendaBoard(): THREE.CanvasTexture {
@@ -1279,10 +1316,7 @@ export class TextureLibrary {
     ctx.fillText('• Monitor Flow', 24, 186);
     ctx.fillText('• Open Valves', 24, 226);
     ctx.fillText('• Guard Control', 24, 266);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildFireExitSign(): THREE.CanvasTexture {
@@ -1300,10 +1334,7 @@ export class TextureLibrary {
     ctx.font = '900 30px "Chakra Petch", sans-serif';
     ctx.fillText('EMERGENCY', 128, 52);
     ctx.fillText('EXIT', 128, 94);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildFirePointSign(): THREE.CanvasTexture {
@@ -1323,10 +1354,7 @@ export class TextureLibrary {
     ctx.fillText('FIRE', 70, 86);
     ctx.fillText('POINT', 70, 116);
     ctx.fillText('EXT.', 191, 102);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildServerRackTexture(): THREE.CanvasTexture {
@@ -1346,10 +1374,7 @@ export class TextureLibrary {
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(66, y + 5, 160, 8);
     }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   public createSignTexture(
@@ -1420,12 +1445,7 @@ export class TextureLibrary {
       ctx.fill();
     }
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    tex.needsUpdate = true;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildCrackDecalTexture(seed = 0): THREE.CanvasTexture {
@@ -1493,11 +1513,7 @@ export class TextureLibrary {
     ctx.arc(128, 128, 32, 0, Math.PI * 2);
     ctx.fill();
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildOilIncSignTexture(): THREE.CanvasTexture {
@@ -1531,11 +1547,7 @@ export class TextureLibrary {
     ctx.font = 'italic 700 22px "Chakra Petch", sans-serif';
     ctx.fillText('OIL RAIDER GAMEPASS REQUIRED', 384, 294);
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildNukeConsoleTexture(): THREE.CanvasTexture {
@@ -1582,11 +1594,7 @@ export class TextureLibrary {
     ctx.arc(cx, cy, 10, 0, Math.PI * 2);
     ctx.fill();
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildSelfDestructTexture(): THREE.CanvasTexture {
@@ -1617,10 +1625,7 @@ export class TextureLibrary {
     ctx.lineWidth = 8;
     ctx.stroke();
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildNoticePlaque(title: string, accent: string, body: string[], yellowWarn = false): THREE.CanvasTexture {
@@ -1645,10 +1650,7 @@ export class TextureLibrary {
       ctx.fillText(line, 192, 86 + idx * 32);
     });
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildCreatorsPlaqueTexture(): THREE.CanvasTexture {
@@ -1675,10 +1677,7 @@ export class TextureLibrary {
     ctx.font = '600 16px "Plus Jakarta Sans", sans-serif';
     ctx.fillText('PBR Physics & Fluid Core', 192, 232);
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildEvacGoHereTexture(): THREE.CanvasTexture {
@@ -1711,10 +1710,7 @@ export class TextureLibrary {
     ctx.font = '900 36px "Chakra Petch", sans-serif';
     ctx.fillText('AIRLOCK POD', 192, 344);
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildGarageUnitTexture(): THREE.CanvasTexture {
@@ -1735,10 +1731,7 @@ export class TextureLibrary {
     ctx.font = '700 18px "JetBrains Mono", monospace';
     ctx.fillText('HYDRO-FLEET PRESSURIZED DOCK', 192, 96);
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildClickToggleTexture(): THREE.CanvasTexture {
@@ -1766,10 +1759,7 @@ export class TextureLibrary {
     ctx.fillText('CYBER-LOCK', 96, 200);
     ctx.fillText('ACTUATE [E]', 96, 226);
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildSideMonitorTexture(): THREE.CanvasTexture {
@@ -1793,10 +1783,7 @@ export class TextureLibrary {
     ctx.fillRect(-13, -13, 26, 26);
     ctx.restore();
 
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.disposables.push(tex);
-    return tex;
+    return this.registerStaticCanvas(c);
   }
 
   private buildRedBoomStripe(): THREE.CanvasTexture {
@@ -1946,20 +1933,21 @@ export class MonitorScreenRenderer {
   private primaryCanvas: HTMLCanvasElement;
   private lastDraw = 0;
 
-  constructor(maxAniso: number) {
+  constructor(maxAnisotropy: number) {
+    // Power-of-two canvases eliminate WebGL2 NPOT resize conversions and dynamic mipmap rebuild stalls
     this.waterCanvas = this.makeCanvas(512, 256);
     this.statusCanvas = this.makeCanvas(512, 256);
-    this.turbineCanvas = this.makeCanvas(640, 360);
-    this.flowCanvas = this.makeCanvas(320, 360);
-    this.quotaCanvas = this.makeCanvas(448, 280);
-    this.primaryCanvas = this.makeCanvas(512, 280);
+    this.turbineCanvas = this.makeCanvas(512, 256);
+    this.flowCanvas = this.makeCanvas(256, 256);
+    this.quotaCanvas = this.makeCanvas(512, 256);
+    this.primaryCanvas = this.makeCanvas(512, 256);
 
-    this.waterScreenTex = this.makeTex(this.waterCanvas, maxAniso);
-    this.statusScreenTex = this.makeTex(this.statusCanvas, maxAniso);
-    this.turbineScreenTex = this.makeTex(this.turbineCanvas, maxAniso);
-    this.flowScreenTex = this.makeTex(this.flowCanvas, maxAniso);
-    this.quotaScreenTex = this.makeTex(this.quotaCanvas, maxAniso);
-    this.primaryScreenTex = this.makeTex(this.primaryCanvas, maxAniso);
+    this.waterScreenTex = this.makeTex(this.waterCanvas, maxAnisotropy);
+    this.statusScreenTex = this.makeTex(this.statusCanvas, maxAnisotropy);
+    this.turbineScreenTex = this.makeTex(this.turbineCanvas, maxAnisotropy);
+    this.flowScreenTex = this.makeTex(this.flowCanvas, maxAnisotropy);
+    this.quotaScreenTex = this.makeTex(this.quotaCanvas, maxAnisotropy);
+    this.primaryScreenTex = this.makeTex(this.primaryCanvas, maxAnisotropy);
   }
 
   private makeCanvas(w: number, h: number): HTMLCanvasElement {
@@ -1972,7 +1960,10 @@ export class MonitorScreenRenderer {
   private makeTex(c: HTMLCanvasElement, aniso: number): THREE.CanvasTexture {
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = aniso;
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = Math.min(4, Math.max(1, aniso));
     return tex;
   }
 
@@ -2051,6 +2042,8 @@ export class MonitorScreenRenderer {
       this.statusScreenTex.needsUpdate = true;
     } else if (slot === 2) {
       const ctx = this.turbineCanvas.getContext('2d')!;
+      ctx.save();
+      ctx.scale(512 / 640, 256 / 360);
       ctx.fillStyle = '#030812';
       ctx.fillRect(0, 0, 640, 360);
       ctx.fillStyle = '#0b1e33';
@@ -2072,7 +2065,8 @@ export class MonitorScreenRenderer {
         ctx.fillText('WARNING ⚠ HIGH HEAD PRESSURE - DISCHARGE REQUIRED!', 320, 70);
       }
 
-      t.turbines.forEach((tb, idx) => {
+      for (let idx = 0; idx < t.turbines.length; idx++) {
+        const tb = t.turbines[idx];
         const cx = 64 + idx * 128;
         const cy = 192;
         const rpmRatio = tb.rpmRatio ?? (tb.active && tb.health > 20 ? 1 : 0);
@@ -2135,10 +2129,13 @@ export class MonitorScreenRenderer {
         ctx.fillStyle = accentHex;
         ctx.font = '900 18px "Chakra Petch", sans-serif';
         ctx.fillText(shortLabel, cx, 290);
-      });
+      }
+      ctx.restore();
       this.turbineScreenTex.needsUpdate = true;
     } else if (slot === 3) {
       const ctx = this.flowCanvas.getContext('2d')!;
+      ctx.save();
+      ctx.scale(256 / 320, 256 / 360);
       ctx.fillStyle = '#030812';
       ctx.fillRect(0, 0, 320, 360);
       ctx.fillStyle = '#0b1e33';
@@ -2178,9 +2175,12 @@ export class MonitorScreenRenderer {
       ctx.fillStyle = '#00f0ff';
       ctx.font = '800 38px "JetBrains Mono", monospace';
       ctx.fillText(`${Math.round(Math.abs(t.flowRate) * 2.5)}`, 160, 314);
+      ctx.restore();
       this.flowScreenTex.needsUpdate = true;
     } else if (slot === 4) {
       const ctx = this.quotaCanvas.getContext('2d')!;
+      ctx.save();
+      ctx.scale(512 / 448, 256 / 280);
       ctx.fillStyle = '#030812';
       ctx.fillRect(0, 0, 448, 280);
       ctx.strokeStyle = '#00f0ff';
@@ -2215,9 +2215,12 @@ export class MonitorScreenRenderer {
       ctx.fillStyle = '#34d399';
       ctx.font = '800 32px "Chakra Petch", sans-serif';
       ctx.fillText('100% = +30 CREDITS', 224, 242);
+      ctx.restore();
       this.quotaScreenTex.needsUpdate = true;
     } else {
       const ctx = this.primaryCanvas.getContext('2d')!;
+      ctx.save();
+      ctx.scale(1, 256 / 280);
       ctx.fillStyle = '#030812';
       ctx.fillRect(0, 0, 512, 280);
       ctx.fillStyle = '#0b1e33';
@@ -2230,9 +2233,14 @@ export class MonitorScreenRenderer {
       ctx.font = '900 24px "Chakra Petch", sans-serif';
       ctx.fillText('PRIMARY DAM · 5-TURBINE & SEISMIC CORE', 256, 33);
 
-      const totalP = Math.max(1, t.primaryDam.turbines.length);
-      const pActive = t.primaryDam.turbines.filter((pt) => pt.active).length;
-      const pMw = t.primaryDam.turbines.reduce((s, pt) => s + pt.powerOutput, 0);
+      const pTurbines = t.primaryDam.turbines;
+      const totalP = Math.max(1, pTurbines.length);
+      let pActive = 0;
+      let pMw = 0;
+      for (let i = 0; i < pTurbines.length; i++) {
+        if (pTurbines[i].active) pActive++;
+        pMw += pTurbines[i].powerOutput;
+      }
       ctx.fillStyle = '#94a3b8';
       ctx.font = '700 18px "Plus Jakarta Sans", sans-serif';
       ctx.fillText(`LAKE HEAD ${t.primaryDam.upperReservoirLevel.toFixed(1)}m · GORGE ${t.connectingRiverFlowM3s.toFixed(1)} m³/s · NO GATES`, 256, 86);
@@ -2253,6 +2261,7 @@ export class MonitorScreenRenderer {
         256,
         242
       );
+      ctx.restore();
       this.primaryScreenTex.needsUpdate = true;
     }
   }

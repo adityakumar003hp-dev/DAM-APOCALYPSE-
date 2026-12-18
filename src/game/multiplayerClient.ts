@@ -1,7 +1,21 @@
+import type {
+  CreateServerPayload,
+  PublicServerInfo,
+  QuickJoinRequest,
+  ServerInfrastructureInfo,
+  ServerListResponse,
+  VerifyJoinResponse,
+} from './multiplayerTypes';
+import type { DamSpawnTarget, TeamRole } from './types';
+
 export interface RemotePlayerPacket {
   id: string;
   name: string;
   role: string;
+  spawnDam?: DamSpawnTarget;
+  ready?: boolean;
+  pingMs?: number;
+  spawned?: boolean;
   x: number;
   y: number;
   z: number;
@@ -31,32 +45,64 @@ export interface RoomSharedSync {
 }
 
 export interface MultiplayerCallbacks {
-  onStatusChange: (connected: boolean, roomId: string, playerId: string, peerCount: number) => void;
-  onRoomSync: (players: RemotePlayerPacket[], shared: RoomSharedSync, serverTime: number) => void;
+  onStatusChange: (
+    connected: boolean,
+    roomId: string,
+    playerId: string,
+    peerCount: number,
+    meta?: { reconnecting?: boolean; pingMs?: number; serverInfo?: PublicServerInfo | null }
+  ) => void;
+  onRoomSync: (
+    players: RemotePlayerPacket[],
+    shared: RoomSharedSync,
+    serverTime: number,
+    serverInfo?: PublicServerInfo | null
+  ) => void;
   onPlayerJoined: (player: RemotePlayerPacket) => void;
   onPlayerMoved: (player: RemotePlayerPacket) => void;
   onPlayerLeft: (playerId: string) => void;
   onDamAction: (actorId: string, action: string, targetIdx: number, extraValue?: unknown) => void;
-  onScadaUpdate: (scadaHack: RoomSharedSync['scadaHack'], serverTime: number, meta?: { thwartedBy?: string; breached?: boolean }) => void;
+  onScadaUpdate: (
+    scadaHack: RoomSharedSync['scadaHack'],
+    serverTime: number,
+    meta?: { thwartedBy?: string; breached?: boolean }
+  ) => void;
   onCombatHit: (attackerId: string, damage: number) => void;
+  onRoomStateUpdate?: (server: PublicServerInfo, serverTime: number) => void;
+  onMatchCountdown?: (server: PublicServerInfo, countdownEndsAt: number, serverTime: number) => void;
+  onMatchStarted?: (server: PublicServerInfo, serverTime: number) => void;
+  onJoinRejected?: (code: string, message: string) => void;
+  onMatchError?: (message: string) => void;
 }
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
-  private roomId = 'DAM-ALPHA';
+  private lobbyWs: WebSocket | null = null;
+  private lobbyReconnectTimer: number | null = null;
+  private roomId = '';
   private playerId: string;
+  private sessionToken: string;
   private playerName: string;
+  private accessTicket: string | undefined;
+  private pingMs = 18;
+  private pingIntervalTimer: number | null = null;
   private callbacks: MultiplayerCallbacks;
   private reconnectTimer: number | null = null;
   private reconnectDelayMs = 1500;
+  private intentionalLeave = false;
   private disposed = false;
   private connected = false;
   private peers = new Map<string, RemotePlayerPacket>();
   private lastJoinPayload: Record<string, unknown> = {};
+  private currentServerInfo: PublicServerInfo | null = null;
 
   constructor(callbacks: MultiplayerCallbacks) {
     this.callbacks = callbacks;
-    this.playerId = `op-${Math.random().toString(36).slice(2, 7)}`;
+    this.playerId = `op-${Math.random().toString(36).slice(2, 8)}`;
+    this.sessionToken =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tok-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.playerName = `Unit-${this.playerId.slice(-4).toUpperCase()}`;
   }
 
@@ -64,8 +110,31 @@ export class MultiplayerClient {
     return this.playerId;
   }
 
+  public getSessionToken(): string {
+    return this.sessionToken;
+  }
+
+  public getPlayerName(): string {
+    return this.playerName;
+  }
+
+  public setPlayerName(name: string): void {
+    const clean = name.replace(/[\r\n\t<>]/g, '').trim().slice(0, 24);
+    if (clean) {
+      this.playerName = clean;
+    }
+  }
+
   public getRoomId(): string {
     return this.roomId;
+  }
+
+  public getPingMs(): number {
+    return this.pingMs;
+  }
+
+  public getCurrentServerInfo(): PublicServerInfo | null {
+    return this.currentServerInfo;
   }
 
   public isConnected(): boolean {
@@ -76,13 +145,190 @@ export class MultiplayerClient {
     return Array.from(this.peers.values());
   }
 
-  public connect(roomId: string, initialState: Omit<RemotePlayerPacket, 'id' | 'name'>): void {
+  // =========================================================
+  // REST DISCOVERY, MATCHMAKING & SERVER CREATION APIs
+  // =========================================================
+
+  public async measureLatency(): Promise<number> {
+    if (typeof window === 'undefined') return 18;
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/api/ping', { cache: 'no-store' });
+      if (res.ok) {
+        this.pingMs = Math.max(1, Math.round(performance.now() - t0));
+      }
+    } catch {
+      // keep previous ping
+    }
+    return this.pingMs;
+  }
+
+  public async fetchServers(filters?: {
+    search?: string;
+    region?: string;
+    status?: string;
+    hasSlots?: boolean;
+  }): Promise<{
+    servers: PublicServerInfo[];
+    totalOnlinePlayers: number;
+    infrastructure: ServerInfrastructureInfo | null;
+    pingMs: number;
+  }> {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    const params = new URLSearchParams();
+    if (filters?.search) params.set('search', filters.search);
+    if (filters?.region && filters.region !== 'ALL') params.set('region', filters.region);
+    if (filters?.status && filters.status !== 'ALL') params.set('status', filters.status);
+    if (filters?.hasSlots) params.set('hasSlots', 'true');
+
+    const qs = params.toString();
+    const res = await fetch(`/api/servers${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error(`Server directory returned HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as ServerListResponse;
+    if (typeof performance !== 'undefined') {
+      this.pingMs = Math.max(1, Math.round(performance.now() - t0));
+    }
+    return {
+      servers: data.servers || [],
+      totalOnlinePlayers: data.totalOnlinePlayers || 0,
+      infrastructure: data.infrastructure || null,
+      pingMs: this.pingMs,
+    };
+  }
+
+  public async createServer(
+    payload: Omit<CreateServerPayload, 'hostPlayerId' | 'hostName'>
+  ): Promise<{ ok: boolean; error?: string; server?: PublicServerInfo; accessTicket?: string }> {
+    const res = await fetch('/api/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        hostPlayerId: this.playerId,
+        hostName: this.playerName,
+      }),
+    });
+    const data = (await res.json()) as {
+      ok: boolean;
+      error?: string;
+      server?: PublicServerInfo;
+      accessTicket?: string;
+    };
+    return data;
+  }
+
+  public async verifyJoinServer(serverId: string, password?: string): Promise<VerifyJoinResponse> {
+    const res = await fetch(`/api/servers/${encodeURIComponent(serverId)}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playerId: this.playerId,
+        sessionToken: this.sessionToken,
+        password,
+      }),
+    });
+    return (await res.json()) as VerifyJoinResponse;
+  }
+
+  public async quickJoin(preferredRegion?: QuickJoinRequest['preferredRegion']): Promise<VerifyJoinResponse> {
+    const res = await fetch('/api/matchmaking/quick-join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playerId: this.playerId,
+        preferredRegion: preferredRegion || 'ALL',
+      }),
+    });
+    return (await res.json()) as VerifyJoinResponse;
+  }
+
+  // =========================================================
+  // LIVE LOBBY BROWSER WEBSOCKET SUBSCRIPTION
+  // =========================================================
+
+  public subscribeLobby(
+    onServers: (servers: PublicServerInfo[], totalOnlinePlayers: number, serverTime: number) => void,
+    onConnectionState?: (state: 'connected' | 'reconnecting' | 'error') => void
+  ): () => void {
+    if (typeof window === 'undefined') return () => {};
+    let closedByCaller = false;
+
+    const connectLobby = () => {
+      if (closedByCaller || this.disposed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${window.location.host}/ws?mode=lobby`;
+      try {
+        const lws = new WebSocket(url);
+        this.lobbyWs = lws;
+        lws.onopen = () => {
+          onConnectionState?.('connected');
+        };
+        lws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
+            if (msg.type === 'lobby:servers') {
+              onServers(
+                (msg.servers as PublicServerInfo[]) || [],
+                Number(msg.totalOnlinePlayers) || 0,
+                Number(msg.serverTime) || Date.now()
+              );
+            }
+          } catch {
+            // ignore
+          }
+        };
+        lws.onclose = () => {
+          if (closedByCaller || this.disposed) return;
+          onConnectionState?.('reconnecting');
+          this.lobbyReconnectTimer = window.setTimeout(connectLobby, 2000);
+        };
+        lws.onerror = () => {
+          onConnectionState?.('error');
+        };
+      } catch {
+        onConnectionState?.('error');
+        this.lobbyReconnectTimer = window.setTimeout(connectLobby, 2500);
+      }
+    };
+
+    connectLobby();
+
+    return () => {
+      closedByCaller = true;
+      if (this.lobbyReconnectTimer !== null) {
+        window.clearTimeout(this.lobbyReconnectTimer);
+        this.lobbyReconnectTimer = null;
+      }
+      if (this.lobbyWs) {
+        this.lobbyWs.onclose = null;
+        this.lobbyWs.close();
+        this.lobbyWs = null;
+      }
+    };
+  }
+
+  // =========================================================
+  // AUTHORITATIVE GAME SERVER ROOM CONNECTION
+  // =========================================================
+
+  public connect(
+    roomId: string,
+    initialState: Omit<RemotePlayerPacket, 'id' | 'name'>,
+    accessTicket?: string
+  ): void {
     if (typeof window === 'undefined') return;
-    this.roomId = roomId.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 18) || 'DAM-ALPHA';
+    this.intentionalLeave = false;
+    this.accessTicket = accessTicket;
+    this.roomId = roomId.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || 'SRV-001';
     this.lastJoinPayload = {
       type: 'join',
       playerId: this.playerId,
+      sessionToken: this.sessionToken,
+      accessTicket: this.accessTicket,
       name: this.playerName,
+      pingMs: this.pingMs,
       ...initialState,
     };
     this.closeSocketOnly();
@@ -90,7 +336,7 @@ export class MultiplayerClient {
   }
 
   private openSocket(): void {
-    if (this.disposed || typeof window === 'undefined') return;
+    if (this.disposed || this.intentionalLeave || typeof window === 'undefined') return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/ws?room=${encodeURIComponent(this.roomId)}`;
     try {
@@ -101,31 +347,73 @@ export class MultiplayerClient {
         this.connected = true;
         this.reconnectDelayMs = 1500;
         ws.send(JSON.stringify(this.lastJoinPayload));
-        this.emitStatus();
+        this.startPingHeartbeat();
+        this.emitStatus(false);
       };
 
       ws.onmessage = (evt) => {
         try {
           const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
           const type = String(msg.type || '');
+          if (type === 'join:rejected') {
+            this.intentionalLeave = true;
+            this.currentServerInfo = null;
+            this.callbacks.onJoinRejected?.(
+              String(msg.code || 'JOIN_REJECTED'),
+              String(msg.message || 'Server rejected connection.')
+            );
+            this.closeSocketOnly();
+            this.emitStatus(false);
+            return;
+          }
+
           if (type === 'room:sync') {
             this.peers.clear();
             const list = (msg.players as RemotePlayerPacket[]) || [];
             for (const p of list) {
               if (p.id !== this.playerId) this.peers.set(p.id, p);
             }
+            this.currentServerInfo = (msg.server as PublicServerInfo) || null;
             this.callbacks.onRoomSync(
               Array.from(this.peers.values()),
               msg.shared as RoomSharedSync,
-              Number(msg.serverTime) || Date.now()
+              Number(msg.serverTime) || Date.now(),
+              this.currentServerInfo
             );
-            this.emitStatus();
+            this.emitStatus(false);
+          } else if (type === 'lobby:room_state') {
+            const srv = msg.server as PublicServerInfo;
+            if (srv) {
+              this.currentServerInfo = srv;
+              this.callbacks.onRoomStateUpdate?.(srv, Number(msg.serverTime) || Date.now());
+              this.emitStatus(false);
+            }
+          } else if (type === 'match:countdown') {
+            const srv = msg.server as PublicServerInfo;
+            if (srv) {
+              this.currentServerInfo = srv;
+              this.callbacks.onMatchCountdown?.(
+                srv,
+                Number(msg.countdownEndsAt) || Date.now(),
+                Number(msg.serverTime) || Date.now()
+              );
+              this.emitStatus(false);
+            }
+          } else if (type === 'match:started') {
+            const srv = msg.server as PublicServerInfo;
+            if (srv) {
+              this.currentServerInfo = srv;
+              this.callbacks.onMatchStarted?.(srv, Number(msg.serverTime) || Date.now());
+              this.emitStatus(false);
+            }
+          } else if (type === 'match:error') {
+            this.callbacks.onMatchError?.(String(msg.message || 'Unable to start match.'));
           } else if (type === 'player:joined') {
             const p = msg.player as RemotePlayerPacket;
             if (p && p.id !== this.playerId) {
               this.peers.set(p.id, p);
               this.callbacks.onPlayerJoined(p);
-              this.emitStatus();
+              this.emitStatus(false);
             }
           } else if (type === 'player:moved') {
             const p = msg.player as RemotePlayerPacket;
@@ -137,7 +425,7 @@ export class MultiplayerClient {
             const pid = String(msg.playerId || '');
             if (this.peers.delete(pid)) {
               this.callbacks.onPlayerLeft(pid);
-              this.emitStatus();
+              this.emitStatus(false);
             }
           } else if (type === 'dam:action') {
             this.callbacks.onDamAction(
@@ -157,6 +445,12 @@ export class MultiplayerClient {
             );
           } else if (type === 'combat:hit') {
             this.callbacks.onCombatHit(String(msg.attackerId || ''), Number(msg.damage) || 0);
+          } else if (type === 'pong') {
+            const sentAt = Number(msg.clientTime);
+            if (Number.isFinite(sentAt) && sentAt > 0) {
+              this.pingMs = Math.max(1, Math.min(999, Math.round(Date.now() - sentAt)));
+              this.emitStatus(false);
+            }
           }
         } catch {
           // Ignore malformed frame
@@ -165,8 +459,10 @@ export class MultiplayerClient {
 
       ws.onclose = () => {
         this.connected = false;
-        this.emitStatus();
-        if (!this.disposed) {
+        this.stopPingHeartbeat();
+        const shouldReconnect = !this.disposed && !this.intentionalLeave && Boolean(this.roomId);
+        this.emitStatus(shouldReconnect);
+        if (shouldReconnect) {
           this.scheduleReconnect();
         }
       };
@@ -175,12 +471,37 @@ export class MultiplayerClient {
         // Error handled by onclose reconnect flow
       };
     } catch {
-      this.scheduleReconnect();
+      if (!this.intentionalLeave) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private startPingHeartbeat(): void {
+    this.stopPingHeartbeat();
+    if (typeof window === 'undefined') return;
+    this.pingIntervalTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(
+          JSON.stringify({
+            type: 'ping',
+            clientTime: Date.now(),
+            lastPingMs: this.pingMs,
+          })
+        );
+      }
+    }, 4000);
+  }
+
+  private stopPingHeartbeat(): void {
+    if (this.pingIntervalTimer !== null) {
+      window.clearInterval(this.pingIntervalTimer);
+      this.pingIntervalTimer = null;
     }
   }
 
   private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer !== null) return;
+    if (this.disposed || this.intentionalLeave || this.reconnectTimer !== null) return;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.reconnectDelayMs = Math.min(8000, Math.round(this.reconnectDelayMs * 1.4));
@@ -188,15 +509,65 @@ export class MultiplayerClient {
     }, this.reconnectDelayMs);
   }
 
-  private emitStatus(): void {
-    this.callbacks.onStatusChange(this.connected, this.roomId, this.playerId, this.peers.size);
+  private emitStatus(reconnecting = false): void {
+    this.callbacks.onStatusChange(this.connected, this.roomId, this.playerId, this.peers.size, {
+      reconnecting,
+      pingMs: this.pingMs,
+      serverInfo: this.currentServerInfo,
+    });
+  }
+
+  public setReady(ready: boolean): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'player_ready', ready }));
+    }
+  }
+
+  public updateWaitingRole(role: TeamRole, spawnDam: DamSpawnTarget, name?: string): void {
+    if (name) this.setPlayerName(name);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: 'player_role',
+          role,
+          spawnDam,
+          name: this.playerName,
+        })
+      );
+    }
+  }
+
+  public requestStartMatch(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'start_match' }));
+    }
+  }
+
+  public leaveServer(): void {
+    this.intentionalLeave = true;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'leave' }));
+      } catch {
+        // ignore
+      }
+    }
+    this.closeSocketOnly();
+    this.peers.clear();
+    this.roomId = '';
+    this.currentServerInfo = null;
+    this.accessTicket = undefined;
+    this.emitStatus(false);
   }
 
   public sendMove(state: Omit<RemotePlayerPacket, 'id' | 'name'>): void {
     this.lastJoinPayload = {
       type: 'join',
       playerId: this.playerId,
+      sessionToken: this.sessionToken,
+      accessTicket: this.accessTicket,
       name: this.playerName,
+      pingMs: this.pingMs,
       ...state,
     };
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -229,6 +600,7 @@ export class MultiplayerClient {
   }
 
   private closeSocketOnly(): void {
+    this.stopPingHeartbeat();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -243,6 +615,16 @@ export class MultiplayerClient {
 
   public dispose(): void {
     this.disposed = true;
+    this.intentionalLeave = true;
+    if (this.lobbyReconnectTimer !== null) {
+      window.clearTimeout(this.lobbyReconnectTimer);
+      this.lobbyReconnectTimer = null;
+    }
+    if (this.lobbyWs) {
+      this.lobbyWs.onclose = null;
+      this.lobbyWs.close();
+      this.lobbyWs = null;
+    }
     this.closeSocketOnly();
     this.peers.clear();
   }

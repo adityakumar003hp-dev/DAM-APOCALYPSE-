@@ -69,6 +69,7 @@ export class BotManager {
   private c4Pool: ActiveC4Charge[] = [];
   private maxC4 = 4;
   private animTick = 0;
+  private enabled = true;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -225,7 +226,25 @@ export class BotManager {
     return true;
   }
 
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    for (const bot of this.bots) {
+      bot.rig.root.visible = enabled && bot.isAlive;
+    }
+    if (!enabled) {
+      for (const c4 of this.c4Pool) {
+        c4.active = false;
+        c4.mesh.visible = false;
+      }
+    }
+  }
+
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
   public getRadarPings(): BotRadarPing[] {
+    if (!this.enabled) return [];
     return this.bots.map((b) => ({
       id: b.id,
       faction: b.faction,
@@ -239,6 +258,7 @@ export class BotManager {
   }
 
   public damageBotAtPoint(point: THREE.Vector3, radiusSq: number, dmg: number): BotActor | null {
+    if (!this.enabled) return null;
     for (const bot of this.bots) {
       if (!bot.isAlive) continue;
       _tmpTarget.set(bot.pos.x, bot.pos.y + 1.2, bot.pos.z);
@@ -265,6 +285,7 @@ export class BotManager {
     impact: ImpactEvent,
     getGroundHeight: (x: number, y: number, z: number) => number
   ): { killedCount: number; survivedCount: number } {
+    if (!this.enabled) return { killedCount: 0, survivedCount: 0 };
     let killedCount = 0;
     let survivedCount = 0;
     for (const bot of this.bots) {
@@ -292,6 +313,7 @@ export class BotManager {
   }
 
   public update(ctx: BotUpdateContext): void {
+    if (!this.enabled) return;
     const { dt, elapsed, playing } = ctx;
     this.animTick++;
 

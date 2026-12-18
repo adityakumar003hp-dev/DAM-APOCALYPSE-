@@ -615,11 +615,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <button
               onClick={() => setShowRoomJoin((s) => !s)}
               className="pointer-events-auto inline-flex items-center gap-1 text-cyan-300 hover:text-white cursor-pointer"
-              title="Switch Multiplayer Room"
+              title="Multiplayer Server Status"
             >
               <Users className="w-3 h-3" />
               <span>
-                {telemetry.multiplayer.connected ? telemetry.multiplayer.roomId : 'OFFLINE'} ({telemetry.multiplayer.peerCount + 1})
+                {telemetry.multiplayer.connected
+                  ? `${telemetry.multiplayer.roomId} · ${telemetry.multiplayer.peerCount + 1}/${telemetry.multiplayer.maxPlayers} · ${telemetry.multiplayer.pingMs}ms`
+                  : 'SOLO OFFLINE'}
               </span>
             </button>
           </div>

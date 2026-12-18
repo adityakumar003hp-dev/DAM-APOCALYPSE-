@@ -2669,7 +2669,7 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                       onClick={() => onAction('join_room', 0, roomDraft)}
                       className="px-2.5 py-1 rounded bg-cyan-700 hover:bg-cyan-600 text-xs font-bold text-white cursor-pointer"
                     >
-                      Join Co-op Room ({telemetry.multiplayer.peerCount + 1})
+                      Join Server ({telemetry.multiplayer.connected ? telemetry.multiplayer.peerCount + 1 : 0}/{telemetry.multiplayer.maxPlayers})
                     </button>
                   </div>
                 </div>
