@@ -223,6 +223,12 @@ export function animateCharacterRig(
     reloadProgress?: number;
     barrelSpin?: number;
     muzzleFlash?: boolean;
+  },
+  locomotionState?: {
+    isSprinting?: boolean;
+    isCrouching?: boolean;
+    isDiving?: boolean;
+    isSwimBoosting?: boolean;
   }
 ): void {
   // Update weapon recoil, reload tilt, rotary spin, and muzzle flash cleanly
@@ -230,6 +236,10 @@ export function animateCharacterRig(
   const reloadProg = weaponState?.reloadProgress ?? 0;
   const spin = weaponState?.barrelSpin ?? 0;
   const flash = Boolean(weaponState?.muzzleFlash);
+  const isSprinting = Boolean(locomotionState?.isSprinting);
+  const isCrouching = Boolean(locomotionState?.isCrouching);
+  const isDiving = Boolean(locomotionState?.isDiving);
+  const isSwimBoosting = Boolean(locomotionState?.isSwimBoosting);
 
   rig.toolRecoilGroup.position.z = -recoil * 0.18;
   rig.toolRecoilGroup.position.y = -Math.sin(reloadProg * Math.PI) * 0.16;
@@ -256,33 +266,57 @@ export function animateCharacterRig(
   }
 
   if (isSwimming) {
-    rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, 0.85, 10, dt);
-    rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, -0.35, 10, dt);
-    rig.walkPhase += dt * (4.5 + speedRatio * 5.5);
+    const targetPitch = isDiving ? (isSwimBoosting ? 1.24 : 1.1) : isSwimBoosting ? 1.02 : 0.85;
+    const targetBodyY = isDiving ? -0.45 : -0.35;
+    rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, targetPitch, 10, dt);
+    rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, targetBodyY, 10, dt);
+    const swimFreq = isSwimBoosting ? 9.5 + speedRatio * 9.5 : 4.8 + speedRatio * 6.2;
+    rig.walkPhase += dt * swimFreq;
     const stroke = Math.sin(rig.walkPhase);
     const cosStroke = Math.cos(rig.walkPhase);
-    rig.leftArm.rotation.x = -2.1 + stroke * 0.85;
-    rig.rightArm.rotation.x = isAiming ? -1.45 : -2.1 - stroke * 0.85;
-    rig.leftLeg.rotation.x = cosStroke * 0.55;
-    rig.rightLeg.rotation.x = -cosStroke * 0.55;
+    const armAmp = isSwimBoosting ? 1.08 : 0.85;
+    const kickAmp = isSwimBoosting ? 0.72 : 0.55;
+    if (isDiving && isSwimBoosting) {
+      // Streamlined hydro-glide dolphin kick
+      rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -2.55, 12, dt);
+      rig.rightArm.rotation.x = isAiming ? -1.45 : THREE.MathUtils.damp(rig.rightArm.rotation.x, -2.55, 12, dt);
+      rig.leftLeg.rotation.x = cosStroke * kickAmp;
+      rig.rightLeg.rotation.x = cosStroke * kickAmp * 0.92;
+    } else {
+      rig.leftArm.rotation.x = -2.1 + stroke * armAmp;
+      rig.rightArm.rotation.x = isAiming ? -1.45 : -2.1 - stroke * armAmp;
+      rig.leftLeg.rotation.x = cosStroke * kickAmp;
+      rig.rightLeg.rotation.x = -cosStroke * kickAmp;
+    }
     return;
   }
 
-  rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, 0, 12, dt);
-  rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, 0, 12, dt);
+  const targetLean = isCrouching ? 0.28 : isSprinting && speedRatio > 0.2 ? 0.24 : 0;
+  const baseBodyY = isCrouching ? -0.34 : 0;
+  const sprintBob =
+    isSprinting && speedRatio > 0.2
+      ? Math.abs(Math.sin(rig.walkPhase)) * 0.08
+      : speedRatio > 0.2
+      ? Math.abs(Math.sin(rig.walkPhase)) * 0.03
+      : 0;
+  rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, targetLean, 12, dt);
+  rig.body.position.y = THREE.MathUtils.damp(rig.body.position.y, baseBodyY + sprintBob, 14, dt);
 
   if (speedRatio > 0.05) {
-    rig.walkPhase += dt * (7.5 + speedRatio * 5.0);
-    const s = Math.sin(rig.walkPhase) * 0.65 * Math.min(1, speedRatio);
-    rig.leftLeg.rotation.x = s;
-    rig.rightLeg.rotation.x = -s;
-    rig.leftArm.rotation.x = -s * 0.7;
+    const strideFreq = isCrouching ? 5.6 + speedRatio * 3.8 : isSprinting ? 11.8 + speedRatio * 6.8 : 7.8 + speedRatio * 5.2;
+    const strideAmp = isCrouching ? 0.42 : isSprinting ? 0.96 : 0.65;
+    const armAmp = isCrouching ? 0.4 : isSprinting ? 1.05 : 0.72;
+    rig.walkPhase += dt * strideFreq;
+    const s = Math.sin(rig.walkPhase) * strideAmp * Math.min(1.15, speedRatio);
+    rig.leftLeg.rotation.x = s + (isCrouching ? -0.25 : 0);
+    rig.rightLeg.rotation.x = -s + (isCrouching ? -0.25 : 0);
+    rig.leftArm.rotation.x = -Math.sin(rig.walkPhase) * armAmp * Math.min(1.15, speedRatio);
     if (!isAiming && swingTimer <= 0 && reloadProg <= 0) {
-      rig.rightArm.rotation.x = s * 0.7;
+      rig.rightArm.rotation.x = Math.sin(rig.walkPhase) * armAmp * Math.min(1.15, speedRatio);
     }
   } else {
-    rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 12, dt);
-    rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 12, dt);
+    rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, isCrouching ? -0.26 : 0, 12, dt);
+    rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, isCrouching ? -0.26 : 0, 12, dt);
     rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, 0, 12, dt);
     if (!isAiming && swingTimer <= 0 && reloadProg <= 0) {
       rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, 0, 12, dt);
@@ -492,6 +526,7 @@ export interface CobraHelicopterRig {
   rightRocketPod: THREE.Group;
   rotorNavLights: THREE.Mesh[];
   mfdScreens: THREE.Mesh[];
+  turboFlames: THREE.Mesh[];
 }
 
 export function createCobraHelicopter(variant: 'primary' | 'secondary' = 'secondary'): CobraHelicopterRig {
@@ -671,6 +706,16 @@ export function createCobraHelicopter(variant: 'primary' | 'secondary' = 'second
   doghouse.castShadow = true;
   group.add(doghouse);
 
+  const turboFlames: THREE.Mesh[] = [];
+  const turboFlameMat = new THREE.MeshBasicMaterial({
+    color: isPrimary ? 0x38bdf8 : 0xfbbf24,
+    transparent: true,
+    opacity: 0.86,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const turboFlameGeo = new THREE.ConeGeometry(0.24, 2.2, 10, 1, true);
+  turboFlameGeo.rotateX(-Math.PI / 2);
   for (const sx of [-1, 1]) {
     const nacelle = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 2.45, 10), trimMat);
     nacelle.rotation.x = Math.PI / 2;
@@ -685,7 +730,11 @@ export function createCobraHelicopter(variant: 'primary' | 'secondary' = 'second
     const exhaustInner = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.1, 8), exhaustGlowMat);
     exhaustInner.rotation.x = Math.PI / 2 - 0.18;
     exhaustInner.position.set(sx * 0.66, 1.95, -2.42);
-    group.add(nacelle, intake, exhaust, exhaustInner);
+    const flame = new THREE.Mesh(turboFlameGeo, turboFlameMat);
+    flame.position.set(sx * 0.66, 1.98, -3.55);
+    flame.visible = false;
+    turboFlames.push(flame);
+    group.add(nacelle, intake, exhaust, exhaustInner, flame);
   }
 
   // 6. Articulated M197 20mm 3-Barrel Chin Gatling Turret + Muzzle Flash
@@ -833,6 +882,7 @@ export function createCobraHelicopter(variant: 'primary' | 'secondary' = 'second
     rightRocketPod,
     rotorNavLights,
     mfdScreens,
+    turboFlames,
   };
 }
 

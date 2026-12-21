@@ -308,7 +308,7 @@ export function getSubterraneanFloorAndBounds(
   // 1. Inside The Primordial Expanse (X: -620..620, Z: -2420..-1080, Ceiling Y=480)
   if (worldZ <= PRIMORDIAL_EXPANSE_BOUNDS.maxZ) {
     const canExitSouth = Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 4 &&
-      currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY;
+      currentY <= PRIMORDIAL_TUNNEL_BOUNDS.ceilingY + 4;
     return {
       tier: 'primordial_expanse',
       floorY: getPrimordialExpanseGroundY(worldX, worldZ),
@@ -316,16 +316,19 @@ export function getSubterraneanFloorAndBounds(
       minX: PRIMORDIAL_EXPANSE_BOUNDS.minX + 10,
       maxX: PRIMORDIAL_EXPANSE_BOUNDS.maxX - 10,
       minZ: PRIMORDIAL_EXPANSE_BOUNDS.minZ + 12,
-      maxZ: canExitSouth ? -870 : PRIMORDIAL_EXPANSE_BOUNDS.maxZ,
+      maxZ: canExitSouth ? -858 : PRIMORDIAL_EXPANSE_BOUNDS.maxZ,
     };
   }
 
-  // 2. Inside the Northern Underwater Rift Tunnel connecting 3x Deep Lake -> Primordial Expanse
+  // 2. Inside the Northern Underwater Rift Cave Tunnel connecting 3x Deep Lake -> Primordial Expanse
+  const tunnelTForCeiling = THREE.MathUtils.clamp((-860 - worldZ) / 246, 0, 1);
+  const tunnelSmoothT = tunnelTForCeiling * tunnelTForCeiling * (3 - 2 * tunnelTForCeiling);
+  const sculptedTunnelCeil = THREE.MathUtils.lerp(144, PRIMORDIAL_TUNNEL_BOUNDS.ceilingY + 4, tunnelSmoothT);
   const inTunnelCorridor =
     worldZ <= PRIMORDIAL_TUNNEL_BOUNDS.maxZ &&
     worldZ > PRIMORDIAL_EXPANSE_BOUNDS.maxZ &&
     Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth &&
-    currentY <= 92;
+    currentY <= sculptedTunnelCeil;
   if (inTunnelCorridor) {
     const t = THREE.MathUtils.clamp(
       (PRIMORDIAL_TUNNEL_BOUNDS.maxZ - worldZ) /
@@ -334,15 +337,10 @@ export function getSubterraneanFloorAndBounds(
       1
     );
     const tunnelFloor = THREE.MathUtils.lerp(-24, -295, t);
-    const tunnelCeil = THREE.MathUtils.lerp(
-      88,
-      PRIMORDIAL_TUNNEL_BOUNDS.ceilingY,
-      Math.min(1, t * 1.25)
-    );
     return {
       tier: 'primordial_tunnel',
       floorY: tunnelFloor,
-      ceilingY: tunnelCeil,
+      ceilingY: sculptedTunnelCeil,
       minX: PRIMORDIAL_TUNNEL_BOUNDS.minX + 2,
       maxX: PRIMORDIAL_TUNNEL_BOUNDS.maxX - 2,
       minZ: PRIMORDIAL_EXPANSE_BOUNDS.minZ + 12,
@@ -356,7 +354,7 @@ export function getSubterraneanFloorAndBounds(
     const canEnterTunnel =
       worldZ < -850 &&
       Math.abs(worldX - PRIMORDIAL_TUNNEL_BOUNDS.centerX) <= PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 4 &&
-      currentY <= 92;
+      currentY <= 142;
     return {
       tier,
       floorY: getDeepLakeBedHeight(worldX, worldZ),

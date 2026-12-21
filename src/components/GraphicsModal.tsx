@@ -1,6 +1,16 @@
 import React from 'react';
 import { Monitor, Smartphone, Sparkles, X } from 'lucide-react';
-import { GraphicsPreset, GraphicsSettings, PerfStatsTelemetry, TimeOfDay } from '../game/types';
+import { FpsTarget, GraphicsPreset, GraphicsSettings, PerfStatsTelemetry, TimeOfDay } from '../game/types';
+
+const FPS_TARGET_OPTIONS: ReadonlyArray<{ value: FpsTarget; label: string }> = [
+  { value: 60, label: '60' },
+  { value: 120, label: '120' },
+  { value: 144, label: '144' },
+  { value: 240, label: '240' },
+  { value: 360, label: '360' },
+  { value: 500, label: '500+' },
+  { value: 'unlimited', label: 'UNL' },
+];
 
 interface GraphicsModalProps {
   open: boolean;
@@ -143,10 +153,10 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
               >
                 <div className="flex items-center gap-1.5 font-display font-bold text-xs">
                   <Monitor className="w-3.5 h-3.5 text-sky-400" />
-                  High Performance (160 FPS)
+                  High Performance (240+ FPS)
                 </div>
                 <div className="text-[11px] text-zinc-400 mt-1">
-                  Up to 160 FPS · crisp 1080p single-pass PBR &amp; static-frozen world
+                  240–500+ FPS capable · crisp 1080p single-pass PBR &amp; static-frozen world
                 </div>
               </button>
 
@@ -186,6 +196,40 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
             </div>
           </div>
 
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs font-semibold text-zinc-300">
+                FPS Target &amp; Frame Limiter
+              </span>
+              <span className="text-[11px] font-mono-num text-zinc-400">
+                {settings.fpsTarget === 'unlimited'
+                  ? 'Unlimited (display refresh pace)'
+                  : `${settings.fpsTarget ?? 240} FPS cap`}
+              </span>
+            </div>
+            <div className="grid grid-cols-7 gap-1.5">
+              {FPS_TARGET_OPTIONS.map((opt) => {
+                const active = (settings.fpsTarget ?? 240) === opt.value;
+                return (
+                  <button
+                    key={String(opt.value)}
+                    type="button"
+                    onClick={() => onChange({ ...settings, fpsTarget: opt.value })}
+                    className={`py-1.5 rounded text-[11px] font-mono-num font-bold border cursor-pointer transition-colors ${
+                      active
+                        ? opt.value === 'unlimited'
+                          ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                          : 'bg-emerald-400 text-zinc-950 border-emerald-300'
+                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:border-white/30'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2.5">
             <label className="flex items-center justify-between p-2.5 rounded bg-zinc-900 border border-white/10 text-xs cursor-pointer">
               <span>1080p Adaptive Scaling</span>
@@ -221,6 +265,15 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
                 checked={settings.rainEnabled}
                 onChange={(e) => onChange({ ...settings, rainEnabled: e.target.checked })}
                 className="accent-sky-500"
+              />
+            </label>
+            <label className="flex items-center justify-between p-2.5 rounded bg-zinc-900 border border-white/10 text-xs cursor-pointer col-span-2">
+              <span>Real-Time FPS &amp; Frame-Time Counter</span>
+              <input
+                type="checkbox"
+                checked={settings.showFpsCounter !== false}
+                onChange={(e) => onChange({ ...settings, showFpsCounter: e.target.checked })}
+                className="accent-emerald-500"
               />
             </label>
           </div>
@@ -314,9 +367,32 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono-num text-zinc-300">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-num text-zinc-300">
                 <div>
-                  Geo/Tex: <span className="text-white">{perfStats.geometries} / {perfStats.textures}</span>
+                  1% Low:{' '}
+                  <span className="text-sky-300 font-semibold">
+                    {perfStats.onePctLowFps ?? perfStats.fps} FPS
+                  </span>
+                </div>
+                <div>
+                  CPU Frame:{' '}
+                  <span className="text-white">
+                    {typeof perfStats.cpuFrameMs === 'number'
+                      ? `${perfStats.cpuFrameMs.toFixed(2)} ms`
+                      : 'N/A'}
+                  </span>
+                </div>
+                <div>
+                  Geo/Tex:{' '}
+                  <span className="text-white">
+                    {perfStats.geometries} / {perfStats.textures}
+                  </span>
+                </div>
+                <div>
+                  Guard:{' '}
+                  <span className={perfStats.gpuGuardActive ? 'text-amber-300 font-bold' : 'text-emerald-400'}>
+                    {perfStats.gpuGuardActive ? 'ACTIVE' : 'OK'}
+                  </span>
                 </div>
                 <div>
                   Shadow Culled: <span className="text-emerald-400">{perfStats.culledShadowCasters}</span>

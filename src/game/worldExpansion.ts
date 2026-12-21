@@ -378,7 +378,7 @@ export function buildWorldExpansion(
       const i2 = srcIdx[t + 2];
       const cx = (wp.getX(i0) + wp.getX(i1) + wp.getX(i2)) / 3;
       const cz = (wp.getZ(i0) + wp.getZ(i1) + wp.getZ(i2)) / 3 - 744.1;
-      const inRiftSlot = cz < -905 && Math.abs(cx + 10) < 58;
+      const inRiftSlot = cz < -902 && Math.abs(cx + 10) < 56;
       if (!inRiftSlot) {
         trimmedIdx.push(i0, i1, i2);
       }

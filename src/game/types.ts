@@ -1,3 +1,5 @@
+import type { EcosystemTelemetrySnapshot } from './primordialEcosystemSim';
+
 export type TeamRole =
   | 'engineer'
   | 'operator'
@@ -33,6 +35,8 @@ export interface ModFractionCategory {
 }
 
 export type GraphicsPreset = 'high_performance' | 'pc_ultra_rt' | 'mobile_60fps';
+
+export type FpsTarget = 60 | 120 | 144 | 240 | 360 | 500 | 'unlimited';
 
 export type TimeOfDay = 'dusk' | 'storm' | 'daylight' | 'night';
 
@@ -1141,6 +1145,8 @@ export interface OceanEcosystemTelemetry {
 export interface AdaptiveResolutionTelemetry {
   enabled: boolean;
   targetFps: number;
+  fpsTarget?: FpsTarget;
+  onePctLowFps?: number;
   mobileShaderActive: boolean;
   currentScale: number;
   frameTimeMs: number;
@@ -1148,7 +1154,10 @@ export interface AdaptiveResolutionTelemetry {
 
 export interface PerfStatsTelemetry {
   fps: number;
+  onePctLowFps?: number;
   frameTimeMs: number;
+  cpuFrameMs?: number;
+  gpuGuardActive?: boolean;
   qualityTier: 'ultra' | 'high' | 'balanced' | 'performance';
   drawCalls: number;
   triangles: number;
@@ -1192,6 +1201,45 @@ export interface FortyCreatureTelemetry {
   techniqueName?: string;
   behaviorPattern?: string;
   combatState?: string;
+}
+
+export type LocomotionMode =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sprint'
+  | 'crouch'
+  | 'swim'
+  | 'swim_boost'
+  | 'dive'
+  | 'dive_boost'
+  | 'helicopter'
+  | 'helicopter_turbo'
+  | 'submarine'
+  | 'submarine_turbo'
+  | 'boat'
+  | 'ground_vehicle'
+  | 'rov';
+
+export interface MovementTelemetry {
+  mode: LocomotionMode;
+  speedMs: number;
+  speedKmh: number;
+  maxSpeedKmh: number;
+  speedRatio: number;
+  staminaPct: number;
+  isSprinting: boolean;
+  isCrouching: boolean;
+  isDiving: boolean;
+  isSwimBoosting: boolean;
+  turboActive: boolean;
+  turboEnergyPct: number;
+  turboTimeRemainingSec: number;
+  turboCooldownRemainingSec: number;
+  turboReady: boolean;
+  turboKeyLabel: string;
+  canMove: boolean;
+  activeVehicleCategory: 'none' | 'helicopter' | 'submarine' | 'boat' | 'ground' | 'rov';
 }
 
 export interface DamTelemetry {
@@ -1341,7 +1389,9 @@ export interface DamTelemetry {
   aetherChernobog: AetherChernobogTelemetry;
   voraxis: VoraxisTelemetry;
   voraxisTracker: VoraxisTrackerTelemetry;
+  ecosystem?: EcosystemTelemetrySnapshot;
   visionMode: VisionModeTelemetry;
+  movement?: MovementTelemetry;
   creatureStatusEffect?: {
     effect: string;
     label: string;
@@ -1553,6 +1603,8 @@ export interface GraphicsSettings {
   rainEnabled: boolean;
   timeOfDay: TimeOfDay;
   touchControlsMode: 'auto' | 'on' | 'off';
+  fpsTarget?: FpsTarget;
+  showFpsCounter?: boolean;
 }
 
 export const ROLE_CONFIG: Record<

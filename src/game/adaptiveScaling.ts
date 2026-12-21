@@ -1,4 +1,16 @@
-import { GraphicsPreset } from './types';
+import { FpsTarget, GraphicsPreset } from './types';
+
+export function getTargetFrameMs(fpsTarget?: FpsTarget): number {
+  if (!fpsTarget || fpsTarget === 'unlimited') return 0;
+  return 1000 / fpsTarget;
+}
+
+export function resolveAdaptiveTargetMs(fpsTarget: FpsTarget | undefined, isMobileDevice: boolean): number {
+  if (isMobileDevice) return 1000 / 60;
+  if (!fpsTarget || fpsTarget === 'unlimited') return 1000 / 240;
+  // Cap aggressive downscale target at 240Hz budget (4.17ms) while still scaling smoothly
+  return 1000 / Math.min(240, fpsTarget);
+}
 
 export const TARGET_1080P_MAX_PIXELS = 1920 * 1080; // 2,073,600 px
 export const TARGET_1440P_MAX_PIXELS = 2560 * 1440; // 3,686,400 px
@@ -43,7 +55,7 @@ export function computeAdaptive1080pPixelRatio(
   const tierDprCap = isUltra1440
     ? 2.0
     : input.isMobileDevice || input.preset === 'mobile_60fps'
-    ? 2.5
+    ? 1.5
     : 1.5;
 
   const nativeDpr = Math.max(0.75, input.devicePixelRatio || 1);
@@ -67,6 +79,7 @@ export interface AdaptiveScaleStepInput {
   preset: GraphicsPreset;
   realisticMode: boolean;
   isMobileDevice: boolean;
+  targetFrameMs?: number;
 }
 
 export function stepAdaptiveScale(input: AdaptiveScaleStepInput): number {
@@ -74,12 +87,17 @@ export function stepAdaptiveScale(input: AdaptiveScaleStepInput): number {
     input.isMobileDevice || input.preset === 'mobile_60fps' ? 0.62 : 0.68;
   const maxScale = input.realisticMode && !input.isMobileDevice ? 1.15 : 1.0;
 
-  if (input.frameTimeMs > 17.8 && input.currentScale > minScale) {
-    const drop = input.frameTimeMs > 23.0 ? 0.08 : 0.05;
+  const targetMs = input.targetFrameMs && input.targetFrameMs > 0 ? input.targetFrameMs : 16.67;
+  const highThreshold = targetMs * 1.07;
+  const severeThreshold = targetMs * 1.38;
+  const lowThreshold = targetMs * 0.85;
+
+  if (input.frameTimeMs > highThreshold && input.currentScale > minScale) {
+    const drop = input.frameTimeMs > severeThreshold ? 0.08 : 0.05;
     return Number(Math.max(minScale, input.currentScale - drop).toFixed(2));
   }
 
-  if (input.frameTimeMs < 14.2 && input.currentScale < maxScale) {
+  if (input.frameTimeMs < lowThreshold && input.currentScale < maxScale) {
     return Number(Math.min(maxScale, input.currentScale + 0.03).toFixed(2));
   }
 
@@ -105,7 +123,7 @@ export function shouldStepAdaptiveResolution(params: {
   cooldownSec?: number;
 }): boolean {
   const warmup = params.warmupSec ?? 2.0;
-  const cooldown = params.cooldownSec ?? 1.15;
+  const cooldown = params.cooldownSec ?? 2.0;
   if (params.elapsedSec < warmup) return false;
   return params.elapsedSec - params.lastStepElapsedSec >= cooldown;
 }
@@ -141,6 +159,7 @@ export function stepQualityTier(params: {
   preset: GraphicsPreset;
   realisticMode: boolean;
   isMobileDevice: boolean;
+  targetFrameMs?: number;
 }): PerformanceQualityTier {
   const { currentTier, frameTimeMs, preset, realisticMode, isMobileDevice } = params;
   const maxTier: PerformanceQualityTier =
@@ -153,16 +172,21 @@ export function stepQualityTier(params: {
   const curIdx = TIER_ORDER.indexOf(currentTier);
   const maxIdx = TIER_ORDER.indexOf(maxTier);
 
-  // Downgrade quickly if frame time spikes above 21ms (~47 FPS)
-  if (frameTimeMs > 25.0 && curIdx > 0) {
+  const targetMs = params.targetFrameMs && params.targetFrameMs > 0 ? params.targetFrameMs : 16.67;
+  const dropTwoMs = targetMs * 1.5;
+  const dropOneMs = targetMs * 1.15;
+  const upgradeMs = targetMs * 0.828;
+
+  // Downgrade quickly if frame time spikes above target budget
+  if (frameTimeMs > dropTwoMs && curIdx > 0) {
     return TIER_ORDER[Math.max(0, curIdx - 2)];
   }
-  if (frameTimeMs > 19.2 && curIdx > 0) {
+  if (frameTimeMs > dropOneMs && curIdx > 0) {
     return TIER_ORDER[curIdx - 1];
   }
 
-  // Upgrade conservatively with hysteresis below 13.8ms (~72+ FPS headroom)
-  if (frameTimeMs < 13.8 && curIdx < maxIdx) {
+  // Upgrade conservatively with hysteresis when headroom exceeds target budget
+  if (frameTimeMs < upgradeMs && curIdx < maxIdx) {
     return TIER_ORDER[curIdx + 1];
   }
 

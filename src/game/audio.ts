@@ -6,6 +6,9 @@ export class SoundEngine {
   private rainGain: GainNode | null = null;
   private turbineOsc: OscillatorNode | null = null;
   private turbineGain: GainNode | null = null;
+  private vehicleOsc: OscillatorNode | null = null;
+  private vehicleFilter: BiquadFilterNode | null = null;
+  private vehicleGain: GainNode | null = null;
   private muted = false;
   private initialized = false;
   private lastAlarmTime = 0;
@@ -80,6 +83,21 @@ export class SoundEngine {
     turbFilter.connect(this.turbineGain);
     this.turbineGain.connect(this.masterGain);
     this.turbineOsc.start();
+
+    // Continuous helicopter turbine / submarine hydro-propulsion synth (silent until active)
+    this.vehicleOsc = this.ctx.createOscillator();
+    this.vehicleOsc.type = 'sawtooth';
+    this.vehicleOsc.frequency.value = 60;
+    this.vehicleFilter = this.ctx.createBiquadFilter();
+    this.vehicleFilter.type = 'lowpass';
+    this.vehicleFilter.frequency.value = 260;
+    this.vehicleFilter.Q.value = 1.1;
+    this.vehicleGain = this.ctx.createGain();
+    this.vehicleGain.gain.value = 0.0;
+    this.vehicleOsc.connect(this.vehicleFilter);
+    this.vehicleFilter.connect(this.vehicleGain);
+    this.vehicleGain.connect(this.masterGain);
+    this.vehicleOsc.start();
 
     this.initialized = true;
   }
@@ -721,12 +739,114 @@ export class SoundEngine {
     }
   }
 
+  public updateVehiclePropulsion(
+    kind: 'none' | 'helicopter' | 'submarine' | 'boat',
+    speedRatio: number,
+    turboActive: boolean
+  ): void {
+    if (!this.ctx || !this.vehicleOsc || !this.vehicleFilter || !this.vehicleGain) return;
+    const t = this.ctx.currentTime;
+    const spd = Math.max(0, Math.min(1.6, speedRatio));
+    if (kind === 'none' || this.muted) {
+      this.vehicleGain.gain.setTargetAtTime(0, t, 0.14);
+      return;
+    }
+    if (kind === 'helicopter') {
+      const targetFreq = 46 + spd * 38 + (turboActive ? 34 : 0);
+      const targetCutoff = 190 + spd * 240 + (turboActive ? 420 : 0);
+      const targetGain = 0.045 + spd * 0.045 + (turboActive ? 0.055 : 0);
+      this.vehicleOsc.frequency.setTargetAtTime(targetFreq, t, 0.09);
+      this.vehicleFilter.frequency.setTargetAtTime(targetCutoff, t, 0.09);
+      this.vehicleGain.gain.setTargetAtTime(targetGain, t, 0.1);
+    } else if (kind === 'submarine') {
+      const targetFreq = 34 + spd * 28 + (turboActive ? 26 : 0);
+      const targetCutoff = 120 + spd * 150 + (turboActive ? 220 : 0);
+      const targetGain = 0.025 + spd * 0.04 + (turboActive ? 0.048 : 0);
+      this.vehicleOsc.frequency.setTargetAtTime(targetFreq, t, 0.12);
+      this.vehicleFilter.frequency.setTargetAtTime(targetCutoff, t, 0.12);
+      this.vehicleGain.gain.setTargetAtTime(targetGain, t, 0.12);
+    } else {
+      const targetFreq = 58 + spd * 54 + (turboActive ? 28 : 0);
+      const targetCutoff = 210 + spd * 280 + (turboActive ? 260 : 0);
+      const targetGain = 0.02 + spd * 0.036 + (turboActive ? 0.032 : 0);
+      this.vehicleOsc.frequency.setTargetAtTime(targetFreq, t, 0.1);
+      this.vehicleFilter.frequency.setTargetAtTime(targetCutoff, t, 0.1);
+      this.vehicleGain.gain.setTargetAtTime(targetGain, t, 0.1);
+    }
+  }
+
+  public playTurboEngage(kind: 'helicopter' | 'submarine' | 'swim'): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    if (kind === 'helicopter') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(95, now);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.34);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(280, now);
+      filter.frequency.exponentialRampToValueAtTime(1150, now + 0.34);
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.22, now + 0.07);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    } else if (kind === 'submarine') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(52, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.38);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(180, now);
+      filter.frequency.exponentialRampToValueAtTime(580, now + 0.38);
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.26, now + 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    } else {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(360, now + 0.24);
+      filter.type = 'lowpass';
+      filter.frequency.value = 620;
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.14, now + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    }
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+
+  public playTurboEnd(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 0.28);
+    filter.type = 'lowpass';
+    filter.frequency.value = 460;
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }
     this.masterFilter = null;
+    this.vehicleOsc = null;
+    this.vehicleFilter = null;
+    this.vehicleGain = null;
     this.initialized = false;
   }
 }

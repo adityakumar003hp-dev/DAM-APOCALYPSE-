@@ -718,7 +718,7 @@ export function buildDamWorld(
       const distShaft = Math.hypot(cx - ABYSSAL_SHAFT_CENTER.x, cz - ABYSSAL_SHAFT_CENTER.z);
       const insideShaftHole = distShaft < ABYSSAL_SHAFT_CENTER.innerShaftRadius - 1.5;
       const insideRiftCutout =
-        cz < -884 && Math.abs(cx - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < PRIMORDIAL_TUNNEL_BOUNDS.halfWidth - 6;
+        cz < -862 && Math.abs(cx - PRIMORDIAL_TUNNEL_BOUNDS.centerX) < PRIMORDIAL_TUNNEL_BOUNDS.halfWidth + 4;
 
       if (!insideShaftHole && !insideRiftCutout) {
         cleanIdx.push(i0, i1, i2);
@@ -751,6 +751,73 @@ export function buildDamWorld(
   const vortarixIsland = buildVortarixIsland(scene, tex, floors, ramps, walls, interactives);
   const hadalCavern = buildHadalCavernExpansion(scene);
   const primordialExpanse = buildPrimordialExpanse(scene);
+
+  // Expedition Viewing Pier on the West side of the Rift approach channel (leaves 72m central boat lane wide open!)
+  {
+    const pierDeckMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.62,
+      metalness: 0.55,
+    });
+    const pierRailMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      roughness: 0.38,
+      metalness: 0.45,
+    });
+    const pierGroup = new THREE.Group();
+    pierGroup.name = 'VoraxisRiftExpeditionPier';
+    const pMinX = -54;
+    const pMaxX = -32;
+    const pMinZ = -838;
+    const pMaxZ = -816;
+    const deckY = 99.6;
+    const deckW = pMaxX - pMinX;
+    const deckD = pMaxZ - pMinZ;
+    const cx = (pMinX + pMaxX) * 0.5;
+    const cz = (pMinZ + pMaxZ) * 0.5;
+
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(deckW, 0.9, deckD), pierDeckMat);
+    deck.position.set(cx, deckY - 0.45, cz);
+    deck.receiveShadow = true;
+    pierGroup.add(deck);
+
+    // Steel pilings grounded deep into lakebed
+    const pileGeo = new THREE.CylinderGeometry(0.65, 0.85, 92, 8);
+    for (const [px, pz] of [
+      [pMinX + 1.5, pMinZ + 1.5],
+      [pMaxX - 1.5, pMinZ + 1.5],
+      [pMinX + 1.5, pMaxZ - 1.5],
+      [pMaxX - 1.5, pMaxZ - 1.5],
+    ]) {
+      const pile = new THREE.Mesh(pileGeo, pierDeckMat);
+      pile.position.set(px, deckY - 46.4, pz);
+      pierGroup.add(pile);
+    }
+
+    // West & South safety rails (leave North & East open for swimming/diving straight toward the cave mouth!)
+    const railW = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.15, deckD), pierRailMat);
+    railW.position.set(pMinX + 0.2, deckY + 0.58, cz);
+    const railS = new THREE.Mesh(new THREE.BoxGeometry(deckW, 1.15, 0.28), pierRailMat);
+    railS.position.set(cx, deckY + 0.58, pMaxZ - 0.2);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 7.5, 8), pierDeckMat);
+    mast.position.set(pMinX + 1.2, deckY + 3.75, pMinZ + 1.2);
+    const lamp = new THREE.Mesh(
+      new THREE.SphereGeometry(0.55, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+    );
+    lamp.position.set(pMinX + 1.2, deckY + 7.7, pMinZ + 1.2);
+    pierGroup.add(railW, railS, mast, lamp);
+    scene.add(pierGroup);
+
+    floors.push({
+      minX: pMinX,
+      maxX: pMaxX,
+      minZ: pMinZ,
+      maxZ: pMaxZ,
+      y: deckY,
+      name: 'Voraxis Rift Expedition Pier',
+    });
+  }
 
   // 2 Cascading Northern Mountain Waterfalls feeding the Lake (shader-driven fluid chutes)
   const waterfalls: THREE.Mesh[] = [];

@@ -4,7 +4,16 @@ import * as THREE from 'three';
 import { WorldSpatialIndex } from '../worldSpatialIndex';
 import { optimizeStaticWorldRendering } from '../sceneOptimizer';
 import { evaluateBiomeVisibility } from '../visibilityDirector';
-import { getQualityTierBudget, stepQualityTier } from '../adaptiveScaling';
+import {
+  computeAdaptive1080pPixelRatio,
+  getQualityTierBudget,
+  getTargetFrameMs,
+  resolveAdaptiveTargetMs,
+  shouldStepAdaptiveResolution,
+  stepAdaptiveScale,
+  stepQualityTier,
+} from '../adaptiveScaling';
+import { PrimordialEcosystemSim } from '../primordialEcosystemSim';
 import { MonitorScreenRenderer, TextureLibrary } from '../textures';
 import { createReservoirWaterMaterial } from '../materials';
 import type { FloorZone, RampZone, WallBox } from '../worldBuilder';
@@ -380,4 +389,63 @@ test('createReservoirWaterMaterial includes far-distance wave fast path to cut o
   const water = createReservoirWaterMaterial();
   assert.ok(water.material.fragmentShader.includes('distFade <= 0.015'));
   water.material.dispose();
+});
+
+test('FPS target pacing, mobile DPR thermal cap, and high-FPS adaptive scaling behave safely', () => {
+  assert.equal(getTargetFrameMs('unlimited'), 0);
+  assert.equal(getTargetFrameMs(60), 1000 / 60);
+  assert.equal(getTargetFrameMs(240), 1000 / 240);
+  assert.equal(getTargetFrameMs(500), 2);
+
+  assert.equal(resolveAdaptiveTargetMs('unlimited', false), 1000 / 240);
+  assert.equal(resolveAdaptiveTargetMs(240, true), 1000 / 60);
+
+  // Mobile DPR cap protects thermals & memory from 2.5x–3x over-rendering
+  const mobileRes = computeAdaptive1080pPixelRatio({
+    viewportWidth: 390,
+    viewportHeight: 844,
+    devicePixelRatio: 3,
+    renderScale: 1.0,
+    preset: 'mobile_60fps',
+    realisticMode: false,
+    isSoftwareGl: false,
+    isMobileDevice: true,
+  });
+  assert.ok(mobileRes.dpr <= 1.5, `Expected mobile DPR <= 1.5, got ${mobileRes.dpr}`);
+
+  // 2.0s default cooldown prevents rapid render-target oscillation
+  assert.equal(
+    shouldStepAdaptiveResolution({ elapsedSec: 3.5, lastStepElapsedSec: 2.0 }),
+    false
+  );
+  assert.equal(
+    shouldStepAdaptiveResolution({ elapsedSec: 4.1, lastStepElapsedSec: 2.0 }),
+    true
+  );
+
+  // At 240 FPS target (4.17ms), a 6.5ms frame smoothly reduces render scale
+  const downScale = stepAdaptiveScale({
+    currentScale: 1.0,
+    frameTimeMs: 6.5,
+    preset: 'high_performance',
+    realisticMode: false,
+    isMobileDevice: false,
+    targetFrameMs: resolveAdaptiveTargetMs(240, false),
+  });
+  assert.ok(downScale < 1.0);
+});
+
+test('PrimordialEcosystemSim caches unchanged snapshots and invalidates immediately on mutation', () => {
+  const sim = new PrimordialEcosystemSim(false);
+  const s1 = sim.getSnapshot();
+  const s2 = sim.getSnapshot();
+  assert.equal(s1, s2, 'Expected cached snapshot reference when simulation has not mutated');
+
+  // Mutating via scanSpecies invalidates cache immediately
+  const unDiscId = Object.keys(s1.speciesStates).find((id) => !s1.speciesStates[id].discovered);
+  assert.ok(unDiscId);
+  sim.scanSpecies(unDiscId);
+  const s3 = sim.getSnapshot();
+  assert.notEqual(s1, s3, 'Expected fresh snapshot after scanSpecies mutation');
+  assert.equal(s3.discoveredSpecies, s1.discoveredSpecies + 1);
 });

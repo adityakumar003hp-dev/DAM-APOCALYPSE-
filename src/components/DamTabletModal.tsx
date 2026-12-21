@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { VoraxisEcosystemDossier } from './VoraxisEcosystemDossier';
 import {
   Activity,
   AlertTriangle,
@@ -124,7 +125,10 @@ export type TabletAction =
   | 'reset_building'
   | 'trigger_manual_destruction'
   | 'trigger_voraxis_ability'
-  | 'toggle_voraxis_tracker';
+  | 'toggle_voraxis_tracker'
+  | 'ecosystem_scan_species'
+  | 'ecosystem_survey_habitat'
+  | 'ecosystem_disturbance';
 
 interface DamTabletModalProps {
   open: boolean;
@@ -3531,204 +3535,13 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
               </div>
             )}
 
-            {/* SCREEN 24: VORAXIS — THE CATACLYSMIC APEX DOSSIER */}
+            {/* SCREEN 24: VORAXIS APEX DOSSIER — LIVING ECOSYSTEM REDESIGN */}
             {screen === 'voraxis_dossier' && (
-              <div className="space-y-4">
-                <div className="p-4 rounded-xl bg-gradient-to-br from-rose-950/90 via-slate-950 to-sky-950/90 border border-rose-500/45 shadow-lg">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold bg-rose-500/20 text-rose-300 border border-rose-400/40">
-                          {telemetry.voraxis.classification.toUpperCase()}
-                        </span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
-                          2.0× CHERNOBOG SCALE
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold border ${
-                          telemetry.voraxis.awakened
-                            ? 'bg-red-500/25 text-red-200 border-red-400/50'
-                            : 'bg-zinc-900 text-zinc-300 border-white/15'
-                        }`}>
-                          {telemetry.voraxis.behaviorState.replace(/_/g, ' ')} · {telemetry.voraxis.realm.toUpperCase()} REALM
-                        </span>
-                      </div>
-                      <h3 className="font-display text-lg font-bold text-white mt-1.5">
-                        {telemetry.voraxis.codeName} — {telemetry.voraxis.title}
-                      </h3>
-                      <p className="text-xs text-rose-100/80">
-                        Height {telemetry.voraxis.loreHeightM}m · Length {telemetry.voraxis.loreLengthM}m · Wingspan {telemetry.voraxis.loreWingspanM}m · 6 Limbs · 2 Functional Wings · Aquatic Tail · 3× Expanded Deep Lake → The Primordial Expanse
-                      </p>
-                    </div>
-                    <div className="text-right font-mono tabular-nums text-xs text-zinc-300">
-                      <div>Coords: {telemetry.voraxis.coords.join(', ')}</div>
-                      <div>Distance: {telemetry.voraxis.distanceM.toLocaleString()}m · Depth: {telemetry.voraxis.depthM}m</div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 mt-4 font-mono tabular-nums text-xs">
-                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
-                      <div className="text-[10px] text-zinc-400">HEALTH</div>
-                      <div className="font-bold text-emerald-300">{telemetry.voraxis.healthPct}%</div>
-                    </div>
-                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
-                      <div className="text-[10px] text-zinc-400">CORE ENERGY</div>
-                      <div className="font-bold text-cyan-300">{telemetry.voraxis.energyPct}%</div>
-                    </div>
-                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
-                      <div className="text-[10px] text-zinc-400">BIO-ARMOUR</div>
-                      <div className="font-bold text-rose-300">{telemetry.voraxis.bioArmorPct}% (L{telemetry.voraxis.adaptiveArmorLevel})</div>
-                    </div>
-                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
-                      <div className="text-[10px] text-zinc-400">EVOLUTION TIER</div>
-                      <div className="font-bold text-amber-300">TIER {telemetry.voraxis.evolutionTier} / 3</div>
-                    </div>
-                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
-                      <div className="text-[10px] text-zinc-400">THREAT MEMORY</div>
-                      <div className="font-bold text-violet-300">{telemetry.voraxis.threatCount} TRACKED</div>
-                    </div>
-                    <div className="p-2.5 rounded bg-zinc-950/90 border border-white/10">
-                      <div className="text-[10px] text-zinc-400">CHERNOBOG DRAINED</div>
-                      <div className="font-bold text-sky-300">{telemetry.voraxis.chernobogSuppressedCount}× RETREATED</div>
-                    </div>
-                  </div>
-
-                  {telemetry.voraxis.activeAlert && (
-                    <div className="mt-3 px-3 py-2 rounded bg-rose-950/90 border border-rose-400/60 text-xs font-mono text-rose-100">
-                      {telemetry.voraxis.activeAlert}
-                    </div>
-                  )}
-
-                  {/* Live Location, Compass Bearing & Route Tracker */}
-                  <div className="mt-3 p-3.5 rounded-lg bg-zinc-950/95 border border-rose-400/50 space-y-2 font-mono tabular-nums text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-display font-bold text-rose-300">
-                        LIVE LOCATION, BEARING &amp; NEST ROUTE TRACKER
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          onClick={() => onAction('toggle_voraxis_tracker')}
-                          className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
-                            telemetry.voraxisTracker.enabled
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
-                          }`}
-                        >
-                          {telemetry.voraxisTracker.enabled ? 'HUD TRACKER [T]: ON' : 'HUD TRACKER [T]: OFF'}
-                        </button>
-                        <button
-                          onClick={() => onAction('toggle_vision_mode')}
-                          className="px-2.5 py-1 rounded bg-violet-700 hover:bg-violet-600 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          BIO-SONAR VISION [N]
-                        </button>
-                        <button
-                          onClick={() => {
-                            onAction('teleport_sector', 0, 'voraxis_nest_gate');
-                            onClose();
-                          }}
-                          className="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          DISPATCH TO NORTH RIFT GATE
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-                      <div className="p-2 rounded bg-zinc-900 border border-white/10">
-                        <div className="text-zinc-400 text-[10px]">EXACT WORLD LOCATION</div>
-                        <div className="font-bold text-white">{telemetry.voraxisTracker.zoneLabel}</div>
-                        <div className="text-cyan-300">Live: {telemetry.voraxisTracker.coords.join(', ')}</div>
-                      </div>
-                      <div className="p-2 rounded bg-zinc-900 border border-white/10">
-                        <div className="text-zinc-400 text-[10px]">LIVE COMPASS BEARING &amp; RANGE</div>
-                        <div className="font-bold text-rose-300">
-                          {telemetry.voraxisTracker.bearingDeg}° {telemetry.voraxisTracker.compassCardinal} · {telemetry.voraxisTracker.distanceM.toLocaleString()}m
-                        </div>
-                        <div className="text-amber-300">
-                          Rel Heading: {telemetry.voraxisTracker.relativeBearingDeg > 0 ? `+${telemetry.voraxisTracker.relativeBearingDeg}` : telemetry.voraxisTracker.relativeBearingDeg}° · Depth {telemetry.voraxisTracker.depthM}m
-                        </div>
-                      </div>
-                      <div className="p-2 rounded bg-zinc-900 border border-white/10">
-                        <div className="text-zinc-400 text-[10px]">SANCTUARY NEST COORDINATES</div>
-                        <div className="font-bold text-emerald-300">X: -12 · Y: -156 · Z: -2060</div>
-                        <div className="text-zinc-300">Rift Entry: Z -870 to -1100 (Dive Y ≤ 56)</div>
-                      </div>
-                    </div>
-                    <div className="text-[11px] text-cyan-200">
-                      ROUTE: {telemetry.voraxisTracker.routeSummary}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 12 Functional Abilities Matrix */}
-                <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-display text-sm font-bold text-rose-300">
-                      01. Twelve Functional Apex Abilities (Finite Energy &amp; Cooldowns)
-                    </h4>
-                    <span className="text-[11px] font-mono text-zinc-400">
-                      Chernobog Awakening Link: Drains Chernobog 0% &amp; forces 150,000-ft cavern retreat
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {telemetry.voraxis.abilities.map((ab) => (
-                      <div
-                        key={ab.id}
-                        className={`p-3 rounded-lg border transition-colors ${
-                          ab.active
-                            ? 'bg-rose-950/70 border-rose-400 text-white'
-                            : 'bg-zinc-950 border-white/10 text-zinc-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold truncate">{ab.label}</span>
-                          <span className="text-[10px] font-mono tabular-nums text-cyan-300">
-                            {ab.energyCost} EN
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 mt-2 text-[11px] font-mono tabular-nums">
-                          <span className={ab.active ? 'text-rose-300 font-bold' : ab.cooldownSec > 0 ? 'text-amber-300' : 'text-emerald-400'}>
-                            {ab.active
-                              ? `ACTIVE ${ab.activeRemainingSec.toFixed(1)}s`
-                              : ab.cooldownSec > 0
-                              ? `CD ${ab.cooldownSec.toFixed(1)}s`
-                              : 'READY'}
-                          </span>
-                          <button
-                            onClick={() => onAction('trigger_voraxis_ability', 0, ab.id)}
-                            disabled={ab.active || ab.cooldownSec > 0}
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                              ab.active || ab.cooldownSec > 0
-                                ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
-                                : 'bg-rose-600 hover:bg-rose-500 text-white'
-                            }`}
-                          >
-                            TRIGGER
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Primordial Expanse 7-Zone Habitat Breakdown */}
-                <div className="p-4 rounded-lg bg-zinc-900 border border-white/10 space-y-2">
-                  <h4 className="font-display text-sm font-bold text-cyan-300">
-                    02. Expanded 3× Deep Lake &amp; The Primordial Expanse (7 Continuous Regions)
-                  </h4>
-                  <p className="text-xs text-zinc-300">
-                    Explore manually north from the 3× expanded Deep Lake through the illuminated Northern Rift Underwater Tunnel into The Primordial Expanse — continuous water, land, and 650m-wingspan aerial cavern flight space.
-                  </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-zinc-200 font-mono">
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">1. Enormous Underground Ocean (GLSL currents, Y = -175 to -410)</div>
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">2. Rocky Mountain Ridges &amp; Deep Glacial Valleys</div>
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">3. Vaulted Aerial Cavern Dome (Ceiling +480u, &gt;650m span)</div>
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">4. Ancient Underground Bioluminescent Forests (150 trees)</div>
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">5. Dual Geothermal Magma Chambers &amp; Thermal Updraft Vents</div>
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10">6. Submerged Rift Tunnel Caves &amp; Dive Beacons (Z -895..-1100)</div>
-                    <div className="p-2.5 rounded bg-zinc-950 border border-white/10 md:col-span-2">7. Voraxis Sanctuary Nesting Territory (X: -12, Y: -156, Z: -2060)</div>
-                  </div>
-                </div>
-              </div>
+              <VoraxisEcosystemDossier
+                telemetry={telemetry}
+                onAction={onAction}
+                onClose={onClose}
+              />
             )}
           </div>
         </div>

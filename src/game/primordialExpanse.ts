@@ -6,9 +6,17 @@ import {
   getPrimordialExpanseGroundY,
 } from './deepLakeExpansion';
 
+import {
+  buildPrimordialEcosystemVisuals,
+  type PrimordialEcosystemVisualRefs,
+} from './primordialEcosystemVisuals';
+import type { PrimordialEcosystemSim } from './primordialEcosystemSim';
+
 export interface PrimordialExpanseRefs {
   root: THREE.Group;
+  entranceRoot: THREE.Group;
   oceanSurface: THREE.Mesh;
+  ecosystemVisuals: PrimordialEcosystemVisualRefs;
   tunnelBeaconCount: number;
   forestTreeCount: number;
   geothermalVentCount: number;
@@ -16,7 +24,9 @@ export interface PrimordialExpanseRefs {
   update: (
     elapsed: number,
     cameraPos: THREE.Vector3,
-    secondaryObserverPos?: THREE.Vector3 | null
+    secondaryObserverPos?: THREE.Vector3 | null,
+    voraxisPos?: { x: number; y: number; z: number },
+    ecosystemSim?: PrimordialEcosystemSim
   ) => void;
   dispose: () => void;
 }
@@ -178,6 +188,83 @@ function mergePartGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometr
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   return merged;
+}
+
+/**
+ * High-contrast industrial steel signboard texture for the Primordial Rift Cave Entrance.
+ * Falls back cleanly to a 1x1 DataTexture when executed in headless Node unit tests.
+ */
+function createPortalSignTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const data = new Uint8Array([16, 48, 64, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#09111a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Hazard diagonal accent strips on edges
+    ctx.fillStyle = '#f59e0b';
+    for (let x = -40; x < 100; x += 28) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 14, 0);
+      ctx.lineTo(x - 10, canvas.height);
+      ctx.lineTo(x - 24, canvas.height);
+      ctx.closePath();
+      ctx.fill();
+
+      const rx = canvas.width - x;
+      ctx.beginPath();
+      ctx.moveTo(rx, 0);
+      ctx.lineTo(rx - 14, 0);
+      ctx.lineTo(rx + 10, canvas.height);
+      ctx.lineTo(rx + 24, canvas.height);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Center frame
+    ctx.fillStyle = '#07131e';
+    ctx.fillRect(72, 10, canvas.width - 144, canvas.height - 20);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(72, 10, canvas.width - 144, canvas.height - 20);
+
+    // Crisp illuminated lettering
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 54px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('VORAXIS ECOSYSTEM · CAVE TUNNEL', canvas.width / 2, 74);
+
+    ctx.fillStyle = '#fde68a';
+    ctx.font = 'bold 34px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('▼  PRIMORDIAL RIFT ENTRANCE — ENTER NORTH  ▼', canvas.width / 2, 134);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Helper computing the sculpted ceiling elevation of the Northern Rift Cave Tunnel
+ * (high open sea-cave arch above water Y=144 at the mouth, tapering smoothly into the dome portal Y=60).
+ */
+export function getRiftTunnelCeilingY(worldZ: number): number {
+  const t = THREE.MathUtils.clamp((-860 - worldZ) / 246, 0, 1);
+  // High vaulted opening from Z=-860..-920 so boats, swimmers, & Cobra helicopters fly/sail straight in
+  const smoothT = t * t * (3 - 2 * t);
+  return THREE.MathUtils.lerp(144, PRIMORDIAL_TUNNEL_BOUNDS.ceilingY + 4, smoothT);
 }
 
 /**
@@ -767,51 +854,54 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
   const tunnelGroup = new THREE.Group();
   tunnelGroup.name = 'PrimordialRiftTunnel';
 
-  // A. Continuous Watertight Sculpted Horseshoe Basalt Tube (Z = -868 .. -1105)
-  const zStations = 40;
-  const ringSegs = 28;
+  // A. Continuous Watertight Sculpted Horseshoe Cave Tube (Z = -858 .. -1106)
+  // High open arch (Y=144) at mouth so surface boats, swimmers, submarines & Cobra helicopters see straight inside!
+  const zStations = 44;
+  const ringSegs = 30;
   const tunPos: number[] = [];
   const tunUvs: number[] = [];
   const tunCol: number[] = [];
   const tunIdx: number[] = [];
   const tHalfW = PRIMORDIAL_TUNNEL_BOUNDS.halfWidth; // 58
 
-  const cTunBed = new THREE.Color(0x635747);
-  const cTunWall = new THREE.Color(0x28323e);
-  const cTunCrown = new THREE.Color(0x1b222c);
+  const cTunBed = new THREE.Color(0x6b5c49);
+  const cTunWall = new THREE.Color(0x2f3b49);
+  const cTunRim = new THREE.Color(0x3f4e5e);
+  const cTunCrown = new THREE.Color(0x1f2835);
   const cTunTmp = new THREE.Color();
 
   for (let iz = 0; iz <= zStations; iz++) {
     const t = iz / zStations;
-    const wz = THREE.MathUtils.lerp(-868, -1106, t);
+    const wz = THREE.MathUtils.lerp(-858, -1106, t);
     const floorY = THREE.MathUtils.lerp(-24, -298, t);
-    const ceilY = THREE.MathUtils.lerp(94, PRIMORDIAL_TUNNEL_BOUNDS.ceilingY, Math.min(1, t * 1.18));
+    const ceilY = getRiftTunnelCeilingY(wz);
     const midY = (floorY + ceilY) * 0.5;
     const halfH = (ceilY - floorY) * 0.5;
+    // Slight dramatic bell-mouth flare at the cave entrance
+    const mouthFlare = Math.pow(Math.max(0, 1 - t * 4.5), 2) * 10.0;
 
     for (let ir = 0; ir <= ringSegs; ir++) {
       const u = ir / ringSegs;
       const ang = u * Math.PI * 2; // 0 = east wall, PI/2 = ceiling, PI = west wall, 3PI/2 = riverbed
       const cosA = Math.cos(ang);
       const sinA = Math.sin(ang);
-      // Natural irregular horseshoe profile: slightly broader base, rugged rock displacement on walls
       const wallRough =
-        Math.sin(wz * 0.08 + ang * 4.0) * 2.2 +
-        Math.cos(wz * 0.19 - ang * 7.0) * 1.1;
-      const rx = cosA * (tHalfW + (Math.abs(cosA) > 0.35 ? wallRough : 0));
-      const ry = sinA * halfH + (sinA > 0 ? wallRough * 0.65 : Math.sin(rx * 0.14 + wz * 0.1) * 1.4);
+        Math.sin(wz * 0.08 + ang * 4.0) * 2.4 +
+        Math.cos(wz * 0.19 - ang * 7.0) * 1.3;
+      const rx = cosA * (tHalfW + mouthFlare + (Math.abs(cosA) > 0.3 ? wallRough : 0));
+      const ry = sinA * halfH + (sinA > 0 ? wallRough * 0.75 : Math.sin(rx * 0.14 + wz * 0.1) * 1.4);
 
       const wx = PRIMORDIAL_TUNNEL_BOUNDS.centerX + rx;
       const wy = midY + ry;
       tunPos.push(wx, wy, wz);
-      tunUvs.push(u * 2.0, t * 6.0);
+      tunUvs.push(u * 2.2, t * 7.0);
 
       if (sinA < -0.35) {
         cTunTmp.copy(cTunBed).lerp(cTunWall, THREE.MathUtils.clamp((sinA + 1.0) * 1.2, 0, 1));
       } else if (sinA > 0.55) {
-        cTunTmp.copy(cTunWall).lerp(cTunCrown, (sinA - 0.55) * 2.1);
+        cTunTmp.copy(cTunWall).lerp(cTunCrown, (sinA - 0.55) * 2.0);
       } else {
-        cTunTmp.copy(cTunWall);
+        cTunTmp.copy(cTunWall).lerp(cTunRim, mouthFlare * 0.08);
       }
       tunCol.push(cTunTmp.r, cTunTmp.g, cTunTmp.b);
     }
@@ -841,42 +931,65 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
     vertexColors: true,
     map: tunnelRockTex.map,
     normalMap: tunnelRockTex.normalMap,
-    normalScale: new THREE.Vector2(1.85, 1.85),
+    normalScale: new THREE.Vector2(1.9, 1.9),
     roughnessMap: tunnelRockTex.roughnessMap,
-    roughness: 0.88,
+    roughness: 0.86,
     metalness: 0.08,
+    side: THREE.DoubleSide,
   });
   const tunnelTubeMesh = new THREE.Mesh(tunnelTubeGeo, tunnelWallMat);
   tunnelTubeMesh.receiveShadow = true;
   tunnelGroup.add(tunnelTubeMesh);
   disposables.push(tunnelTubeGeo, tunnelWallMat);
 
-  // B. Visible Towering Rift Entrance Cliff Gatehouse & Buttresses at Z = -868 .. -908 (seen cleanly from Deep Lake!)
-  const cliffPillarGeo = new THREE.CylinderGeometry(16, 26, 152, 9);
-  const cliffLintelGeo = new THREE.BoxGeometry(156, 44, 42);
+  // Shared rock & emissive materials for cave entrance + interior tunnel details
   const portalCliffMat = new THREE.MeshStandardMaterial({
     color: 0x3b444f,
     map: rockTex.map,
     normalMap: rockTex.normalMap,
-    normalScale: new THREE.Vector2(2.0, 2.0),
+    normalScale: new THREE.Vector2(2.1, 2.1),
     roughnessMap: rockTex.roughnessMap,
     roughness: 0.9,
     metalness: 0.06,
   });
-  disposables.push(cliffPillarGeo, cliffLintelGeo, portalCliffMat);
+  const darkBasaltMat = new THREE.MeshStandardMaterial({
+    color: 0x202833,
+    map: rockTex.map,
+    normalMap: rockTex.normalMap,
+    normalScale: new THREE.Vector2(1.6, 1.6),
+    roughness: 0.9,
+    metalness: 0.08,
+  });
+  const crystalCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const crystalAmberMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const archGeo = new THREE.TorusGeometry(54, 6.2, 8, 22, Math.PI);
+  const beaconPylonGeo = new THREE.CylinderGeometry(0.42, 0.75, 5.2, 7);
+  const beaconGeo = new THREE.OctahedronGeometry(1.85, 0);
+  const beaconMat = crystalCyanMat;
+  const crystalStripGeo = new THREE.OctahedronGeometry(2.6, 0);
+  const tunStalGeo = new THREE.ConeGeometry(3.4, 15.0, 6);
+  tunStalGeo.rotateX(Math.PI);
+  disposables.push(
+    portalCliffMat,
+    darkBasaltMat,
+    crystalCyanMat,
+    crystalAmberMat,
+    archGeo,
+    beaconPylonGeo,
+    beaconGeo,
+    crystalStripGeo,
+    tunStalGeo
+  );
 
-  for (const side of [-1, 1]) {
-    const buttress = new THREE.Mesh(cliffPillarGeo, portalCliffMat);
-    buttress.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX + side * (tHalfW + 14), 48, -888);
-    buttress.rotation.set(0.06, side * 0.4, -side * 0.08);
-    tunnelGroup.add(buttress);
-  }
-  const northLintel = new THREE.Mesh(cliffLintelGeo, portalCliffMat);
-  northLintel.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 114, -892);
-  northLintel.rotation.x = 0.08;
-  tunnelGroup.add(northLintel);
-
-  // C. Sloped Subterranean Cascade Water Surface inside the Tunnel (Z = -905..-1080, Y = +98 -> -175)
+  // B. Sloped Subterranean Cascade Water Surface inside the Tunnel (Z = -905..-1080, Y = +98 -> -175)
   const cascadeGeo = new THREE.PlaneGeometry(tHalfW * 1.92, 178, 22, 48);
   cascadeGeo.rotateX(-Math.PI / 2);
   const cPos = cascadeGeo.attributes.position;
@@ -911,11 +1024,11 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
       void main() {
         float flow = fract(vUv.y * 7.0 - uTime * 1.25);
         float streak = sin(vUv.x * 36.0 + sin(vUv.y * 12.0 + uTime) * 1.6) * 0.5 + 0.5;
-        float foam = smoothstep(0.45, 0.92, streak * 0.65 + (1.0 - abs(flow - 0.5) * 2.0) * 0.55);
-        vec3 deepWater = vec3(0.04, 0.24, 0.42);
-        vec3 whiteWater = vec3(0.72, 0.92, 0.98);
-        vec3 col = mix(deepWater, whiteWater, foam * 0.65);
-        gl_FragColor = vec4(col, 0.64 + foam * 0.22);
+        float foam = smoothstep(0.42, 0.92, streak * 0.68 + (1.0 - abs(flow - 0.5) * 2.0) * 0.56);
+        vec3 deepWater = vec3(0.05, 0.28, 0.48);
+        vec3 whiteWater = vec3(0.76, 0.95, 1.0);
+        vec3 col = mix(deepWater, whiteWater, foam * 0.72);
+        gl_FragColor = vec4(col, 0.66 + foam * 0.24);
       }
     `,
   });
@@ -925,8 +1038,8 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
   tunnelGroup.add(cascadeMesh);
   disposables.push(cascadeGeo, cascadeMat);
 
-  // Halocline Portal Veil Curtain at Z = -905 marking the Deep Lake -> Rift Cascade transition
-  const veilGeo = new THREE.PlaneGeometry(tHalfW * 1.88, 122, 16, 20);
+  // Subtle Halocline Mist Veil Curtain at Z = -905 (kept translucent so you can see cleanly right down the tunnel!)
+  const veilGeo = new THREE.PlaneGeometry(tHalfW * 1.9, 138, 16, 20);
   const veilMat = new THREE.ShaderMaterial({
     uniforms: oceanUniforms,
     transparent: true,
@@ -941,50 +1054,51 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
       uniform float uTime;
       varying vec2 vUv;
       void main() {
-        float shimmer = sin(vUv.x * 28.0 + uTime * 2.2) * cos(vUv.y * 18.0 - uTime * 3.1) * 0.5 + 0.5;
-        float edgeX = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-        float edgeY = smoothstep(0.0, 0.18, vUv.y) * smoothstep(1.0, 0.78, vUv.y);
-        gl_FragColor = vec4(vec3(0.22, 0.76, 0.96), shimmer * edgeX * edgeY * 0.24);
+        float shimmer = sin(vUv.x * 26.0 + uTime * 2.0) * cos(vUv.y * 16.0 - uTime * 2.8) * 0.5 + 0.5;
+        float edgeRing = max(
+          smoothstep(0.28, 0.0, vUv.x) + smoothstep(0.72, 1.0, vUv.x),
+          smoothstep(0.24, 0.0, vUv.y) + smoothstep(0.76, 1.0, vUv.y)
+        );
+        float alpha = shimmer * (0.04 + edgeRing * 0.14);
+        gl_FragColor = vec4(vec3(0.22, 0.80, 0.98), clamp(alpha, 0.0, 0.16));
       }
     `,
   });
   const haloclineVeil = new THREE.Mesh(veilGeo, veilMat);
-  haloclineVeil.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 38, -905);
+  haloclineVeil.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 62, -905);
   haloclineVeil.renderOrder = 4;
   tunnelGroup.add(haloclineVeil);
   disposables.push(veilGeo, veilMat);
 
-  // D. Interior Sculpted Basalt Arch Ribs (6 tunnel ribs + 4 submerged Expanse Arches = 10 total arches!) & 12 Dive Beacons
-  const archGeo = new THREE.TorusGeometry(49, 6.2, 8, 20, Math.PI);
-  const archMat = new THREE.MeshStandardMaterial({
-    color: 0x202833,
-    map: rockTex.map,
-    normalMap: rockTex.normalMap,
-    normalScale: new THREE.Vector2(1.5, 1.5),
-    roughness: 0.9,
-  });
-  const beaconPylonGeo = new THREE.CylinderGeometry(0.42, 0.75, 5.2, 7);
-  const beaconGeo = new THREE.OctahedronGeometry(1.85, 0);
-  const beaconMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.9,
-  });
-  disposables.push(archGeo, archMat, beaconPylonGeo, beaconGeo, beaconMat);
-
+  // C. Interior Sculpted Basalt Arch Ribs (6 tunnel ribs + 4 submerged Expanse Arches = 10 total!), 12 Dive Beacons,
+  //    plus wall-mounted glowing crystal guides & overhead cave stalactites so the route reads cleanly!
   let archCount = 0;
   let beaconCount = 0;
   for (let i = 0; i < 6; i++) {
     const t = i / 5;
-    const az = THREE.MathUtils.lerp(-880, -1096, t);
+    const az = THREE.MathUtils.lerp(-874, -1096, t);
     const floorY = THREE.MathUtils.lerp(-24, -296, t);
-    const ceilY = THREE.MathUtils.lerp(92, PRIMORDIAL_TUNNEL_BOUNDS.ceilingY, Math.min(1, t * 1.18));
-    const arch = new THREE.Mesh(archGeo, archMat);
-    arch.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, ceilY - 46, az);
+    const ceilY = getRiftTunnelCeilingY(az);
+    const arch = new THREE.Mesh(archGeo, darkBasaltMat);
+    arch.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, ceilY - 52, az);
+    arch.scale.set(1.06, 1.0, 1.15);
     tunnelGroup.add(arch);
     archCount++;
 
+    // Upper ceiling stalactites (clear of flight/boat lane)
+    for (const sOff of [-30, 0, 30]) {
+      const stal = new THREE.Mesh(tunStalGeo, darkBasaltMat);
+      stal.position.set(
+        PRIMORDIAL_TUNNEL_BOUNDS.centerX + sOff + Math.sin(i * 2.1 + sOff) * 4,
+        ceilY - 4.5,
+        az + (sOff === 0 ? 10 : -8)
+      );
+      stal.scale.set(0.8 + (i % 2) * 0.25, 0.7 + ((i + Math.abs(sOff)) % 3) * 0.22, 0.8);
+      tunnelGroup.add(stal);
+    }
+
     for (const side of [-1, 1]) {
+      // Underwater dive beacons (exact count 12 preserved for tests)
       const bx = PRIMORDIAL_TUNNEL_BOUNDS.centerX + side * 38;
       const pylon = new THREE.Mesh(beaconPylonGeo, portalCliffMat);
       pylon.position.set(bx, floorY + 2.6, az);
@@ -992,17 +1106,30 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
       b.position.set(bx, floorY + 6.4, az);
       tunnelGroup.add(pylon, b);
       beaconCount++;
+
+      // Above-water / mid-wall glowing crystal clusters tracing the slope cleanly toward Primordial Ocean!
+      const guideY = getRiftTunnelWaterY(Math.min(-905, az)) + 9.0;
+      const crystal = new THREE.Mesh(
+        crystalStripGeo,
+        i % 2 === 0 ? crystalCyanMat : crystalAmberMat
+      );
+      crystal.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX + side * (tHalfW - 6.5), guideY, az);
+      crystal.scale.set(0.85, 1.85, 1.15);
+      crystal.rotation.z = side * 0.28;
+      tunnelGroup.add(crystal);
     }
   }
 
-  // Interior Rift Tunnel illumination (clearly reveals basalt tunnel walls & waterfall!)
-  const tunnelLightA = new THREE.PointLight(0x38bdf8, 3.6, 220, 1.15);
-  tunnelLightA.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 34, -895);
-  const tunnelLightB = new THREE.PointLight(0x0ea5e9, 3.8, 240, 1.15);
-  tunnelLightB.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, -88, -990);
-  const tunnelLightC = new THREE.PointLight(0x22d3ee, 4.2, 260, 1.15);
-  tunnelLightC.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, -152, -1088);
-  tunnelGroup.add(tunnelLightA, tunnelLightB, tunnelLightC);
+  // Interior Rift Tunnel illumination (4 balanced lights clearly reveal rock walls, stalactites & waterfall!)
+  const tunnelLightMouth = new THREE.PointLight(0x38bdf8, 5.2, 260, 1.05);
+  tunnelLightMouth.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 114, -876);
+  const tunnelLightA = new THREE.PointLight(0x38bdf8, 4.4, 240, 1.1);
+  tunnelLightA.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 54, -935);
+  const tunnelLightB = new THREE.PointLight(0x0ea5e9, 4.2, 250, 1.1);
+  tunnelLightB.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, -62, -1005);
+  const tunnelLightC = new THREE.PointLight(0x22d3ee, 4.6, 280, 1.08);
+  tunnelLightC.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, -148, -1088);
+  tunnelGroup.add(tunnelLightMouth, tunnelLightA, tunnelLightB, tunnelLightC);
 
   // Large sculpted underwater rock arches in the Primordial Underground Ocean (4 arches -> 10 total)
   for (const [ax, ay, az, rotY] of [
@@ -1011,7 +1138,7 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
     [-110, -282, -1840, 0.72],
     [130, -268, -1960, -0.58],
   ] as Array<[number, number, number, number]>) {
-    const caveArch = new THREE.Mesh(archGeo, archMat);
+    const caveArch = new THREE.Mesh(archGeo, darkBasaltMat);
     caveArch.position.set(ax, ay, az);
     caveArch.rotation.y = rotY;
     caveArch.scale.setScalar(1.38);
@@ -1019,6 +1146,200 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
     archCount++;
   }
   root.add(tunnelGroup);
+
+  // =========================================================================
+  // 6B. VISIBLE EXTERIOR CAVE MOUTH, GANTRY SIGN, BEACONS & CHANNEL BUOYS
+  //     Mounted directly on `scene` (`entranceRoot`) so it stays clearly visible
+  //     from Primary Dam (Z=-424) & all of Deep Lake even while heavy underground
+  //     dome geometry (`root`) remains culled until Z < -680!
+  // =========================================================================
+  const entranceRoot = new THREE.Group();
+  entranceRoot.name = 'PrimordialCaveEntranceRoot';
+
+  // 1) Sculpted Multi-Part Natural Basalt Cliff Arch framing a wide-open hollow cave mouth (Y=98..144)
+  const cliffArchGeo = new THREE.TorusGeometry(68, 17, 10, 24, Math.PI);
+  const cliffArch = new THREE.Mesh(cliffArchGeo, portalCliffMat);
+  cliffArch.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 94, -858);
+  cliffArch.scale.set(1.06, 0.84, 1.85);
+  cliffArch.receiveShadow = true;
+  entranceRoot.add(cliffArch);
+
+  const cliffArchBack = new THREE.Mesh(cliffArchGeo, darkBasaltMat);
+  cliffArchBack.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 91, -886);
+  cliffArchBack.scale.set(1.02, 0.82, 1.65);
+  entranceRoot.add(cliffArchBack);
+
+  // Rugged flanking basalt mountain spurs & craggy brow boulders (anchors cave seamlessly into shoreline)
+  const rockMassGeo = new THREE.DodecahedronGeometry(26, 1);
+  const spurSpecs: Array<[number, number, number, number, number, number, number]> = [
+    // West flank cliffs anchored deep beneath waterline (-28 -> +166)
+    [-92, 46, -860, 1.35, 2.55, 1.35, 0.3],
+    [-98, 118, -874, 1.45, 1.95, 1.55, -0.4],
+    [-74, 146, -882, 1.25, 1.05, 1.45, 0.7],
+    [-118, 92, -892, 1.5, 2.1, 1.6, 0.2],
+    // East flank cliffs
+    [72, 46, -860, 1.35, 2.55, 1.35, -0.3],
+    [78, 118, -874, 1.45, 1.95, 1.55, 0.5],
+    [54, 146, -882, 1.25, 1.05, 1.45, -0.6],
+    [98, 92, -892, 1.5, 2.1, 1.6, -0.2],
+    // Towering sculpted cave brow ridge above arch (never drops below Y=144 inside mouth!)
+    [-36, 166, -878, 1.45, 0.92, 1.5, 0.15],
+    [16, 166, -878, 1.45, 0.92, 1.5, -0.15],
+    [-10, 174, -894, 1.85, 0.85, 1.7, 0.45],
+  ];
+  for (const [rx, ry, rz, sx, sy, sz, rotY] of spurSpecs) {
+    const spur = new THREE.Mesh(rockMassGeo, portalCliffMat);
+    spur.position.set(rx, ry, rz);
+    spur.scale.set(sx, sy, sz);
+    spur.rotation.set(rotY * 0.3, rotY, -rotY * 0.2);
+    entranceRoot.add(spur);
+  }
+
+  // Hanging silhouette stalactites across the open cave mouth brow (high above water, dramatic read!)
+  const browStalGeo = new THREE.ConeGeometry(4.2, 20, 6);
+  browStalGeo.rotateX(Math.PI);
+  for (const [sx, sy, sz, sc] of [
+    [-46, 134, -854, 1.05],
+    [-28, 143, -852, 0.9],
+    [-10, 146, -851, 0.78],
+    [8, 143, -852, 0.92],
+    [26, 134, -854, 1.05],
+  ] as Array<[number, number, number, number]>) {
+    const bs = new THREE.Mesh(browStalGeo, darkBasaltMat);
+    bs.position.set(sx, sy, sz);
+    bs.scale.setScalar(sc);
+    entranceRoot.add(bs);
+  }
+
+  // 2) Short Hollow Interior Vestibule Sleeve (visible from Primary Dam Z=-424 even when `root` is culled!)
+  const vestGeo = new THREE.CylinderGeometry(58, 62, 68, 20, 1, true, 0, Math.PI * 2);
+  vestGeo.rotateX(Math.PI / 2);
+  const vestMat = new THREE.MeshStandardMaterial({
+    color: 0x162230,
+    map: rockTex.map,
+    normalMap: rockTex.normalMap,
+    roughness: 0.92,
+    metalness: 0.06,
+    side: THREE.BackSide,
+  });
+  const vestibule = new THREE.Mesh(vestGeo, vestMat);
+  vestibule.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 102, -892);
+  vestibule.scale.set(1.06, 0.78, 1.0);
+  entranceRoot.add(vestibule);
+
+  // Glowing cyan fissure strips curving around the outer cave mouth rim for unmistakable distance silhouette
+  const mouthRimGeo = new THREE.TorusGeometry(60, 1.15, 6, 30, Math.PI);
+  const mouthRim = new THREE.Mesh(mouthRimGeo, crystalCyanMat);
+  mouthRim.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 95, -844);
+  mouthRim.scale.set(1.05, 0.84, 1.0);
+  entranceRoot.add(mouthRim);
+
+  // 3) Overhead Industrial Steel Gantry & High-Contrast Illuminated Signboard
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.42,
+    metalness: 0.72,
+  });
+  const signTex = createPortalSignTexture();
+  const signMat = new THREE.MeshBasicMaterial({ map: signTex });
+  const signBackGeo = new THREE.BoxGeometry(74, 14.5, 1.6);
+  const signFaceGeo = new THREE.PlaneGeometry(72, 13.5);
+  const trussBeamGeo = new THREE.BoxGeometry(116, 2.2, 2.2);
+  const mastGeo = new THREE.CylinderGeometry(1.15, 1.85, 58, 8);
+  const lampHeadGeo = new THREE.SphereGeometry(2.8, 10, 8);
+  const beamConeGeo = new THREE.ConeGeometry(8, 34, 12, 1, true);
+  beamConeGeo.rotateX(Math.PI);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  const trussBeam = new THREE.Mesh(trussBeamGeo, steelMat);
+  trussBeam.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 138, -843);
+  entranceRoot.add(trussBeam);
+
+  const signBack = new THREE.Mesh(signBackGeo, steelMat);
+  signBack.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 142, -842.2);
+  const signFace = new THREE.Mesh(signFaceGeo, signMat);
+  signFace.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 142, -841.3);
+  entranceRoot.add(signBack, signFace);
+
+  // Twin flanking cave-entrance lighthouse beacon towers on the cliff shoulders
+  const towerBeaconMats: THREE.MeshBasicMaterial[] = [crystalAmberMat];
+  for (const side of [-1, 1]) {
+    const tx = PRIMORDIAL_TUNNEL_BOUNDS.centerX + side * 68;
+    const mast = new THREE.Mesh(mastGeo, steelMat);
+    mast.position.set(tx, 126, -844);
+    const lantern = new THREE.Mesh(lampHeadGeo, crystalAmberMat);
+    lantern.position.set(tx, 156, -844);
+    const halo = new THREE.Mesh(beamConeGeo, beamMat);
+    halo.position.set(tx, 139, -844);
+    entranceRoot.add(mast, lantern, halo);
+  }
+
+  // Soft mouth fill light visible from Deep Lake boats & swimmers so the cave interior glows warmly!
+  const mouthKeyLight = new THREE.PointLight(0x38bdf8, 6.0, 260, 1.0);
+  mouthKeyLight.position.set(PRIMORDIAL_TUNNEL_BOUNDS.centerX, 118, -846);
+  entranceRoot.add(mouthKeyLight);
+
+  // 4) 6 Twin Pairs of Floating Deep Lake Channel Marker Buoys (Z=-560..-844) guiding players straight into the cave mouth!
+  const buoyHullGeo = new THREE.CylinderGeometry(1.85, 2.35, 2.8, 10);
+  const buoyCageGeo = new THREE.CylinderGeometry(0.32, 0.9, 5.2, 6);
+  const buoyLampGeo = new THREE.OctahedronGeometry(1.15, 0);
+  const buoyHullMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    roughness: 0.45,
+    metalness: 0.25,
+  });
+  const buoyZs = [-560, -630, -700, -760, -810, -842];
+  for (let i = 0; i < buoyZs.length; i++) {
+    const bz = buoyZs[i];
+    const halfSpan = i >= 4 ? 26 : 22;
+    for (const side of [-1, 1]) {
+      const bx = PRIMORDIAL_TUNNEL_BOUNDS.centerX + side * halfSpan;
+      const buoyGroup = new THREE.Group();
+      buoyGroup.position.set(bx, 98.0, bz);
+      const hull = new THREE.Mesh(buoyHullGeo, buoyHullMat);
+      hull.position.y = 0.5;
+      const cage = new THREE.Mesh(buoyCageGeo, steelMat);
+      cage.position.y = 3.8;
+      const lamp = new THREE.Mesh(
+        buoyLampGeo,
+        side === -1 ? crystalAmberMat : crystalCyanMat
+      );
+      lamp.position.y = 6.9;
+      buoyGroup.add(hull, cage, lamp);
+      entranceRoot.add(buoyGroup);
+    }
+  }
+
+  scene.add(entranceRoot);
+  disposables.push(
+    cliffArchGeo,
+    rockMassGeo,
+    browStalGeo,
+    vestGeo,
+    vestMat,
+    mouthRimGeo,
+    steelMat,
+    signTex,
+    signMat,
+    signBackGeo,
+    signFaceGeo,
+    trussBeamGeo,
+    mastGeo,
+    lampHeadGeo,
+    beamConeGeo,
+    beamMat,
+    buoyHullGeo,
+    buoyCageGeo,
+    buoyLampGeo,
+    buoyHullMat
+  );
 
   // =========================================================================
   // 7. VORAXIS OBSIDIAN MEGALITH SANCTUARY & TECTONIC FISSURE RING (VORAXIS_NEST_POS)
@@ -1084,11 +1405,14 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
   forestEastGlow.position.set(365, -86, -1480);
   root.add(forestEastGlow);
 
+  const ecosystemVisuals = buildPrimordialEcosystemVisuals(root);
   scene.add(root);
 
   return {
     root,
+    entranceRoot,
     oceanSurface,
+    ecosystemVisuals,
     tunnelBeaconCount: beaconCount,
     forestTreeCount: treeCount,
     geothermalVentCount: ventCount,
@@ -1096,13 +1420,24 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
     update: (
       elapsed: number,
       cameraPos: THREE.Vector3,
-      secondaryObserverPos: THREE.Vector3 | null = null
+      secondaryObserverPos: THREE.Vector3 | null = null,
+      voraxisPos: { x: number; y: number; z: number } = VORAXIS_NEST_POS,
+      ecosystemSim?: PrimordialEcosystemSim
     ) => {
+      // Keep the monumental exterior cave entrance & buoy channel clearly visible from Primary Dam & Deep Lake!
+      const entranceVis =
+        cameraPos.z < -260 ||
+        (secondaryObserverPos !== null && secondaryObserverPos.z < -260);
+      entranceRoot.visible = entranceVis;
+      mouthKeyLight.visible = entranceVis && cameraPos.z > -1060;
+
       const camVis = cameraPos.z < -660;
       const pipVis = secondaryObserverPos !== null && secondaryObserverPos.z < -660;
       const visible = camVis || pipVis;
       root.visible = visible;
+      vestibule.visible = !visible;
       if (!visible) {
+        tunnelLightMouth.visible = false;
         tunnelLightA.visible = false;
         tunnelLightB.visible = false;
         tunnelLightC.visible = false;
@@ -1111,6 +1446,10 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
         forestWestGlow.visible = false;
         forestEastGlow.visible = false;
         for (let i = 0; i < geoLights.length; i++) geoLights[i].visible = false;
+        if (entranceVis) {
+          crystalCyanMat.opacity = 0.72 + Math.sin(elapsed * 2.4) * 0.22;
+          towerBeaconMats[0].opacity = 0.65 + Math.sin(elapsed * 3.1) * 0.28;
+        }
         return;
       }
 
@@ -1119,6 +1458,7 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
         : cameraPos.z;
       const inTunnel = activeZ >= -1180 || cameraPos.z >= -1180;
       const inDeepExpanse = activeZ < -980 || cameraPos.z < -980;
+      tunnelLightMouth.visible = inTunnel;
       tunnelLightA.visible = inTunnel;
       tunnelLightB.visible = inTunnel;
       tunnelLightC.visible = inTunnel;
@@ -1132,11 +1472,15 @@ export function buildPrimordialExpanse(scene: THREE.Scene): PrimordialExpanseRef
       oceanUniforms.uTime.value = elapsed;
       domeUniforms.uTime.value = elapsed;
       magmaUniforms.uTime.value = elapsed;
-      beaconMat.opacity = 0.65 + Math.sin(elapsed * 2.4) * 0.25;
+      crystalCyanMat.opacity = 0.72 + Math.sin(elapsed * 2.4) * 0.22;
+      towerBeaconMats[0].opacity = 0.65 + Math.sin(elapsed * 3.1) * 0.28;
       nestVeinMat.emissiveIntensity = 0.48 + Math.sin(elapsed * 1.7) * 0.22;
+      ecosystemVisuals.update(elapsed, cameraPos, voraxisPos, ecosystemSim);
     },
     dispose: () => {
+      ecosystemVisuals.dispose();
       root.parent?.remove(root);
+      entranceRoot.parent?.remove(entranceRoot);
       for (let i = 0; i < disposables.length; i++) {
         disposables[i].dispose();
       }

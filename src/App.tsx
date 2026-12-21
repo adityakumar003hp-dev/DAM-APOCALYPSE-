@@ -560,6 +560,8 @@ export default function App() {
       rainEnabled: true,
       timeOfDay: 'dusk',
       touchControlsMode: 'auto',
+      fpsTarget: constrained ? 60 : 240,
+      showFpsCounter: true,
     };
   });
 
@@ -855,6 +857,12 @@ export default function App() {
           onJump={() => engineRef.current?.triggerJump()}
           onToggleDive={() => engineRef.current?.toggleDive()}
           onVerticalControl={(dir, active) => engineRef.current?.setVerticalControl(dir, active)}
+          onSprintActive={(active) => engineRef.current?.setSprintActive(active)}
+          onToggleCrouch={() => engineRef.current?.toggleCrouch()}
+          onSwimBoostActive={(active) => engineRef.current?.setSwimBoostActive(active)}
+          onTurboActive={(active) => engineRef.current?.setTurboActive(active)}
+          onTriggerTurbo={() => engineRef.current?.triggerTurbo()}
+          onVehicleControl={(control, active) => engineRef.current?.setVehicleControl(control, active)}
           onPrimaryStart={() => engineRef.current?.triggerPrimaryAction(true)}
           onPrimaryEnd={() => engineRef.current?.triggerPrimaryAction(false)}
           onTouchMove={(x, y) => engineRef.current?.setTouchMove(x, y)}

@@ -629,6 +629,22 @@ export function buildFacilitiesAndFleet(
       grp.add(lamp, lens);
     }
 
+    const turboJetGeo = new THREE.ConeGeometry(0.62, 3.8, 12, 1, true);
+    turboJetGeo.rotateX(-Math.PI / 2);
+    const turboJetMat = new THREE.MeshBasicMaterial({
+      color: trimHex,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const turboJet = new THREE.Mesh(turboJetGeo, turboJetMat);
+    turboJet.position.set(0, 0, -6.1);
+    turboJet.visible = false;
+    grp.userData.turboJet = turboJet;
+    grp.userData.thrusterGlowMat = thrusterGlowMat;
+    grp.userData.baseTrimHex = trimHex;
+
     grp.add(
       hull,
       aftCone,
@@ -641,7 +657,8 @@ export function buildFacilitiesAndFleet(
       mastBeacon,
       shroud,
       finV,
-      finH
+      finH,
+      turboJet
     );
     scene.add(grp);
     dynamicObjects.push(grp);

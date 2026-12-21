@@ -71,6 +71,15 @@ interface GameHUDProps {
   onDismissCinematic: () => void;
   onSetSpillwayInspection: (mode: SpillwayInspectionMode) => void;
   onVerticalControl: (dir: 'up' | 'down', active: boolean) => void;
+  onSprintActive: (active: boolean) => void;
+  onToggleCrouch: () => void;
+  onSwimBoostActive: (active: boolean) => void;
+  onTurboActive: (active: boolean) => void;
+  onTriggerTurbo: () => void;
+  onVehicleControl: (
+    control: 'accelerate' | 'reverse' | 'left' | 'right' | 'ascend' | 'descend',
+    active: boolean
+  ) => void;
   onToggleVisionMode: () => void;
   onToggleVoraxisTracker: () => void;
   onTriggerManualDestruction: () => void;
@@ -163,6 +172,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onDismissCinematic,
   onSetSpillwayInspection,
   onVerticalControl,
+  onSprintActive,
+  onToggleCrouch,
+  onSwimBoostActive,
+  onTurboActive,
+  onTriggerTurbo,
+  onVehicleControl,
   onToggleVisionMode,
   onToggleVoraxisTracker,
   onTriggerManualDestruction,
@@ -593,7 +608,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
           <div className="mt-1 text-[11px] font-mono-num text-zinc-300/90 bg-black/55 px-2.5 py-0.5 rounded flex flex-wrap items-center justify-center gap-1.5">
             <span>{telemetry.locationName}</span>
-            <span>· {telemetry.fps} FPS</span>
+            {graphics.showFpsCounter !== false && (
+              <span
+                className={`font-bold ${
+                  telemetry.fps >= 120
+                    ? 'text-emerald-400'
+                    : telemetry.fps >= 55
+                    ? 'text-sky-300'
+                    : telemetry.fps >= 30
+                    ? 'text-amber-300'
+                    : 'text-rose-400'
+                }`}
+                title="Live FPS · Frame Time · 1% Low"
+              >
+                · {telemetry.fps} FPS ({telemetry.adaptivePerf.frameTimeMs.toFixed(1)}ms
+                {telemetry.perfStats?.onePctLowFps
+                  ? ` · 1%:${telemetry.perfStats.onePctLowFps}`
+                  : ''}
+                {' · '}
+                {graphics.fpsTarget === 'unlimited' ? 'UNL' : `${graphics.fpsTarget ?? 240}`})
+              </span>
+            )}
             <span>· {telemetry.grid.blackoutActive ? 'GRID BLACKOUT' : `${telemetry.grid.totalGenerationMw} MW`}</span>
             <span className={telemetry.weather.stormActive ? 'text-amber-300 font-bold' : 'text-sky-200'}>
               · {telemetry.weather.condition.toUpperCase()}
@@ -832,13 +867,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="pointer-events-auto mt-1.5 px-3 py-1.5 rounded bg-cyan-950/92 border border-cyan-400 flex flex-wrap items-center justify-center gap-2 text-xs font-bold text-cyan-200 max-w-2xl">
               <span>
                 {isCobraActive
-                  ? `${telemetry.helicopterOps.damLabel} · ALT ${telemetry.helicopterOps.altitudeM}m · WASD Fly · LMB ${telemetry.helicopterOps.weaponMode === 'rpg' ? 'Hydra RPG' : '20mm Gatling'} · RMB RPG · [Q] Swap · [O] Canopy · [R] Rearm`
+                  ? `${telemetry.helicopterOps.damLabel} · ALT ${telemetry.helicopterOps.altitudeM}m · WASD Fly · Shift/X Turbo · Space/C Alt · LMB ${telemetry.helicopterOps.weaponMode === 'rpg' ? 'Hydra RPG' : '20mm Gatling'} · RMB RPG · [Q] Swap · [O] Canopy`
                   : telemetry.activeVehicle === 'submarine_deep'
-                  ? 'DEEP LAKE BATHYSCAPHE · WASD Steer · Space/Up Ascend · Shift/C/Down Dive'
+                  ? 'DEEP LAKE BATHYSCAPHE · WASD Steer · Shift/X Turbo · Space Ascend · C/Down Dive'
                   : telemetry.activeVehicle === 'submarine_secondary'
-                  ? 'LITTORAL MICRO-SUB · WASD Steer · Space/Up Ascend · Shift/C/Down Dive'
+                  ? 'LITTORAL MICRO-SUB · WASD Steer · Shift/X Turbo · Space Ascend · C/Down Dive'
                   : telemetry.activeVehicle === 'submarine'
-                  ? 'PRIMARY CYBER-SUBMARINE · WASD Dive · Space/Up Ascend · Shift/C/Down Dive'
+                  ? 'PRIMARY CYBER-SUBMARINE · WASD Dive · Shift/X Turbo · Space Ascend · C/Down Dive'
                   : telemetry.activeVehicle === 'boat_deep_lake'
                   ? 'DEEP LAKE SPEED BOAT · W/S Throttle · A/D Steer · Shift Boost'
                   : telemetry.activeVehicle === 'boat_primary'
@@ -1441,8 +1476,202 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* DEPTH / ALTITUDE UP & DOWN CONTROLS (Swimming, 3-Zone Submarines, ROV, Helicopter) */}
-      {showVerticalPad && (
+      {/* LIVE SPEED, STAMINA & TURBO READOUT (Desktop & Mobile) */}
+      {!telemetry.downedInWater && telemetry.movement && (
+        <div
+          className={`pointer-events-none fixed z-20 flex flex-col gap-1.5 rounded-lg border border-slate-700/70 bg-slate-950/88 px-3 py-2 shadow-xl ${
+            showTouch ? 'bottom-36 left-4' : 'bottom-6 left-5'
+          } min-w-[168px]`}
+        >
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="font-mono-num text-xl font-black tracking-tight text-white">
+              {telemetry.movement.speedKmh}
+              <span className="ml-1 text-[10px] font-bold uppercase text-slate-400">km/h</span>
+            </span>
+            <span
+              className={`text-[10px] font-bold uppercase tracking-wider ${
+                telemetry.movement.turboActive
+                  ? 'text-amber-300'
+                  : telemetry.movement.isSprinting || telemetry.movement.isSwimBoosting
+                  ? 'text-cyan-300'
+                  : telemetry.movement.isCrouching
+                  ? 'text-slate-300'
+                  : 'text-emerald-300'
+              }`}
+            >
+              {telemetry.movement.mode.replace(/_/g, ' ')}
+            </span>
+          </div>
+
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className={`h-full transition-all duration-75 ${
+                telemetry.movement.turboActive
+                  ? 'bg-amber-400'
+                  : telemetry.movement.isSprinting || telemetry.movement.isSwimBoosting
+                  ? 'bg-cyan-400'
+                  : 'bg-emerald-400'
+              }`}
+              style={{ width: `${Math.min(100, Math.round(telemetry.movement.speedRatio * 100))}%` }}
+            />
+          </div>
+
+          {!telemetry.inVehicle && !telemetry.rov.piloting && (
+            <div className="flex items-center gap-2 text-[10px] text-slate-300">
+              <span className="w-11 font-bold uppercase tracking-wider text-slate-400">Stamina</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    telemetry.movement.staminaPct < 20 ? 'bg-rose-400' : 'bg-sky-400'
+                  }`}
+                  style={{ width: `${telemetry.movement.staminaPct}%` }}
+                />
+              </div>
+              <span className="w-7 text-right font-mono-num text-[10px] text-white">
+                {telemetry.movement.staminaPct}%
+              </span>
+            </div>
+          )}
+
+          {(isCobraActive || isSubmarineActive || telemetry.isSwimming) && (
+            <div className="flex items-center gap-2 text-[10px] text-slate-300">
+              <span className="w-11 font-bold uppercase tracking-wider text-amber-300">
+                {isCobraActive || isSubmarineActive ? 'Turbo' : 'Boost'}
+              </span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full transition-all duration-75 ${
+                    telemetry.movement.turboActive
+                      ? 'bg-amber-400'
+                      : telemetry.movement.turboReady
+                      ? 'bg-cyan-400'
+                      : 'bg-slate-500'
+                  }`}
+                  style={{ width: `${telemetry.movement.turboEnergyPct}%` }}
+                />
+              </div>
+              <span className="w-10 text-right font-mono-num text-[10px] text-white">
+                {telemetry.movement.turboActive
+                  ? `${telemetry.movement.turboTimeRemainingSec}s`
+                  : telemetry.movement.turboReady
+                  ? 'RDY'
+                  : `${telemetry.movement.turboCooldownRemainingSec}s`}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VEHICLE-SPECIFIC CONTROL CLUSTER (ONLY visible when piloting Helicopter or Submarine) */}
+      {(isCobraActive || isSubmarineActive) && !telemetry.downedInWater && (
+        <div
+          className={`pointer-events-auto fixed z-20 flex flex-col gap-2 rounded-xl border border-slate-700/80 bg-slate-950/90 p-2.5 shadow-2xl ${
+            showTouch ? 'bottom-6 right-4' : 'bottom-6 right-5'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-1 text-[10px] font-bold uppercase tracking-wider">
+            <span className={isCobraActive ? 'text-amber-300' : 'text-cyan-300'}>
+              {isCobraActive ? 'Helicopter Flight Controls' : 'Submarine Helm Controls'}
+            </span>
+            <span className="font-mono-num text-slate-400">{telemetry.movement?.turboKeyLabel ?? 'SHIFT / X'} Turbo</span>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); onVehicleControl('left', true); }}
+              onPointerUp={() => onVehicleControl('left', false)}
+              onPointerLeave={() => onVehicleControl('left', false)}
+              onPointerCancel={() => onVehicleControl('left', false)}
+              className="min-h-[44px] min-w-[52px] rounded-lg border border-slate-600 bg-slate-900 px-2 text-xs font-bold text-slate-100 active:bg-cyan-700 select-none cursor-pointer"
+            >
+              ◄ L
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); onVehicleControl('accelerate', true); }}
+              onPointerUp={() => onVehicleControl('accelerate', false)}
+              onPointerLeave={() => onVehicleControl('accelerate', false)}
+              onPointerCancel={() => onVehicleControl('accelerate', false)}
+              className="min-h-[44px] min-w-[60px] rounded-lg border border-emerald-500/70 bg-emerald-950/90 px-2 text-[11px] font-bold text-emerald-100 active:bg-emerald-600 select-none cursor-pointer"
+            >
+              {isCobraActive ? 'ACCEL' : 'THRUST'}
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); onVehicleControl('reverse', true); }}
+              onPointerUp={() => onVehicleControl('reverse', false)}
+              onPointerLeave={() => onVehicleControl('reverse', false)}
+              onPointerCancel={() => onVehicleControl('reverse', false)}
+              className="min-h-[44px] min-w-[60px] rounded-lg border border-slate-600 bg-slate-900 px-2 text-[11px] font-bold text-slate-100 active:bg-slate-600 select-none cursor-pointer"
+            >
+              {isCobraActive ? 'DECEL' : 'REV'}
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); onVehicleControl('right', true); }}
+              onPointerUp={() => onVehicleControl('right', false)}
+              onPointerLeave={() => onVehicleControl('right', false)}
+              onPointerCancel={() => onVehicleControl('right', false)}
+              className="min-h-[44px] min-w-[52px] rounded-lg border border-slate-600 bg-slate-900 px-2 text-xs font-bold text-slate-100 active:bg-cyan-700 select-none cursor-pointer"
+            >
+              R ►
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); onVehicleControl('ascend', true); }}
+              onPointerUp={() => onVehicleControl('ascend', false)}
+              onPointerLeave={() => onVehicleControl('ascend', false)}
+              onPointerCancel={() => onVehicleControl('ascend', false)}
+              className="min-h-[44px] rounded-lg border border-cyan-500/70 bg-cyan-950/90 px-2.5 text-[11px] font-bold text-cyan-100 active:bg-cyan-600 select-none cursor-pointer"
+            >
+              ▲ ASCEND
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); onVehicleControl('descend', true); }}
+              onPointerUp={() => onVehicleControl('descend', false)}
+              onPointerLeave={() => onVehicleControl('descend', false)}
+              onPointerCancel={() => onVehicleControl('descend', false)}
+              className="min-h-[44px] rounded-lg border border-slate-600 bg-slate-900 px-2.5 text-[11px] font-bold text-slate-100 active:bg-cyan-700 select-none cursor-pointer"
+            >
+              ▼ DESCEND
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onTriggerTurbo();
+                onTurboActive(true);
+              }}
+              onPointerUp={() => onTurboActive(false)}
+              onPointerLeave={() => onTurboActive(false)}
+              onPointerCancel={() => onTurboActive(false)}
+              className={`min-h-[44px] rounded-lg border px-2.5 text-[11px] font-black uppercase tracking-wider select-none cursor-pointer transition-colors ${
+                telemetry.movement?.turboActive
+                  ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg'
+                  : telemetry.movement?.turboReady
+                  ? isCobraActive
+                    ? 'border-amber-400/90 bg-amber-950/90 text-amber-100 hover:bg-amber-800'
+                    : 'border-cyan-300/90 bg-cyan-900/90 text-cyan-50 hover:bg-cyan-700'
+                  : 'border-slate-700 bg-slate-900/80 text-slate-500'
+              }`}
+            >
+              {telemetry.movement?.turboActive
+                ? `ACTIVE ${telemetry.movement.turboTimeRemainingSec}s`
+                : telemetry.movement?.turboReady
+                ? isCobraActive
+                  ? 'TURBO'
+                  : 'SUB TURBO'
+                : `${telemetry.movement?.turboCooldownRemainingSec ?? 0}s`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* DEPTH / ALTITUDE UP & DOWN CONTROLS (On-Foot Swimming/Diving & ROV only — Vehicles have full clusters above) */}
+      {showVerticalPad && !isCobraActive && !isSubmarineActive && (
         <div
           className={`pointer-events-auto fixed z-20 flex flex-col gap-1.5 ${
             showTouch ? 'bottom-28 right-5' : 'bottom-6 right-5'
@@ -1457,10 +1686,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             onPointerUp={() => onVerticalControl('up', false)}
             onPointerLeave={() => onVerticalControl('up', false)}
             onPointerCancel={() => onVerticalControl('up', false)}
-            className="px-3.5 py-2 rounded bg-cyan-950/90 hover:bg-cyan-800/95 active:bg-cyan-600 border border-cyan-400/80 text-xs font-display font-bold text-cyan-100 shadow-lg select-none cursor-pointer"
+            className="min-h-[44px] px-3.5 py-2 rounded bg-cyan-950/90 hover:bg-cyan-800/95 active:bg-cyan-600 border border-cyan-400/80 text-xs font-display font-bold text-cyan-100 shadow-lg select-none cursor-pointer"
             title="Ascend / Surface (Space)"
           >
-            ▲ UP <span className="text-[10px] text-cyan-300 font-mono-num ml-1">SPACE</span>
+            ▲ ASCEND <span className="text-[10px] text-cyan-300 font-mono-num ml-1">SPACE</span>
           </button>
           <button
             type="button"
@@ -1471,20 +1700,41 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             onPointerUp={() => onVerticalControl('down', false)}
             onPointerLeave={() => onVerticalControl('down', false)}
             onPointerCancel={() => onVerticalControl('down', false)}
-            className="px-3.5 py-2 rounded bg-slate-950/90 hover:bg-cyan-900/95 active:bg-cyan-700 border border-cyan-500/70 text-xs font-display font-bold text-cyan-100 shadow-lg select-none cursor-pointer"
-            title="Dive / Descend (Shift or C)"
+            className="min-h-[44px] px-3.5 py-2 rounded bg-slate-950/90 hover:bg-cyan-900/95 active:bg-cyan-700 border border-cyan-500/70 text-xs font-display font-bold text-cyan-100 shadow-lg select-none cursor-pointer"
+            title="Dive Down (C / Ctrl)"
           >
-            ▼ DOWN <span className="text-[10px] text-cyan-300 font-mono-num ml-1">SHIFT / C</span>
+            ▼ DIVE <span className="text-[10px] text-cyan-300 font-mono-num ml-1">C / CTRL</span>
           </button>
+          {telemetry.isSwimming && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onSwimBoostActive(true);
+              }}
+              onPointerUp={() => onSwimBoostActive(false)}
+              onPointerLeave={() => onSwimBoostActive(false)}
+              onPointerCancel={() => onSwimBoostActive(false)}
+              className={`min-h-[44px] px-3.5 py-2 rounded border text-xs font-display font-bold shadow-lg select-none cursor-pointer ${
+                telemetry.movement?.isSwimBoosting
+                  ? 'bg-amber-500 border-amber-200 text-slate-950'
+                  : 'bg-sky-950/90 border-sky-400/80 text-sky-100 hover:bg-sky-800'
+              }`}
+              title="Swim / Underwater Boost (Shift or X)"
+            >
+              {telemetry.movement?.isDiving ? 'UW BOOST' : 'SWIM BOOST'}{' '}
+              <span className="text-[10px] font-mono-num ml-1">SHIFT</span>
+            </button>
+          )}
         </div>
       )}
 
-      {/* MOBILE TOUCH CONTROLS (Virtual Stick + Shoot/Reload/Jump/Use) */}
+      {/* MOBILE TOUCH CONTROLS (Virtual Stick + Sprint/Crouch/Swim Boost/Shoot/Reload/Jump/Use) */}
       {showTouch && (
         <>
           {/* Left Virtual Thumbstick */}
           <div
-            className="pointer-events-auto fixed bottom-6 left-5 z-20 w-28 h-28 rounded-full bg-black/40 border-2 border-white/25 flex items-center justify-center"
+            className="pointer-events-auto fixed bottom-6 left-5 z-20 w-28 h-28 rounded-full bg-black/45 border-2 border-white/25 flex items-center justify-center touch-none"
             onTouchStart={(e) => {
               if (e.touches.length > 0) {
                 const r = e.currentTarget.getBoundingClientRect();
@@ -1519,69 +1769,156 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             />
           </div>
 
-          {/* Right Action Buttons */}
-          <div className="pointer-events-auto fixed bottom-6 right-5 z-20 flex items-end gap-3">
-            {telemetry.isSwimming && !telemetry.downedInWater && (
+          {/* Right Action Buttons (On-Foot & Swimming; Vehicles use their dedicated cluster above) */}
+          {!isCobraActive && !isSubmarineActive && (
+            <div className="pointer-events-auto fixed bottom-6 right-5 z-20 flex flex-wrap items-end justify-end gap-2.5 max-w-[320px]">
+              {!telemetry.inVehicle && !telemetry.isSwimming && !telemetry.rov.piloting && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onToggleCrouch}
+                    className={`w-14 h-14 rounded-full border-2 text-[10px] font-bold shadow-lg flex items-center justify-center select-none ${
+                      telemetry.movement?.isCrouching
+                        ? 'bg-amber-600/90 border-amber-200 text-white'
+                        : 'bg-slate-950/75 border-white/35 text-slate-100'
+                    }`}
+                  >
+                    {telemetry.movement?.isCrouching ? 'STAND' : 'CROUCH'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={telemetry.movement ? !telemetry.movement.canMove : false}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      onSprintActive(true);
+                    }}
+                    onPointerUp={() => onSprintActive(false)}
+                    onPointerLeave={() => onSprintActive(false)}
+                    onPointerCancel={() => onSprintActive(false)}
+                    className={`w-16 h-16 rounded-full border-2 text-[11px] font-black shadow-lg flex flex-col items-center justify-center select-none ${
+                      telemetry.movement?.isSprinting
+                        ? 'bg-cyan-500 border-white text-slate-950'
+                        : 'bg-slate-950/80 border-cyan-400/80 text-cyan-100'
+                    } disabled:opacity-40`}
+                  >
+                    <span>SPRINT</span>
+                    <span className="text-[9px] font-mono-num opacity-80">
+                      {telemetry.movement?.staminaPct ?? 100}%
+                    </span>
+                  </button>
+                </>
+              )}
+              {telemetry.isSwimming && !telemetry.downedInWater && (
+                <>
+                  <button
+                    type="button"
+                    onTouchStart={(e) => { e.preventDefault(); onToggleDive(); }}
+                    onClick={onToggleDive}
+                    className="w-16 h-16 rounded-full bg-cyan-900/90 border-2 border-cyan-200 text-[10px] font-black text-white shadow-lg flex items-center justify-center text-center leading-tight"
+                  >
+                    DIVE / SURF
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      onSwimBoostActive(true);
+                    }}
+                    onPointerUp={() => onSwimBoostActive(false)}
+                    onPointerLeave={() => onSwimBoostActive(false)}
+                    onPointerCancel={() => onSwimBoostActive(false)}
+                    className={`w-16 h-16 rounded-full border-2 text-[10px] font-black shadow-lg flex items-center justify-center text-center leading-tight select-none ${
+                      telemetry.movement?.isSwimBoosting
+                        ? 'bg-amber-400 border-white text-slate-950'
+                        : 'bg-sky-900/90 border-sky-300 text-sky-50'
+                    }`}
+                  >
+                    {telemetry.movement?.isDiving ? 'UW BOOST' : 'SWIM BOOST'}
+                  </button>
+                </>
+              )}
+              {isGun && (
+                <button
+                  onTouchStart={(e) => {
+                    e.preventDefault();
+                    onReload();
+                  }}
+                  onClick={onReload}
+                  className="w-14 h-14 rounded-full bg-black/55 border-2 border-white/35 text-xs font-bold text-white flex items-center justify-center"
+                >
+                  Reload
+                </button>
+              )}
+
               <button
-                onTouchStart={(e) => { e.preventDefault(); onToggleDive(); }}
-                onClick={onToggleDive}
-                className="w-16 h-16 rounded-full bg-cyan-800/85 border-2 border-cyan-200 text-xs font-black text-white shadow-lg flex items-center justify-center"
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  onPrimaryStart();
+                }}
+                onTouchEnd={(e) => {
+                  e.preventDefault();
+                  onPrimaryEnd();
+                }}
+                onMouseDown={onPrimaryStart}
+                onMouseUp={onPrimaryEnd}
+                className="w-16 h-16 rounded-full bg-black/60 border-2 border-white/45 text-xs font-bold text-white flex items-center justify-center"
               >
-                DIVE / SURFACE
+                {isGun ? 'Shoot' : 'Use'}
               </button>
-            )}
-            {isCobraActive && (
+
+              <button
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  onJump();
+                }}
+                onClick={onJump}
+                className="w-16 h-16 rounded-full bg-black/60 border-2 border-white/45 text-sm font-bold text-white flex items-center justify-center"
+              >
+                ▲
+              </button>
+            </div>
+          )}
+
+          {/* Cobra Helicopter Weapon Buttons on Touch (only inside a helicopter) */}
+          {isCobraActive && (
+            <div className="pointer-events-auto fixed bottom-44 right-4 z-20 flex items-center gap-2">
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
                   onHeliAction('rpg');
                 }}
                 onClick={() => onHeliAction('rpg')}
-                className="w-16 h-16 rounded-full bg-orange-700/85 border-2 border-orange-300 text-xs font-black text-white flex items-center justify-center"
+                className="min-h-[44px] rounded-lg bg-orange-700/90 border border-orange-300 px-3 text-[11px] font-black text-white shadow-lg"
               >
-                FIRE RPG
+                RPG
               </button>
-            )}
-            {(isGun || isCobraActive) && (
               <button
                 onTouchStart={(e) => {
                   e.preventDefault();
                   onReload();
                 }}
                 onClick={onReload}
-                className="w-14 h-14 rounded-full bg-black/55 border-2 border-white/35 text-xs font-bold text-white flex items-center justify-center"
+                className="min-h-[44px] rounded-lg bg-slate-900/90 border border-white/35 px-3 text-[11px] font-bold text-white shadow-lg"
               >
-                {isCobraActive ? 'Rearm' : 'Reload'}
+                REARM
               </button>
-            )}
-
-            <button
-              onTouchStart={(e) => {
-                e.preventDefault();
-                onPrimaryStart();
-              }}
-              onTouchEnd={(e) => {
-                e.preventDefault();
-                onPrimaryEnd();
-              }}
-              onMouseDown={onPrimaryStart}
-              onMouseUp={onPrimaryEnd}
-              className="w-16 h-16 rounded-full bg-black/60 border-2 border-white/45 text-xs font-bold text-white flex items-center justify-center"
-            >
-              {isCobraActive ? '20MM' : isGun ? 'Shoot' : 'Use'}
-            </button>
-
-            <button
-              onTouchStart={(e) => {
-                e.preventDefault();
-                onJump();
-              }}
-              onClick={onJump}
-              className="w-16 h-16 rounded-full bg-black/60 border-2 border-white/45 text-sm font-bold text-white flex items-center justify-center"
-            >
-              ▲
-            </button>
-          </div>
+              <button
+                onTouchStart={(e) => {
+                  e.preventDefault();
+                  onPrimaryStart();
+                }}
+                onTouchEnd={(e) => {
+                  e.preventDefault();
+                  onPrimaryEnd();
+                }}
+                onMouseDown={onPrimaryStart}
+                onMouseUp={onPrimaryEnd}
+                className="min-h-[44px] rounded-lg bg-amber-700/90 border border-amber-300 px-3 text-[11px] font-black text-white shadow-lg"
+              >
+                20MM
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>
