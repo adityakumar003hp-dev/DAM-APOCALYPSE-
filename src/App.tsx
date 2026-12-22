@@ -17,6 +17,29 @@ import { ShopModal } from './components/ShopModal';
 import { GraphicsModal } from './components/GraphicsModal';
 import { DamTabletModal } from './components/DamTabletModal';
 import { AppStage, MainMenuOverlay } from './components/MainMenuOverlay';
+import { Overview360Overlay } from './components/Overview360Overlay';
+import { MandatoryConfirmationOverlay, PrivacyPolicyOverlay } from './components/PrivacyAndConfirmOverlay';
+import { AuthOverlay } from './components/AuthOverlay';
+import { SmartOptimizerOverlay } from './components/SmartOptimizerOverlay';
+import { PlayerProfileModal } from './components/PlayerProfileModal';
+import { EcosystemSelectOverlay } from './components/EcosystemSelectOverlay';
+import { VehicleGarageOverlay } from './components/VehicleGarageOverlay';
+import { authClient, type AuthenticatedAccount } from './game/authClient';
+import {
+  checkHasValidSavedGame,
+  loadLocalOnboardingState,
+  saveLocalOnboardingState,
+  type LocalOnboardingState,
+} from './game/onboardingManager';
+import {
+  AppFlowState,
+  buildAccountSwitchReset,
+  flowStateToUiStage,
+  guardFlowTransition,
+  loadAccountPrefs,
+  saveAccountPrefs,
+  uiStageToFlowState,
+} from './game/appFlowStore';
 import { loadCareerProfile } from './game/careerStorage';
 import {
   OCEAN_HABITATS,
@@ -567,6 +590,15 @@ export default function App() {
 
   const [telemetry, setTelemetry] = useState<DamTelemetry>(INITIAL_TELEMETRY);
   const [appStage, setAppStage] = useState<AppStage>('intro');
+  const [onboarding, setOnboarding] = useState<LocalOnboardingState>(() => loadLocalOnboardingState());
+  const [authAccount, setAuthAccount] = useState<AuthenticatedAccount | null>(null);
+  const [authRestored, setAuthRestored] = useState<boolean>(false);
+  const [authExpiredBanner, setAuthExpiredBanner] = useState<string | null>(null);
+  const [selectedEcosystem, setSelectedEcosystem] = useState<'reservoirs' | 'deep_lake' | 'marine_ocean'>('reservoirs');
+  const [privacyReadonlyOpen, setPrivacyReadonlyOpen] = useState<boolean>(false);
+  const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
+  const [showOptimizerOverlay, setShowOptimizerOverlay] = useState<boolean>(false);
+  const [hasValidSave, setHasValidSave] = useState<boolean>(() => checkHasValidSavedGame());
   const [callsign, setCallsign] = useState<string>('Operator-01');
   const [mpClientRefState, setMpClientRefState] = useState<ReturnType<DamEngine['getMultiplayerClient']> | null>(null);
   const [joinErrorBanner, setJoinErrorBanner] = useState<string | null>(null);
@@ -577,12 +609,133 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [webglLost, setWebglLost] = useState<boolean>(false);
 
-  // Auto-advance initial 3D flyover intro -> Role Selection after 3.8s
+  const hydrateAccountState = (account: AuthenticatedAccount) => {
+    const localPrefs = loadAccountPrefs(account.id);
+    const serverPrefs = account.profile.preferences;
+    const resolvedOverlay = serverPrefs?.showOptimizerOverlay ?? localPrefs.showOptimizerOverlay;
+    const resolvedOptimizerMode = serverPrefs?.optimizerMode ?? localPrefs.optimizerMode;
+    const resolvedMuted = serverPrefs?.muted ?? localPrefs.muted;
+    const resolvedEco = account.profile.selectedEcosystem || localPrefs.selectedEcosystem;
+
+    setAuthAccount(account);
+    setAuthExpiredBanner(null);
+    setCallsign(account.profile.displayName || account.username);
+    setSelectedEcosystem(resolvedEco);
+    setShowOptimizerOverlay(Boolean(resolvedOverlay));
+    setMuted(Boolean(resolvedMuted));
+    setHasValidSave(Boolean(account.profile.saveSummary?.hasSavedGame));
+
+    engineRef.current?.setSmartOptimizerMode(resolvedOptimizerMode);
+    engineRef.current?.sound.setMuted(Boolean(resolvedMuted));
+    engineRef.current?.applyAccountProfile(account.profile);
+    saveAccountPrefs(account.id, {
+      optimizerMode: resolvedOptimizerMode,
+      showOptimizerOverlay: Boolean(resolvedOverlay),
+      selectedEcosystem: resolvedEco,
+      muted: Boolean(resolvedMuted),
+    });
+  };
+
+  const handleSessionExpired = (message?: string) => {
+    authClient.clearMemoryToken();
+    setAuthAccount(null);
+    setProfileModalOpen(false);
+    setHasValidSave(false);
+    setAuthExpiredBanner(message || 'Your session expired. Please sign in again.');
+    setAppStage('auth');
+  };
+
+  const syncProfilePatch = (patch: Parameters<typeof authClient.updateProfile>[0]) => {
+    if (!authAccount) return;
+    void authClient.updateProfile(patch).then((res) => {
+      if (res.expired) {
+        handleSessionExpired(res.error);
+        return;
+      }
+      if (res.ok && res.account) {
+        setAuthAccount(res.account);
+      }
+    });
+  };
+
+  const handleLogoutAndReset = () => {
+    if (authAccount && !authAccount.isGuest && engineRef.current && hasValidSave) {
+      void authClient
+        .updateProfile({ saveSummary: engineRef.current.exportAccountSaveSummary() })
+        .finally(() => {
+          void authClient.logout();
+        });
+    } else {
+      void authClient.logout();
+    }
+    const reset = buildAccountSwitchReset(false);
+    authClient.clearMemoryToken();
+    setAuthAccount(null);
+    setProfileModalOpen(false);
+    setHasValidSave(reset.resetHasValidSave);
+    setShowOptimizerOverlay(false);
+    setAuthExpiredBanner(null);
+    setAppStage(reset.nextStage);
+  };
+
+  // Restore any existing server-side HttpOnly session on boot (non-blocking)
+  useEffect(() => {
+    let active = true;
+    void authClient.restoreSession().then((res) => {
+      if (!active) return;
+      if (res.ok && res.account) {
+        hydrateAccountState(res.account);
+      } else if (res.expired) {
+        setAuthExpiredBanner(res.error || 'Your previous session expired. Please sign in again.');
+      }
+      setAuthRestored(true);
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Re-apply stored account preferences once WebGL engine initializes if session restored earlier
+  useEffect(() => {
+    if (authAccount && engineRef.current) {
+      engineRef.current.setSmartOptimizerMode(
+        authAccount.profile.preferences?.optimizerMode ?? 'full_auto'
+      );
+      engineRef.current.applyAccountProfile(authAccount.profile);
+    }
+  }, [authAccount?.id]);
+
+  // Persist last flow state per account
+  useEffect(() => {
+    if (!authAccount) return;
+    saveAccountPrefs(authAccount.id, { lastFlowState: uiStageToFlowState(appStage) });
+  }, [appStage, authAccount]);
+
+  const advanceAfterIntro = () => {
+    const decision = guardFlowTransition(AppFlowState.MAIN_MENU, {
+      onboarding,
+      isAuthenticated: Boolean(authAccount),
+      hasSelectedRole: Boolean(authAccount?.profile.onboardingCompleted),
+      sessionExpired: Boolean(authExpiredBanner && !authAccount),
+    });
+    setAppStage(flowStateToUiStage(decision.target) as AppStage);
+  };
+
+  // Auto-advance Startup Animation & Title Reveal (9.6s) -> next mandatory stage (never skips Overview/Privacy/Confirm/Auth)
   useEffect(() => {
     if (appStage !== 'intro') return;
-    const t = window.setTimeout(() => setAppStage('role_select'), 3800);
+    const t = window.setTimeout(() => {
+      if (!authRestored) {
+        // Wait gracefully on overview for new players without blocking startup
+        setAppStage(onboarding.overviewCompleted ? 'auth' : 'overview');
+        return;
+      }
+      advanceAfterIntro();
+    }, 9600);
     return () => window.clearTimeout(t);
-  }, [appStage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appStage, authRestored, authAccount, onboarding]);
 
   useEffect(() => {
     engineRef.current?.setPreviewStage(appStage);
@@ -660,6 +813,15 @@ export default function App() {
     const nextMuted = !muted;
     setMuted(nextMuted);
     engineRef.current?.sound.setMuted(nextMuted);
+    if (authAccount) {
+      saveAccountPrefs(authAccount.id, { muted: nextMuted });
+      syncProfilePatch({
+        preferences: {
+          ...authAccount.profile.preferences,
+          muted: nextMuted,
+        },
+      });
+    }
   };
 
   // Global Escape handler: cleanly exit active modal, CCTV feed, ROV, or fullscreen flyover
@@ -755,7 +917,7 @@ export default function App() {
         }}
         onSkipIntro={() => {
           engineRef.current?.sound.resume();
-          setAppStage('role_select');
+          advanceAfterIntro();
         }}
         onProceedToServerSelect={() => {
           engineRef.current?.sound.resume();
@@ -778,12 +940,19 @@ export default function App() {
         }}
         onSetStage={(nextStage) => setAppStage(nextStage)}
         onGraphicsChange={handleGraphicsChange}
-        onSelectRole={handleSelectTeam}
+        onSelectRole={(role, spawnDam) => {
+          handleSelectTeam(role, spawnDam);
+          syncProfilePatch({ selectedRole: role, selectedSpawnDam: spawnDam });
+        }}
         onSelectGameMode={(mode) => engineRef.current?.setGameMode(mode)}
         onStartSoloGame={() => {
           engineRef.current?.sound.resume();
           engineRef.current?.leaveMultiplayerServer();
           engineRef.current?.setMultiplayerMatchMode(false);
+          setHasValidSave(true);
+          if (authAccount && engineRef.current) {
+            syncProfilePatch({ saveSummary: engineRef.current.exportAccountSaveSummary() });
+          }
           setAppStage('playing');
         }}
         onServerJoined={(server, accessTicket) => {
@@ -798,9 +967,179 @@ export default function App() {
         onEnterMultiplayerMatch={() => {
           engineRef.current?.sound.resume();
           engineRef.current?.setMultiplayerMatchMode(true);
+          setHasValidSave(true);
           setAppStage('playing');
         }}
         onBackToMenu={() => setAppStage('menu')}
+        hasValidSave={hasValidSave}
+        onContinueSavedGame={() => {
+          if (!hasValidSave) return;
+          engineRef.current?.sound.resume();
+          engineRef.current?.leaveMultiplayerServer();
+          engineRef.current?.setMultiplayerMatchMode(false);
+          setAppStage('playing');
+        }}
+        onOpenEcosystemSelect={() => setAppStage('ecosystem_select')}
+        onOpenVehicleGarage={() => setAppStage('vehicle_garage')}
+        onOpenProfile={() => setProfileModalOpen(true)}
+        onOpenSettings={() => setGraphicsModalOpen(true)}
+        onOpenPrivacyReadonly={() => setPrivacyReadonlyOpen(true)}
+        onExitToWelcome={handleLogoutAndReset}
+        requireRoleConfirmation={Boolean(authAccount && !authAccount.profile.onboardingCompleted)}
+        onConfirmRoleSelection={() => {
+          syncProfilePatch({
+            selectedRole: telemetry.role,
+            selectedSpawnDam: telemetry.selectedSpawnDam,
+            onboardingCompleted: true,
+          });
+          setAppStage('menu');
+        }}
+      />
+
+      {appStage === 'overview' && (
+        <Overview360Overlay
+          onSelectTarget={(target) => engineRef.current?.setOverviewTarget(target)}
+          onOrbitDelta={(dy, dp, dz) => engineRef.current?.adjustOverviewOrbit(dy, dp, dz)}
+          onResetOrbit={() => engineRef.current?.resetOverviewOrbit()}
+          onComplete={() => {
+            const nextState: LocalOnboardingState = {
+              ...onboarding,
+              overviewCompleted: true,
+              overviewCompletedAt: new Date().toISOString(),
+            };
+            setOnboarding(nextState);
+            saveLocalOnboardingState(nextState);
+            setAppStage('privacy');
+          }}
+        />
+      )}
+
+      {appStage === 'privacy' && (
+        <PrivacyPolicyOverlay
+          mode="mandatory"
+          existingConsent={onboarding.privacyConsent}
+          onAccept={(record) => {
+            const nextState: LocalOnboardingState = {
+              ...onboarding,
+              privacyConsent: record,
+            };
+            setOnboarding(nextState);
+            saveLocalOnboardingState(nextState);
+            setAppStage('confirm');
+          }}
+        />
+      )}
+
+      {appStage === 'confirm' && onboarding.privacyConsent && (
+        <MandatoryConfirmationOverlay
+          privacyRecord={onboarding.privacyConsent}
+          initialCallsign={callsign}
+          onReviewPrivacy={() => setPrivacyReadonlyOpen(true)}
+          onConfirm={(record) => {
+            const nextState: LocalOnboardingState = {
+              ...onboarding,
+              confirmation: record,
+            };
+            setOnboarding(nextState);
+            saveLocalOnboardingState(nextState);
+            setCallsign(record.callsign);
+            engineRef.current?.setPlayerCallsign(record.callsign);
+            setAppStage('auth');
+          }}
+        />
+      )}
+
+      {appStage === 'auth' && (
+        <AuthOverlay
+          privacyConsent={onboarding.privacyConsent}
+          confirmation={onboarding.confirmation}
+          expiredBanner={authExpiredBanner}
+          onAuthenticated={(account) => {
+            hydrateAccountState(account);
+            setAppStage(account.profile.onboardingCompleted ? 'menu' : 'role_select');
+          }}
+        />
+      )}
+
+      {appStage === 'ecosystem_select' && (
+        <EcosystemSelectOverlay
+          selectedId={selectedEcosystem}
+          onPreviewTarget={(target) => engineRef.current?.setOverviewTarget(target)}
+          onSelectEcosystem={(id) => {
+            setSelectedEcosystem(id);
+            if (authAccount) {
+              saveAccountPrefs(authAccount.id, { selectedEcosystem: id });
+              syncProfilePatch({ selectedEcosystem: id });
+            }
+          }}
+          onLaunch={(id) => {
+            setSelectedEcosystem(id);
+            engineRef.current?.sound.resume();
+            engineRef.current?.leaveMultiplayerServer();
+            engineRef.current?.setMultiplayerMatchMode(false);
+            if (id === 'deep_lake' || id === 'marine_ocean') {
+              engineRef.current?.setGameMode('underwater_exploration');
+            }
+            setHasValidSave(true);
+            if (authAccount && engineRef.current) {
+              saveAccountPrefs(authAccount.id, { selectedEcosystem: id });
+              syncProfilePatch({
+                selectedEcosystem: id,
+                saveSummary: engineRef.current.exportAccountSaveSummary(),
+              });
+            }
+            setAppStage('playing');
+          }}
+          onBack={() => setAppStage('menu')}
+        />
+      )}
+
+      {appStage === 'vehicle_garage' && (
+        <VehicleGarageOverlay
+          onPreviewTarget={(target) => engineRef.current?.setOverviewTarget(target)}
+          onOrbitDelta={(dy, dp, dz) => engineRef.current?.adjustOverviewOrbit(dy, dp, dz)}
+          onBack={() => setAppStage('menu')}
+        />
+      )}
+
+      {privacyReadonlyOpen && (
+        <PrivacyPolicyOverlay
+          mode="readonly"
+          existingConsent={onboarding.privacyConsent}
+          onClose={() => setPrivacyReadonlyOpen(false)}
+        />
+      )}
+
+      <PlayerProfileModal
+        open={profileModalOpen}
+        account={authAccount}
+        selectedRole={telemetry.role}
+        points={telemetry.points}
+        onAccountUpdated={(nextAcc) => {
+          setAuthAccount(nextAcc);
+          setCallsign(nextAcc.profile.displayName || nextAcc.username);
+          engineRef.current?.setPlayerCallsign(nextAcc.profile.displayName || nextAcc.username);
+        }}
+        onOpenRoleSelect={() => setAppStage('role_select')}
+        onLogout={handleLogoutAndReset}
+        onClose={() => setProfileModalOpen(false)}
+      />
+
+      <SmartOptimizerOverlay
+        visible={showOptimizerOverlay}
+        snapshot={telemetry.smartOptimizer}
+        onHide={() => {
+          setShowOptimizerOverlay(false);
+          if (authAccount) {
+            saveAccountPrefs(authAccount.id, { showOptimizerOverlay: false });
+            syncProfilePatch({
+              preferences: {
+                ...authAccount.profile.preferences,
+                showOptimizerOverlay: false,
+              },
+            });
+          }
+        }}
       />
 
       {appStage === 'playing' && (
@@ -877,6 +1216,11 @@ export default function App() {
           onToggleVisionMode={() => engineRef.current?.toggleAquaticVisionMode()}
           onToggleVoraxisTracker={() => engineRef.current?.toggleVoraxisTracker()}
           onTriggerManualDestruction={() => engineRef.current?.triggerManualDestructionSequence()}
+          onVehicleSimAction={(action, payload) => engineRef.current?.triggerVehicleSimAction(action, payload)}
+          onSetVehicleOperatingLevel={(lvl) => engineRef.current?.setVehicleOperatingLevel(lvl)}
+          onUpdateVehicleInputSettings={(next) => engineRef.current?.updateVehicleInputSettings(next)}
+          onResetVehicleControls={() => engineRef.current?.resetVehicleControls()}
+          onUpdateMobileVehicleLayout={(next) => engineRef.current?.updateMobileVehicleLayout(next)}
         />
       )}
 
@@ -905,6 +1249,33 @@ export default function App() {
         renderResolution={telemetry.renderResolution}
         renderScale={telemetry.renderScale}
         perfStats={telemetry.perfStats}
+        smartOptimizer={telemetry.smartOptimizer}
+        showOptimizerOverlay={showOptimizerOverlay}
+        onToggleOptimizerOverlay={(show) => {
+          setShowOptimizerOverlay(show);
+          if (authAccount) {
+            saveAccountPrefs(authAccount.id, { showOptimizerOverlay: show });
+            syncProfilePatch({
+              preferences: {
+                ...authAccount.profile.preferences,
+                showOptimizerOverlay: show,
+              },
+            });
+          }
+        }}
+        onSetOptimizerMode={(mode) => {
+          engineRef.current?.setSmartOptimizerMode(mode);
+          if (authAccount) {
+            saveAccountPrefs(authAccount.id, { optimizerMode: mode });
+            syncProfilePatch({
+              preferences: {
+                ...authAccount.profile.preferences,
+                optimizerMode: mode,
+              },
+            });
+          }
+        }}
+        onOpenPrivacyPolicy={() => setPrivacyReadonlyOpen(true)}
         onChange={handleGraphicsChange}
         onClose={() => setGraphicsModalOpen(false)}
       />

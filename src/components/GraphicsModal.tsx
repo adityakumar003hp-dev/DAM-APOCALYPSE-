@@ -1,6 +1,7 @@
 import React from 'react';
 import { Monitor, Smartphone, Sparkles, X } from 'lucide-react';
 import { FpsTarget, GraphicsPreset, GraphicsSettings, PerfStatsTelemetry, TimeOfDay } from '../game/types';
+import type { SmartOptimizerMode, SmartOptimizerSnapshot } from '../game/smartOptimizer';
 
 const FPS_TARGET_OPTIONS: ReadonlyArray<{ value: FpsTarget; label: string }> = [
   { value: 60, label: '60' },
@@ -19,6 +20,11 @@ interface GraphicsModalProps {
   renderResolution: string;
   renderScale: number;
   perfStats?: PerfStatsTelemetry;
+  smartOptimizer?: SmartOptimizerSnapshot;
+  showOptimizerOverlay?: boolean;
+  onToggleOptimizerOverlay?: (show: boolean) => void;
+  onSetOptimizerMode?: (mode: SmartOptimizerMode) => void;
+  onOpenPrivacyPolicy?: () => void;
   onChange: (next: GraphicsSettings) => void;
   onClose: () => void;
 }
@@ -30,6 +36,11 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
   renderResolution,
   renderScale,
   perfStats,
+  smartOptimizer,
+  showOptimizerOverlay = false,
+  onToggleOptimizerOverlay,
+  onSetOptimizerMode,
+  onOpenPrivacyPolicy,
   onChange,
   onClose,
 }) => {
@@ -107,6 +118,69 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
         </div>
 
         <div className="space-y-4">
+          {/* DAM SMART OPTIMIZER (Default: FULL AUTO) */}
+          {smartOptimizer && (
+            <div className="rounded-lg bg-slate-900/90 border border-sky-400/30 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-display text-xs font-bold tracking-wide text-sky-300">
+                    DAM SMART OPTIMIZER ({smartOptimizer.mode === 'full_auto' ? 'FULL AUTO' : 'MANUAL'})
+                  </div>
+                  <div className="text-[11px] font-mono-num text-slate-300 mt-0.5">
+                    Profile: {smartOptimizer.profileLabel} · Status: {smartOptimizer.status} · Avg {smartOptimizer.averageFps} FPS
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSetOptimizerMode?.('full_auto')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                      smartOptimizer.mode === 'full_auto'
+                        ? 'bg-sky-400 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Full Auto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetOptimizerMode?.('manual_override')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                      smartOptimizer.mode === 'manual_override'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Manual
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={showOptimizerOverlay}
+                    onChange={(e) => onToggleOptimizerOverlay?.(e.target.checked)}
+                    className="accent-sky-400"
+                  />
+                  <span>Show Optional Performance Overlay</span>
+                </label>
+                {onOpenPrivacyPolicy && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenPrivacyPolicy();
+                    }}
+                    className="text-sky-300 hover:underline cursor-pointer"
+                  >
+                    Privacy Policy
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Master Realistic Mode Toggle */}
           <button
             onClick={toggleRealistic}

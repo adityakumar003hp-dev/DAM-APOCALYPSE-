@@ -221,36 +221,65 @@ export function animateCharacterRig(
   weaponState?: {
     recoil?: number;
     reloadProgress?: number;
+    reloadStyle?: 'mag_drop_bolt' | 'slide_rack' | 'drum_latch' | 'warhead_tube';
     barrelSpin?: number;
     muzzleFlash?: boolean;
+    inspectProgress?: number;
+    switchProgress?: number;
   },
   locomotionState?: {
     isSprinting?: boolean;
     isCrouching?: boolean;
     isDiving?: boolean;
     isSwimBoosting?: boolean;
+    hitReaction?: number;
+    hitReactionDir?: number;
   }
 ): void {
-  // Update weapon recoil, reload tilt, rotary spin, and muzzle flash cleanly
+  // Update weapon recoil, reload tilt, rotary spin, inspect, switch draw, and muzzle flash cleanly
   const recoil = weaponState?.recoil ?? 0;
   const reloadProg = weaponState?.reloadProgress ?? 0;
+  const reloadStyle = weaponState?.reloadStyle ?? 'mag_drop_bolt';
   const spin = weaponState?.barrelSpin ?? 0;
   const flash = Boolean(weaponState?.muzzleFlash);
+  const inspectProg = weaponState?.inspectProgress ?? 0;
+  const switchProg = weaponState?.switchProgress ?? 0;
   const isSprinting = Boolean(locomotionState?.isSprinting);
   const isCrouching = Boolean(locomotionState?.isCrouching);
   const isDiving = Boolean(locomotionState?.isDiving);
   const isSwimBoosting = Boolean(locomotionState?.isSwimBoosting);
+  const hitReact = Math.max(0, Math.min(1, locomotionState?.hitReaction ?? 0));
+  const hitDir = locomotionState?.hitReactionDir ?? 1;
 
-  rig.toolRecoilGroup.position.z = -recoil * 0.18;
-  rig.toolRecoilGroup.position.y = -Math.sin(reloadProg * Math.PI) * 0.16;
-  rig.toolRecoilGroup.rotation.x = -recoil * 0.22 + Math.sin(reloadProg * Math.PI) * 0.52;
-  rig.toolRecoilGroup.rotation.z = Math.sin(reloadProg * Math.PI) * 0.35;
+  const reloadSin = Math.sin(reloadProg * Math.PI);
+  const inspectSin = inspectProg > 0 ? Math.sin(inspectProg * Math.PI) : 0;
+  const drawDip = switchProg > 0 && switchProg < 1 ? (1 - switchProg) : 0;
+
+  const stylePitch =
+    reloadStyle === 'slide_rack' ? 0.36 : reloadStyle === 'drum_latch' ? 0.68 : reloadStyle === 'warhead_tube' ? 0.78 : 0.52;
+  const styleRoll =
+    reloadStyle === 'slide_rack' ? 0.22 : reloadStyle === 'drum_latch' ? -0.32 : reloadStyle === 'warhead_tube' ? 0.44 : 0.35;
+
+  rig.toolRecoilGroup.position.z = -recoil * (reloadStyle === 'warhead_tube' ? 0.26 : 0.18);
+  rig.toolRecoilGroup.position.y = -reloadSin * 0.16 - drawDip * 0.22 + inspectSin * 0.05;
+  rig.toolRecoilGroup.rotation.x =
+    -recoil * 0.22 + reloadSin * stylePitch - drawDip * 0.55 + inspectSin * 0.28;
+  rig.toolRecoilGroup.rotation.z =
+    reloadSin * styleRoll + inspectSin * 0.48 + hitReact * 0.18 * hitDir;
   if (spin > 0.01) {
     rig.minigunRotorGroup.rotation.z += dt * spin * 28.0;
   }
   rig.muzzleFlashMesh.visible = flash;
   if (flash) {
     rig.muzzleFlashMesh.rotation.z += dt * 45.0;
+  }
+
+  // Apply subtle upper-body stagger reaction when taking hits (never snaps or freezes)
+  if (hitReact > 0.02) {
+    rig.body.rotation.z = THREE.MathUtils.damp(rig.body.rotation.z, hitReact * 0.24 * hitDir, 18, dt);
+    rig.body.rotation.x = THREE.MathUtils.damp(rig.body.rotation.x, -hitReact * 0.28, 18, dt);
+  } else {
+    rig.body.rotation.z = THREE.MathUtils.damp(rig.body.rotation.z, 0, 10, dt);
   }
 
   if (isClimbingLadder) {

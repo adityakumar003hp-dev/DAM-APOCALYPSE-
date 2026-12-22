@@ -1,4 +1,6 @@
 import type { EcosystemTelemetrySnapshot } from './primordialEcosystemSim';
+import type { VehicleTelemetrySnapshot } from './vehicleTypes';
+import type { SmartOptimizerSnapshot } from './smartOptimizer';
 
 export type TeamRole =
   | 'engineer'
@@ -1296,8 +1298,14 @@ export interface DamTelemetry {
   points: number;
   health: number;
   maxHealth: number;
+  armor?: number;
+  maxArmor?: number;
   ammo: number;
   reserveAmmo: number;
+  hitFeedback?: CombatHitFeedbackTelemetry | null;
+  damageFlashSeq?: number;
+  damageFlashIntensity?: number;
+  startupPhase?: StartupPhaseTelemetry;
   role: TeamRole;
   selectedSpawnDam: DamSpawnTarget;
   equippedTool: ToolId;
@@ -1392,6 +1400,8 @@ export interface DamTelemetry {
   ecosystem?: EcosystemTelemetrySnapshot;
   visionMode: VisionModeTelemetry;
   movement?: MovementTelemetry;
+  vehicleSim?: VehicleTelemetrySnapshot | null;
+  smartOptimizer?: SmartOptimizerSnapshot;
   creatureStatusEffect?: {
     effect: string;
     label: string;
@@ -1588,9 +1598,34 @@ export interface VisionModeTelemetry {
 export interface WeaponAnimationTelemetry {
   reloading: boolean;
   reloadProgressPct: number;
+  reloadPhase?: 'ready' | 'mag_out' | 'mag_insert' | 'bolt_rack';
+  isEmptyReload?: boolean;
+  inspecting?: boolean;
+  inspectProgressPct?: number;
+  switching?: boolean;
+  drawProgressPct?: number;
   spinRatio: number;
   caliberLabel: string;
+  ammoCategory?: 'ball_556' | 'pistol_9mm' | 'heavy_762' | 'rocket_he';
+  ammoLabel?: string;
   chamberReady: boolean;
+  cameraPerspective?: 'first_person' | 'third_person' | 'overview' | 'cinematic';
+  feedbackIntensity?: 'subtle' | 'standard' | 'cinematic';
+}
+
+export interface CombatHitFeedbackTelemetry {
+  kind: 'normal' | 'armor' | 'armor_break' | 'kill';
+  seq: number;
+  damage: number;
+  material?: string;
+}
+
+export interface StartupPhaseTelemetry {
+  stage: 'title_reveal' | 'aerial_flyover' | 'dam_tour' | 'final_transition' | 'complete';
+  elapsedSec: number;
+  totalSec: number;
+  progressPct: number;
+  label: string;
 }
 
 export interface GraphicsSettings {

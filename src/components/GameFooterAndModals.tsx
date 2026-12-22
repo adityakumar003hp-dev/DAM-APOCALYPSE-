@@ -17,10 +17,12 @@ import { VIBE_MATCHED_GAMES } from './MoreLikeThisSection';
 export type FooterModalTab = 'about' | 'guide' | 'html_sitemap' | null;
 
 interface GameFooterAndModalsProps {
-  onOpenMultiplayer: () => void;
-  onPlaySolo: () => void;
-  onOpenRoleSelect: () => void;
-  onOpenSubModal: (tab: 'credits' | 'licenses' | 'vip') => void;
+  variant?: 'menu' | 'hud';
+  onOpenMultiplayer?: () => void;
+  onPlaySolo?: () => void;
+  onOpenRoleSelect?: () => void;
+  onOpenSubModal?: (tab: 'credits' | 'licenses' | 'vip') => void;
+  onBeforeOpenModal?: () => void;
 }
 
 interface FaqEntry {
@@ -63,13 +65,20 @@ const SURVIVAL_FAQS: ReadonlyArray<FaqEntry> = [
 ];
 
 export const GameFooterAndModals: React.FC<GameFooterAndModalsProps> = ({
+  variant = 'menu',
   onOpenMultiplayer,
   onPlaySolo,
   onOpenRoleSelect,
   onOpenSubModal,
+  onBeforeOpenModal,
 }) => {
   const [activeModal, setActiveModal] = useState<FooterModalTab>(null);
   const [openFaqId, setOpenFaqId] = useState<string>(SURVIVAL_FAQS[0].id);
+
+  const openModal = (tab: Exclude<FooterModalTab, null>) => {
+    onBeforeOpenModal?.();
+    setActiveModal(tab);
+  };
 
   useEffect(() => {
     if (!activeModal) return;
@@ -85,55 +94,109 @@ export const GameFooterAndModals: React.FC<GameFooterAndModalsProps> = ({
 
   return (
     <>
-      <footer className="w-full max-w-5xl mx-auto mt-10 pt-7 border-t border-white/10 text-center">
-        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5">
-          <span className="inline-flex items-center gap-1.5 font-mono-num text-xs font-bold tracking-[0.14em] text-amber-400 uppercase">
-            <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
-            <span>OWNER-ADITYA, MADE IN INDIA</span>
-          </span>
-          <span className="text-xs text-slate-400">
-            Three.js WebGL Survival Engine
-          </span>
-        </div>
-
-        <nav
-          aria-label="Game information and sitemaps"
-          className="mt-3 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-xs sm:text-[13px] text-slate-400"
+      {variant === 'hud' ? (
+        <footer
+          aria-label="Game owner tag and sitemaps"
+          className="pointer-events-auto w-full max-w-3xl mx-auto px-3 py-1 rounded-md bg-zinc-950/75 border border-white/10 text-center"
         >
-          <button
-            type="button"
-            onClick={() => setActiveModal('about')}
-            className="hover:text-white hover:underline underline-offset-4 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 leading-tight">
+            <span className="inline-flex items-center gap-1 font-mono-num text-[10px] font-bold tracking-[0.14em] text-amber-400 uppercase whitespace-nowrap">
+              <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" aria-hidden="true" />
+              <span>OWNER-ADITYA, MADE IN INDIA</span>
+            </span>
+            <span className="text-[10px] text-slate-400 whitespace-nowrap">
+              Three.js WebGL Survival Engine
+            </span>
+          </div>
+          <nav
+            aria-label="In-game information and sitemaps"
+            className="mt-0.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400 leading-tight"
           >
-            About the Game
-          </button>
-          <span className="text-slate-600 select-none" aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={() => setActiveModal('guide')}
-            className="hover:text-white hover:underline underline-offset-4 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
+            <button
+              type="button"
+              onClick={() => openModal('about')}
+              className="hover:text-white hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              About the Game
+            </button>
+            <span className="text-slate-600 select-none" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => openModal('guide')}
+              className="hover:text-white hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Survival Guide &amp; FAQ
+            </button>
+            <span className="text-slate-600 select-none" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => openModal('html_sitemap')}
+              className="hover:text-white hover:underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              HTML Sitemap
+            </button>
+            <span className="text-slate-600 select-none" aria-hidden="true">·</span>
+            <a
+              href="/sitemap.xml"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white hover:underline underline-offset-2 transition-colors whitespace-nowrap"
+            >
+              XML Sitemap
+            </a>
+          </nav>
+        </footer>
+      ) : (
+        <footer className="w-full max-w-5xl mx-auto mt-10 pt-7 border-t border-white/10 text-center">
+          <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5">
+            <span className="inline-flex items-center gap-1.5 font-mono-num text-xs font-bold tracking-[0.14em] text-amber-400 uppercase">
+              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+              <span>OWNER-ADITYA, MADE IN INDIA</span>
+            </span>
+            <span className="text-xs text-slate-400">
+              Three.js WebGL Survival Engine
+            </span>
+          </div>
+
+          <nav
+            aria-label="Game information and sitemaps"
+            className="mt-3 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-xs sm:text-[13px] text-slate-400"
           >
-            Survival Guide &amp; FAQ
-          </button>
-          <span className="text-slate-600 select-none" aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={() => setActiveModal('html_sitemap')}
-            className="hover:text-white hover:underline underline-offset-4 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
-          >
-            HTML Sitemap
-          </button>
-          <span className="text-slate-600 select-none" aria-hidden="true">·</span>
-          <a
-            href="/sitemap.xml"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
-          >
-            XML Sitemap
-          </a>
-        </nav>
-      </footer>
+            <button
+              type="button"
+              onClick={() => openModal('about')}
+              className="hover:text-white hover:underline underline-offset-4 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
+            >
+              About the Game
+            </button>
+            <span className="text-slate-600 select-none" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => openModal('guide')}
+              className="hover:text-white hover:underline underline-offset-4 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
+            >
+              Survival Guide &amp; FAQ
+            </button>
+            <span className="text-slate-600 select-none" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => openModal('html_sitemap')}
+              className="hover:text-white hover:underline underline-offset-4 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
+            >
+              HTML Sitemap
+            </button>
+            <span className="text-slate-600 select-none" aria-hidden="true">·</span>
+            <a
+              href="/sitemap.xml"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded px-1 py-0.5"
+            >
+              XML Sitemap
+            </a>
+          </nav>
+        </footer>
+      )}
 
       {activeModal && (
         <div
@@ -269,66 +332,76 @@ export const GameFooterAndModals: React.FC<GameFooterAndModalsProps> = ({
                     <span>Primary Operations &amp; Lobby</span>
                   </h4>
                   <ul className="space-y-1.5 text-xs sm:text-sm text-zinc-300">
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveModal(null);
-                          onOpenMultiplayer();
-                        }}
-                        className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
-                      >
-                        14-Player Multiplayer &amp; Server Browser
-                      </button>
-                    </li>
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveModal(null);
-                          onPlaySolo();
-                        }}
-                        className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
-                      >
-                        Solo Operation &amp; 8 Disaster Modes
-                      </button>
-                    </li>
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveModal(null);
-                          onOpenRoleSelect();
-                        }}
-                        className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
-                      >
-                        Role Selection (MOD FRACTION · Dam 1 &amp; Dam 2)
-                      </button>
-                    </li>
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveModal(null);
-                          onOpenSubModal('credits');
-                        }}
-                        className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
-                      >
-                        Game Credits &amp; Architecture
-                      </button>
-                    </li>
-                    <li>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveModal(null);
-                          onOpenSubModal('licenses');
-                        }}
-                        className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
-                      >
-                        Engine &amp; Third-Party Licenses
-                      </button>
-                    </li>
+                    {onOpenMultiplayer && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onOpenMultiplayer();
+                          }}
+                          className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
+                        >
+                          14-Player Multiplayer &amp; Server Browser
+                        </button>
+                      </li>
+                    )}
+                    {onPlaySolo && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onPlaySolo();
+                          }}
+                          className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
+                        >
+                          Solo Operation &amp; 8 Disaster Modes
+                        </button>
+                      </li>
+                    )}
+                    {onOpenRoleSelect && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onOpenRoleSelect();
+                          }}
+                          className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
+                        >
+                          Role Selection (MOD FRACTION · Dam 1 &amp; Dam 2)
+                        </button>
+                      </li>
+                    )}
+                    {onOpenSubModal && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onOpenSubModal('credits');
+                          }}
+                          className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
+                        >
+                          Game Credits &amp; Architecture
+                        </button>
+                      </li>
+                    )}
+                    {onOpenSubModal && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            onOpenSubModal('licenses');
+                          }}
+                          className="hover:text-white hover:underline underline-offset-4 cursor-pointer text-left"
+                        >
+                          Engine &amp; Third-Party Licenses
+                        </button>
+                      </li>
+                    )}
                   </ul>
                 </div>
 

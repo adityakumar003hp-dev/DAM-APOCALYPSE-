@@ -8,6 +8,7 @@ import {
   sanitizeServerId,
   type GameServerInstance,
 } from './src/game/serverRegistry.ts';
+import { DamAuthStore } from './server/authStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,7 +16,69 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const registry = new AuthoritativeServerRegistry(true);
+const authStore = new DamAuthStore({ persistToDisk: true });
 const lobbyWatchers = new Set<WebSocket>();
+
+const AUTH_COOKIE_NAME = 'dd2_session';
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  const parts = header.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const idx = parts[i].indexOf('=');
+    if (idx <= 0) continue;
+    const key = parts[i].slice(0, idx).trim();
+    const val = parts[i].slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function extractAuthToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[AUTH_COOKIE_NAME] || null;
+}
+
+function setSessionCookie(res: express.Response, token: string, expiresAtIso: string): void {
+  const maxAgeSec = Math.max(60, Math.floor((Date.parse(expiresAtIso) - Date.now()) / 1000));
+  res.setHeader(
+    'Set-Cookie',
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSec}`
+  );
+}
+
+function clearSessionCookie(res: express.Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${AUTH_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+  );
+}
+
+function isTrustedAuthRequest(req: express.Request): boolean {
+  if (req.headers['x-requested-with'] === 'DamDisaster2Client') return true;
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  // Requests without cookies (e.g. non-browser API tests) are permitted if Bearer token is used
+  return !req.headers.cookie;
+}
 
 function broadcastToRoom(
   srv: GameServerInstance,
@@ -157,6 +220,159 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json(result);
+  });
+
+  // =========================================================
+  // AUTHENTICATION & ISOLATED PLAYER PROFILE ROUTES
+  // =========================================================
+  app.get('/api/auth/session', (req, res) => {
+    const token = extractAuthToken(req);
+    const account = authStore.getAccountByToken(token);
+    if (!account) {
+      res.status(401).json({ ok: false, error: 'No active session.' });
+      return;
+    }
+    res.json({ ok: true, account });
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const result = authStore.register(req.body || {});
+    if (!result.ok || !result.account || !result.token || !result.expiresAt) {
+      res.status(400).json({ ok: false, error: result.error || 'Registration failed.' });
+      return;
+    }
+    setSessionCookie(res, result.token, result.expiresAt);
+    res.status(201).json({
+      ok: true,
+      account: result.account,
+      token: result.token,
+      expiresAt: result.expiresAt,
+      recoveryCode: result.recoveryCode,
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const result = authStore.login(req.body || {});
+    if (!result.ok || !result.account || !result.token || !result.expiresAt) {
+      res.status(401).json({ ok: false, error: result.error || 'Invalid credentials.' });
+      return;
+    }
+    setSessionCookie(res, result.token, result.expiresAt);
+    res.json({
+      ok: true,
+      account: result.account,
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
+  });
+
+  app.post('/api/auth/guest', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const result = authStore.createGuestSession(req.body || {});
+    setSessionCookie(res, result.token, result.expiresAt);
+    res.status(201).json({
+      ok: true,
+      account: result.account,
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
+  });
+
+  app.post('/api/auth/upgrade-guest', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const token = extractAuthToken(req);
+    if (!token) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const result = authStore.upgradeGuest(token, req.body || {});
+    if (!result.ok || !result.account || !result.token || !result.expiresAt) {
+      res.status(400).json({ ok: false, error: result.error || 'Guest upgrade failed.' });
+      return;
+    }
+    setSessionCookie(res, result.token, result.expiresAt);
+    res.json({
+      ok: true,
+      account: result.account,
+      token: result.token,
+      expiresAt: result.expiresAt,
+      recoveryCode: result.recoveryCode,
+    });
+  });
+
+  app.post('/api/auth/recover/reset', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const result = authStore.resetPasswordWithRecoveryCode(req.body || {});
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error || 'Password reset failed.' });
+      return;
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true, newRecoveryCode: result.newRecoveryCode });
+  });
+
+  app.post('/api/auth/recovery-code/regenerate', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const token = extractAuthToken(req);
+    if (!token) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const result = authStore.regenerateRecoveryCode(token);
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error || 'Failed to rotate recovery code.' });
+      return;
+    }
+    res.json({ ok: true, recoveryCode: result.recoveryCode });
+  });
+
+  app.put('/api/auth/profile', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const token = extractAuthToken(req);
+    if (!token) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const result = authStore.updateProfile(token, req.body || {});
+    if (!result.ok || !result.account) {
+      res.status(401).json({ ok: false, error: result.error || 'Unable to update profile.' });
+      return;
+    }
+    res.json({ ok: true, account: result.account });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isTrustedAuthRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Untrusted request origin.' });
+      return;
+    }
+    const token = extractAuthToken(req);
+    authStore.revokeSession(token);
+    clearSessionCookie(res);
+    res.json({ ok: true });
   });
 
   const server = http.createServer(app);

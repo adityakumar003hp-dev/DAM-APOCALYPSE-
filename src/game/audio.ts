@@ -12,6 +12,9 @@ export class SoundEngine {
   private muted = false;
   private initialized = false;
   private lastAlarmTime = 0;
+  private lastImpactSoundAt = 0;
+  private lastShellSoundAt = 0;
+  private lastHitMarkerAt = 0;
 
   public init(): void {
     if (this.initialized || typeof window === 'undefined') return;
@@ -147,23 +150,226 @@ export class SoundEngine {
     }
   }
 
-  public playGunshot(heavy = false): void {
+  public playGunshot(heavy = false, weaponId?: 'm4a1' | 'pistol' | 'minigun' | 'rpg'): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
 
+    const cfg =
+      weaponId === 'rpg'
+        ? { f0: 96, f1: 24, crack: 860, dur: 0.26, vol: 0.4, wave: 'sawtooth' as OscillatorType }
+        : weaponId === 'minigun'
+        ? { f0: 148, f1: 34, crack: 1650, dur: 0.095, vol: 0.3, wave: 'sawtooth' as OscillatorType }
+        : weaponId === 'pistol'
+        ? { f0: 260, f1: 68, crack: 2700, dur: 0.08, vol: 0.2, wave: 'triangle' as OscillatorType }
+        : weaponId === 'm4a1'
+        ? { f0: 195, f1: 42, crack: 2100, dur: 0.11, vol: 0.25, wave: 'triangle' as OscillatorType }
+        : heavy
+        ? { f0: 140, f1: 38, crack: 1400, dur: 0.16, vol: 0.34, wave: 'sawtooth' as OscillatorType }
+        : { f0: 210, f1: 38, crack: 2100, dur: 0.09, vol: 0.22, wave: 'triangle' as OscillatorType };
+
+    // Low-end sub punch
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = heavy ? 'sawtooth' : 'triangle';
-    osc.frequency.setValueAtTime(heavy ? 140 : 210, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + (heavy ? 0.16 : 0.09));
+    osc.type = cfg.wave;
+    osc.frequency.setValueAtTime(cfg.f0, now);
+    osc.frequency.exponentialRampToValueAtTime(cfg.f1, now + cfg.dur);
 
-    gain.gain.setValueAtTime(heavy ? 0.36 : 0.22, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.18 : 0.1));
+    gain.gain.setValueAtTime(cfg.vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + cfg.dur + 0.02);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.2);
+    osc.stop(now + cfg.dur + 0.03);
+
+    // Crisp transient crack layer (gives distinct Tarkov/CoD-style punch per firearm)
+    const crackOsc = this.ctx.createOscillator();
+    const crackGain = this.ctx.createGain();
+    crackOsc.type = 'square';
+    crackOsc.frequency.setValueAtTime(cfg.crack + (Math.random() - 0.5) * 180, now);
+    crackOsc.frequency.exponentialRampToValueAtTime(Math.max(180, cfg.crack * 0.25), now + 0.032);
+    crackGain.gain.setValueAtTime(cfg.vol * 0.22, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
+    crackOsc.connect(crackGain);
+    crackGain.connect(this.masterGain);
+    crackOsc.start(now);
+    crackOsc.stop(now + 0.042);
+  }
+
+  public playReloadStageSound(
+    stage: 'mag_out' | 'mag_insert' | 'bolt_rack',
+    weaponId: 'm4a1' | 'pistol' | 'minigun' | 'rpg' = 'm4a1'
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const heavy = weaponId === 'minigun' || weaponId === 'rpg';
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    if (stage === 'mag_out') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(heavy ? 240 : 410, now);
+      osc.frequency.exponentialRampToValueAtTime(heavy ? 120 : 210, now + 0.08);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    } else if (stage === 'mag_insert') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(heavy ? 190 : 320, now);
+      osc.frequency.exponentialRampToValueAtTime(heavy ? 360 : 590, now + 0.065);
+      gain.gain.setValueAtTime(0.1, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    } else {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(heavy ? 420 : 760, now);
+      osc.frequency.exponentialRampToValueAtTime(heavy ? 220 : 420, now + 0.09);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    }
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playMaterialImpactSound(
+    material: 'concrete' | 'metal' | 'glass' | 'wood' | 'ground' | 'water',
+    distanceM = 12
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Prevent overlapping harsh audio spam during rapid fire
+    if (now - this.lastImpactSoundAt < 0.042) return;
+    this.lastImpactSoundAt = now;
+
+    const atten = Math.max(0.08, Math.min(1.0, 1 - distanceM / 130));
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    if (material === 'metal') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1850 + Math.random() * 520, now);
+      osc.frequency.exponentialRampToValueAtTime(640, now + 0.12);
+      gain.gain.setValueAtTime(0.11 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    } else if (material === 'glass') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(3200 + Math.random() * 900, now);
+      osc.frequency.exponentialRampToValueAtTime(1250, now + 0.14);
+      gain.gain.setValueAtTime(0.1 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    } else if (material === 'water') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(520 + Math.random() * 140, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.16);
+      gain.gain.setValueAtTime(0.12 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    } else if (material === 'wood') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(420 + Math.random() * 80, now);
+      osc.frequency.exponentialRampToValueAtTime(140, now + 0.08);
+      gain.gain.setValueAtTime(0.12 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    } else {
+      // concrete / ground thud
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(material === 'concrete' ? 240 : 165, now);
+      osc.frequency.exponentialRampToValueAtTime(55, now + 0.1);
+      gain.gain.setValueAtTime(0.13 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    }
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playHitMarkerSound(kind: 'normal' | 'armor' | 'armor_break' | 'kill'): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastHitMarkerAt < 0.035 && kind !== 'kill') return;
+    this.lastHitMarkerAt = now;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    if (kind === 'kill') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1180, now);
+      osc.frequency.exponentialRampToValueAtTime(1820, now + 0.09);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    } else if (kind === 'armor_break') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(2200, now);
+      osc.frequency.exponentialRampToValueAtTime(540, now + 0.13);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    } else if (kind === 'armor') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(1550, now);
+      osc.frequency.exponentialRampToValueAtTime(980, now + 0.05);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    } else {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1420, now);
+      osc.frequency.exponentialRampToValueAtTime(920, now + 0.04);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    }
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  public playWeaponSwitchSound(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.055);
+    gain.gain.setValueAtTime(0.075, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  public playWeaponInspectSound(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(580, now);
+    osc.frequency.exponentialRampToValueAtTime(840, now + 0.06);
+    gain.gain.setValueAtTime(0.065, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playCinematicTitleImpact(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(112, now);
+    osc.frequency.exponentialRampToValueAtTime(32, now + 0.55);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(380, now);
+    filter.frequency.exponentialRampToValueAtTime(80, now + 0.55);
+    gain.gain.setValueAtTime(0.26, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.65);
   }
 
   public playWrenchClang(): void {
@@ -522,6 +728,8 @@ export class SoundEngine {
   public playShellClink(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastShellSoundAt < 0.065) return;
+    this.lastShellSoundAt = now;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
@@ -836,6 +1044,103 @@ export class SoundEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.32);
+  }
+
+  public playVehicleEventSound(
+    kind:
+      | 'engine_on'
+      | 'engine_off'
+      | 'gear_shift'
+      | 'hydraulic'
+      | 'warning'
+      | 'anchor'
+      | 'sonar'
+      | 'sample'
+      | 'winch_down'
+      | 'winch_up'
+      | 'chime'
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (kind === 'sonar') {
+      this.playSonarPing();
+      return;
+    }
+    if (kind === 'chime') {
+      this.playPointChime();
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    filter.type = 'lowpass';
+
+    if (kind === 'engine_on') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(52, now);
+      osc.frequency.exponentialRampToValueAtTime(118, now + 0.24);
+      osc.frequency.exponentialRampToValueAtTime(76, now + 0.42);
+      filter.frequency.value = 340;
+      gain.gain.setValueAtTime(0.02, now);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    } else if (kind === 'engine_off') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(92, now);
+      osc.frequency.exponentialRampToValueAtTime(28, now + 0.38);
+      filter.frequency.value = 260;
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    } else if (kind === 'gear_shift') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(280, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.08);
+      filter.frequency.value = 620;
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    } else if (kind === 'hydraulic') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(145, now);
+      osc.frequency.linearRampToValueAtTime(195, now + 0.16);
+      filter.frequency.value = 480;
+      gain.gain.setValueAtTime(0.055, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    } else if (kind === 'warning') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.setValueAtTime(620, now + 0.09);
+      filter.frequency.value = 1800;
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    } else if (kind === 'anchor') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(110, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.32);
+      filter.frequency.value = 280;
+      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    } else if (kind === 'sample') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(980, now + 0.22);
+      filter.frequency.value = 2200;
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    } else {
+      // winch_down / winch_up
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(kind === 'winch_down' ? 240 : 140, now);
+      osc.frequency.linearRampToValueAtTime(kind === 'winch_down' ? 140 : 280, now + 0.28);
+      filter.frequency.value = 640;
+      gain.gain.setValueAtTime(0.075, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    }
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.5);
   }
 
   public dispose(): void {

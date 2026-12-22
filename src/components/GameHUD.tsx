@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Anchor,
@@ -14,6 +14,7 @@ import {
   Gift,
   Hammer,
   HardHat,
+  Lock,
   Maximize2,
   Minimize2,
   Radar,
@@ -34,6 +35,14 @@ import {
 } from 'lucide-react';
 import { DamTelemetry, GraphicsSettings, SpillwayInspectionMode, ToolId } from '../game/types';
 import { TacticalMinimap } from './TacticalMinimap';
+import { GameFooterAndModals } from './GameFooterAndModals';
+import { VehicleCockpitHUD } from './VehicleCockpitHUD';
+import { MobileVehicleControls } from './MobileVehicleControls';
+import type {
+  MobileVehicleLayoutSettings,
+  VehicleInputSettings,
+  VehicleOperatingLevel,
+} from '../game/vehicleTypes';
 
 interface GameHUDProps {
   telemetry: DamTelemetry;
@@ -83,6 +92,11 @@ interface GameHUDProps {
   onToggleVisionMode: () => void;
   onToggleVoraxisTracker: () => void;
   onTriggerManualDestruction: () => void;
+  onVehicleSimAction?: (action: string, payload?: string) => void;
+  onSetVehicleOperatingLevel?: (level: VehicleOperatingLevel) => void;
+  onUpdateVehicleInputSettings?: (next: Partial<VehicleInputSettings>) => void;
+  onResetVehicleControls?: () => void;
+  onUpdateMobileVehicleLayout?: (next: Partial<MobileVehicleLayoutSettings>) => void;
 }
 
 const TOOL_LABELS: Record<ToolId, string> = {
@@ -181,6 +195,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onToggleVisionMode,
   onToggleVoraxisTracker,
   onTriggerManualDestruction,
+  onVehicleSimAction,
+  onSetVehicleOperatingLevel,
+  onUpdateVehicleInputSettings,
+  onResetVehicleControls,
+  onUpdateMobileVehicleLayout,
 }) => {
   const showTouch =
     graphics.touchControlsMode === 'on' ||
@@ -210,10 +229,36 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   const waterCrit = telemetry.waterLevel >= telemetry.criticalLevel - 30;
   const hpPct = Math.max(0, Math.min(100, (telemetry.health / telemetry.maxHealth) * 100));
+  const armorVal = Math.max(0, telemetry.armor ?? 0);
+  const maxArmorVal = Math.max(1, telemetry.maxArmor ?? 100);
+  const armorPct = Math.max(0, Math.min(100, (armorVal / maxArmorVal) * 100));
   const showRedEvac =
     telemetry.manualDestruction.active ||
     (telemetry.evacuationActive &&
       (telemetry.disasterStage === 'evacuating' || telemetry.disasterStage === 'breaking'));
+
+  // Transient hit marker & incoming damage flash triggers
+  const [activeHitMarker, setActiveHitMarker] = useState<'normal' | 'armor' | 'armor_break' | 'kill' | null>(null);
+  const lastHitSeqRef = useRef<number>(0);
+  useEffect(() => {
+    const hf = telemetry.hitFeedback;
+    if (!hf || hf.seq <= lastHitSeqRef.current) return;
+    lastHitSeqRef.current = hf.seq;
+    setActiveHitMarker(hf.kind);
+    const t = window.setTimeout(() => setActiveHitMarker(null), hf.kind === 'kill' ? 240 : 150);
+    return () => window.clearTimeout(t);
+  }, [telemetry.hitFeedback]);
+
+  const [dmgFlashAlpha, setDmgFlashAlpha] = useState<number>(0);
+  const lastDmgSeqRef = useRef<number>(0);
+  useEffect(() => {
+    const seq = telemetry.damageFlashSeq ?? 0;
+    if (seq <= lastDmgSeqRef.current) return;
+    lastDmgSeqRef.current = seq;
+    setDmgFlashAlpha(Math.max(0.25, Math.min(0.85, telemetry.damageFlashIntensity ?? 0.55)));
+    const t = window.setTimeout(() => setDmgFlashAlpha(0), 220);
+    return () => window.clearTimeout(t);
+  }, [telemetry.damageFlashSeq, telemetry.damageFlashIntensity]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-4">
@@ -525,7 +570,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         />
       )}
 
-      {/* Center Tactical Green Crosshair when holding firearm or piloting Cobra Gunship */}
+      {/* Incoming Combat Damage Edge Vignette */}
+      {dmgFlashAlpha > 0 && (
+        <div
+          className="fixed inset-0 z-10 pointer-events-none transition-opacity duration-200"
+          style={{
+            background: `radial-gradient(circle at center, transparent 52%, rgba(220,38,38,${(dmgFlashAlpha * 0.65).toFixed(2)}) 100%)`,
+            boxShadow: `inset 0 0 85px rgba(239,68,68,${(dmgFlashAlpha * 0.85).toFixed(2)})`,
+          }}
+        />
+      )}
+
+      {/* Center Tactical Green Crosshair + Dynamic Hit Marker when holding firearm or piloting Cobra Gunship */}
       {(isGun || isCobraActive) && (
         <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
           <div className={`relative ${isCobraActive ? 'w-8 h-8' : 'w-6 h-6'}`}>
@@ -533,6 +589,29 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span className={`absolute left-1/2 bottom-0 w-0.5 h-2 -translate-x-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
             <span className={`absolute top-1/2 left-0 h-0.5 w-2 -translate-y-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
             <span className={`absolute top-1/2 right-0 h-0.5 w-2 -translate-y-1/2 ${isCobraActive ? 'bg-cyan-300' : 'bg-green-400'}`} />
+            {activeHitMarker && (
+              <div className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+                {(() => {
+                  const tone =
+                    activeHitMarker === 'kill'
+                      ? 'bg-red-500'
+                      : activeHitMarker === 'armor_break'
+                      ? 'bg-amber-400'
+                      : activeHitMarker === 'armor'
+                      ? 'bg-sky-300'
+                      : 'bg-white';
+                  const sz = activeHitMarker === 'kill' ? 'w-3 h-[2px]' : 'w-2 h-[2px]';
+                  return (
+                    <>
+                      <span className={`absolute -top-1 -left-1 rotate-45 ${sz} ${tone}`} />
+                      <span className={`absolute -top-1 -right-1 -rotate-45 ${sz} ${tone}`} />
+                      <span className={`absolute -bottom-1 -left-1 -rotate-45 ${sz} ${tone}`} />
+                      <span className={`absolute -bottom-1 -right-1 rotate-45 ${sz} ${tone}`} />
+                    </>
+                  );
+                })()}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -599,8 +678,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         </div>
 
-        {/* TOP CENTER: POINTS + LIVE ALERTS + SUBTLE STATUS LINE */}
-        <div className="flex flex-col items-center text-center max-w-xl px-2">
+        {/* TOP CENTER: OWNER TAG + POINTS + LIVE ALERTS + SUBTLE STATUS LINE */}
+        <div className="flex flex-col items-center text-center max-w-xl px-2 gap-1">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm bg-zinc-950/85 border border-amber-400/35 shadow-sm">
+            <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="font-mono-num text-[10px] font-bold tracking-[0.16em] text-amber-400 uppercase whitespace-nowrap">
+              OWNER-ADITYA, MADE IN INDIA
+            </span>
+          </div>
+
           <div className="flex items-center gap-2 text-sm sm:text-base font-bold bg-black/55 px-3 py-1 rounded">
             <span className="text-white">Points:</span>
             <span className="font-mono-num text-[#22ff22]">{telemetry.points}</span>
@@ -1154,14 +1240,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* TOP RIGHT: HEALTH + EXIT MENU + CHOOSE TEAM + AUDIO + GIFT + CAMERA */}
         <div className="pointer-events-auto flex flex-col items-end gap-2">
-          <div className="flex items-center gap-1.5">
-            <div className="w-28 sm:w-36 h-4 bg-zinc-900/90 border border-white/25 rounded-full overflow-hidden p-0.5">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  hpPct > 55 ? 'bg-[#3be827]' : hpPct > 25 ? 'bg-amber-400' : 'bg-red-500'
-                }`}
-                style={{ width: `${hpPct}%` }}
-              />
+          <div className="flex items-start gap-1.5">
+            <div className="flex flex-col gap-1">
+              <div className="w-28 sm:w-36 h-4 bg-zinc-900/90 border border-white/25 rounded-full overflow-hidden p-0.5">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    hpPct > 55 ? 'bg-[#3be827]' : hpPct > 25 ? 'bg-amber-400' : 'bg-red-500'
+                  }`}
+                  style={{ width: `${hpPct}%` }}
+                />
+              </div>
+              <div className="flex items-center gap-1" title={`Armor ${Math.round(armorVal)}/${Math.round(maxArmorVal)}`}>
+                <Shield className="w-3 h-3 text-sky-400 shrink-0" aria-hidden="true" />
+                <div className="flex-1 h-2 bg-zinc-900/90 border border-sky-400/35 rounded-full overflow-hidden p-[1px]">
+                  <div
+                    className="h-full rounded-full bg-sky-400 transition-all"
+                    style={{ width: `${armorPct}%` }}
+                  />
+                </div>
+                <span className="font-mono-num text-[9px] font-bold text-sky-300 w-6 text-right">
+                  {Math.round(armorVal)}
+                </span>
+              </div>
             </div>
             <button
               type="button"
@@ -1442,23 +1542,70 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             })}
           </div>
 
+          <div className="mt-1 hidden sm:block">
+            <GameFooterAndModals
+              variant="hud"
+              onBeforeOpenModal={() => document.exitPointerLock?.()}
+              onOpenRoleSelect={() => {
+                document.exitPointerLock?.();
+                onOpenTeam();
+              }}
+            />
+          </div>
+          <div className="mt-0.5 sm:hidden text-center text-[9px] font-mono-num font-bold tracking-[0.12em] text-amber-400/90 uppercase bg-zinc-950/60 px-2 py-0.5 rounded">
+            OWNER-ADITYA, MADE IN INDIA
+          </div>
+
           {isGun && (
-            <div className="hidden sm:flex flex-col gap-1 absolute right-4 bottom-2 bg-slate-950/90 px-3.5 py-2 rounded border border-cyan-400/35 min-w-[170px]">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[10px] font-mono tabular-nums tracking-wider text-cyan-300">
-                  {telemetry.weaponAnim.caliberLabel}
+            <div className="hidden sm:flex flex-col gap-1 absolute right-4 bottom-2 bg-slate-950/92 px-3.5 py-2 rounded border border-cyan-400/35 min-w-[200px] shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-mono tabular-nums tracking-wider text-cyan-300 uppercase">
+                  {telemetry.weaponAnim.ammoLabel || telemetry.weaponAnim.caliberLabel}
                 </span>
-                {telemetry.equippedTool === 'minigun' && (
-                  <span className="text-[10px] font-mono tabular-nums text-amber-300">
-                    SPIN {Math.round(telemetry.weaponAnim.spinRatio * 100)}%
+                <div className="flex items-center gap-1.5">
+                  {telemetry.equippedTool === 'minigun' && (
+                    <span className="text-[9px] font-mono tabular-nums text-amber-300">
+                      SPIN {Math.round(telemetry.weaponAnim.spinRatio * 100)}%
+                    </span>
+                  )}
+                  <span className="px-1 py-0.5 rounded bg-slate-800 border border-white/15 text-[9px] font-mono-num text-zinc-300 uppercase">
+                    {telemetry.cameraMode === 'first_person' ? 'FPS' : telemetry.cameraMode === 'third_person' ? 'TPS' : 'CAM'}
                   </span>
-                )}
+                </div>
               </div>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="font-display text-xs tracking-wider text-zinc-300">
-                  {telemetry.weaponAnim.reloading ? 'RELOADING' : 'AMMO'}
+                <span
+                  className={`font-display text-[11px] tracking-wider uppercase font-bold ${
+                    telemetry.weaponAnim.reloading
+                      ? 'text-amber-300'
+                      : telemetry.weaponAnim.inspecting
+                      ? 'text-cyan-300'
+                      : telemetry.weaponAnim.switching
+                      ? 'text-sky-300'
+                      : telemetry.ammo === 0
+                      ? 'text-red-400'
+                      : 'text-zinc-300'
+                  }`}
+                >
+                  {telemetry.weaponAnim.reloading
+                    ? telemetry.weaponAnim.reloadPhase === 'mag_out'
+                      ? 'MAG OUT'
+                      : telemetry.weaponAnim.reloadPhase === 'mag_insert'
+                      ? 'MAG IN'
+                      : telemetry.weaponAnim.reloadPhase === 'bolt_rack'
+                      ? 'CHAMBER'
+                      : telemetry.weaponAnim.isEmptyReload
+                      ? 'EMPTY RLD'
+                      : 'RELOADING'
+                    : telemetry.weaponAnim.inspecting
+                    ? 'INSPECTING'
+                    : telemetry.weaponAnim.switching
+                    ? 'DRAWING'
+                    : telemetry.ammo === 0
+                    ? 'EMPTY'
+                    : 'AMMO'}
                 </span>
-                <span className="font-mono tabular-nums text-xl font-bold text-white">
+                <span className={`font-mono tabular-nums text-xl font-bold ${telemetry.ammo === 0 ? 'text-red-400' : 'text-white'}`}>
                   {telemetry.ammo}
                   <span className="text-zinc-400 text-sm font-normal">|{telemetry.reserveAmmo}</span>
                 </span>
@@ -1471,6 +1618,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   />
                 </div>
               )}
+              <div className="flex items-center justify-between text-[9px] font-mono-num text-zinc-400 border-t border-white/10 pt-1">
+                <span>R Reload</span>
+                <span>Y Inspect</span>
+                <span>V View</span>
+              </div>
             </div>
           )}
         </div>
@@ -1562,8 +1714,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
-      {/* VEHICLE-SPECIFIC CONTROL CLUSTER (ONLY visible when piloting Helicopter or Submarine) */}
-      {(isCobraActive || isSubmarineActive) && !telemetry.downedInWater && (
+      {/* VEHICLE-SPECIFIC CONTROL CLUSTER (Desktop Helicopter/Submarine quick controls when touch layout inactive) */}
+      {!showTouch && (isCobraActive || isSubmarineActive) && !telemetry.downedInWater && (
         <div
           className={`pointer-events-auto fixed z-20 flex flex-col gap-2 rounded-xl border border-slate-700/80 bg-slate-950/90 p-2.5 shadow-2xl ${
             showTouch ? 'bottom-6 right-4' : 'bottom-6 right-5'
@@ -1920,6 +2072,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           )}
         </>
+      )}
+
+      {/* INDIVIDUAL INTERACTIVE VEHICLE COCKPIT (ALL 13 VEHICLES + COBRA 7-PANEL DASHBOARD) */}
+      {telemetry.inVehicle && telemetry.vehicleSim && !telemetry.downedInWater && (
+        <VehicleCockpitHUD
+          sim={telemetry.vehicleSim}
+          onAction={(action, payload) => onVehicleSimAction?.(action, payload)}
+          onSetOperatingLevel={(lvl) => onSetVehicleOperatingLevel?.(lvl)}
+          onUpdateInputSettings={(next) => onUpdateVehicleInputSettings?.(next)}
+          onResetControls={() => onResetVehicleControls?.()}
+          onUpdateMobileLayout={(next) => onUpdateMobileVehicleLayout?.(next)}
+          onExitVehicle={onExitVehicle}
+        />
+      )}
+
+      {/* CATEGORY-SPECIFIC NON-OVERLAPPING MOBILE VEHICLE CONTROLS */}
+      {showTouch && telemetry.inVehicle && telemetry.vehicleSim && !telemetry.downedInWater && (
+        <MobileVehicleControls
+          sim={telemetry.vehicleSim}
+          onControl={onVehicleControl}
+          onAction={(action, payload) => onVehicleSimAction?.(action, payload)}
+          onTurbo={(active) => {
+            if (active) onTriggerTurbo();
+            onTurboActive(active);
+          }}
+        />
       )}
     </div>
   );

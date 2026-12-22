@@ -58,6 +58,15 @@ import {
   stepSprintStamina,
   stepTurboState,
 } from './movementConfig';
+import { VehicleActionFeedback, VehicleSystemManager } from './vehicleManager';
+import type {
+  CobraCreatureScanEntry,
+  MobileVehicleLayoutSettings,
+  VehicleControlBindings,
+  VehicleInputSettings,
+  VehicleOperatingLevel,
+  VehicleSurfaceTerrain,
+} from './vehicleTypes';
 import { HydroSimulation } from './hydroSimulation';
 import { DisasterCallbacks, DisasterDirector } from './disasterDirector';
 import {
@@ -128,6 +137,9 @@ import {
   BiomeVisibilityState,
   evaluateBiomeVisibility,
 } from './visibilityDirector';
+import { DamSmartOptimizer, toEngineFpsTarget, type SmartGraphicsProfileId, type SmartOptimizerMode } from './smartOptimizer';
+import { computeOrbitCameraPose, type OverviewCameraTarget } from './overviewCatalog';
+import type { AccountProfileData } from './authClient';
 import {
   ABYSSAL_SHAFT_CENTER,
   DEEP_LAKE_BOUNDS,
@@ -164,6 +176,20 @@ import {
 } from './aquaticSaveStorage';
 import type { VisionCreatureBlip } from './types';
 import { validateAndApplyRelocation } from './buildingRelocation';
+import {
+  AMMO_CATEGORIES,
+  computeUnifiedCombatDamage,
+  evaluateStartupTourCamera,
+  FeedbackIntensity,
+  getFeedbackMultiplier,
+  getReloadPhase,
+  getWeaponCombatProfile,
+  IMPACT_MATERIAL_PROFILES,
+  ImpactMaterial,
+  isFirearmId,
+  ReloadPhase,
+  STARTUP_TIMELINE,
+} from './combatSystem';
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -359,6 +385,8 @@ interface SparkDrop {
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
+  gravity?: number;
+  scale?: number;
 }
 
 interface EvacBoatRuntime {
@@ -686,6 +714,26 @@ export class DamEngine {
   private reloadTimer = 0;
   private reloadDuration = 0;
   private reloadTargetTool: ToolId | null = null;
+  private reloadIsEmpty = false;
+  private lastReloadPhase: ReloadPhase = 'ready';
+  private weaponInspectTimer = 0;
+  private weaponInspectDuration = 0;
+  private weaponSwitchTimer = 0;
+  private weaponSwitchDuration = 0;
+  private recoilCameraKick = 0;
+  private recoilYawKick = 0;
+  private feedbackIntensity: FeedbackIntensity = 'standard';
+  private armor = 75;
+  private maxArmor = 100;
+  private playerHitReaction = 0;
+  private playerHitReactionDir = 1;
+  private damageFlashSeq = 0;
+  private damageFlashIntensity = 0;
+  private lastHitFeedback: DamTelemetry['hitFeedback'] = null;
+  private hitFeedbackSeq = 0;
+  private hitFeedbackClearTimer = 0;
+  private startupTitleAudioPlayed = false;
+  private sparkColorScratch = new THREE.Color();
   private isAiming = false;
   private isFiring = false;
   private jetpackFuel = 100;
@@ -769,10 +817,15 @@ export class DamEngine {
   private craneSweepTimer = 0;
 
   // Two-Dam Player Expansion & Fleet State
+  public readonly vehicleSim = new VehicleSystemManager();
   private inVehicle = false;
   private activeVehicle: VehicleType | null = null;
   private atvPos = new THREE.Vector3(34, 8.0, -2);
   private atvYaw = Math.PI;
+  private atvVisualPitchRad = 0;
+  private atvVisualOffsetY = 0;
+  private truckVisualSagM = 0;
+  private cobraScanScratch: CobraCreatureScanEntry[] = [];
   private vehicleStates: Record<VehicleType, { pos: THREE.Vector3; yaw: number; speedKmh: number }> = {
     atv: { pos: new THREE.Vector3(34, 8.0, -2), yaw: Math.PI, speedKmh: 0 },
     truck: { pos: new THREE.Vector3(85, 8.0, 17), yaw: -Math.PI / 2, speedKmh: 0 },
@@ -923,13 +976,25 @@ export class DamEngine {
   // Startup Preview Stage, Evacuation Boats & Disaster Cycle
   private previewStage:
     | 'intro'
+    | 'overview'
+    | 'privacy'
+    | 'confirm'
+    | 'auth'
     | 'role_select'
     | 'menu'
     | 'mode_select'
+    | 'ecosystem_select'
+    | 'vehicle_garage'
+    | 'profile'
     | 'multiplayer_menu'
     | 'server_browser'
     | 'waiting_room'
     | 'playing' = 'intro';
+  public readonly smartOptimizer = new DamSmartOptimizer();
+  private overviewTarget: OverviewCameraTarget | null = null;
+  private overviewYaw = -0.56;
+  private overviewPitch = 0.28;
+  private overviewDist = 96;
   private snapCameraNextFrame = true;
   private introElapsed = 0;
   private evacuationActive = false;
@@ -1085,6 +1150,7 @@ export class DamEngine {
         : THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.applyPixelRatio();
+    this.smartOptimizer.attachWebGLContext(this.renderer.getContext());
 
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -1469,11 +1535,7 @@ export class DamEngine {
       },
       onCombatHit: (_attackerId, damage) => {
         if (this.respawnManager.isPlayerDowned('local_player')) return;
-        const dmg = this.equippedTool === 'shield' ? damage * 0.35 : damage;
-        this.health = Math.max(0, this.health - dmg);
-        if (this.health <= 0) {
-          this.triggerPlayerDeathIntoWater('Eliminated in multiplayer combat!');
-        }
+        this.applyLocalIncomingDamage(damage, 'Eliminated in multiplayer combat!');
       },
     });
     this.mpPlayerId = this.mpClient.getPlayerId();
@@ -1795,7 +1857,7 @@ export class DamEngine {
 
     const sparkGeo = new THREE.OctahedronGeometry(0.085, 0);
     const sparkMat = new THREE.MeshBasicMaterial({
-      color: 0xfde047,
+      color: 0xffffff,
       transparent: true,
       opacity: 0.92,
       blending: THREE.AdditiveBlending,
@@ -1805,17 +1867,22 @@ export class DamEngine {
     this.sparkInst.frustumCulled = false;
     this.sparkDummy.scale.set(0, 0, 0);
     this.sparkDummy.updateMatrix();
+    this.sparkColorScratch.setHex(0xfde047);
     for (let i = 0; i < MAX_SPARKS; i++) {
       this.sparkInst.setMatrixAt(i, this.sparkDummy.matrix);
+      this.sparkInst.setColorAt(i, this.sparkColorScratch);
       this.sparks.push({
         active: false,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         life: 0,
         maxLife: 0.35,
+        gravity: 6.5,
+        scale: 1.0,
       });
     }
     this.sparkInst.instanceMatrix.needsUpdate = true;
+    if (this.sparkInst.instanceColor) this.sparkInst.instanceColor.needsUpdate = true;
     this.scene.add(this.sparkInst);
   }
 
@@ -1941,13 +2008,17 @@ export class DamEngine {
   }
 
   private spawnSparkBurst(x: number, y: number, z: number, count: number, heavy: boolean): void {
+    this.sparkColorScratch.setHex(heavy ? 0xfb923c : 0xfde047);
     let spawned = 0;
+    let colorDirty = false;
     for (let i = 0; i < this.sparks.length && spawned < count; i++) {
       const s = this.sparks[i];
       if (s.active) continue;
       s.active = true;
       s.maxLife = heavy ? 0.52 : 0.28;
       s.life = s.maxLife;
+      s.gravity = heavy ? 9.5 : 6.5;
+      s.scale = heavy ? 1.35 : 1.0;
       s.pos.set(x, y, z);
       const spd = heavy ? 11.5 : 6.2;
       s.vel.set(
@@ -1955,8 +2026,105 @@ export class DamEngine {
         (Math.random() - 0.25) * spd * 1.6,
         (Math.random() - 0.5) * spd * 2
       );
+      this.sparkInst.setColorAt(i, this.sparkColorScratch);
+      colorDirty = true;
       spawned++;
     }
+    if (colorDirty && this.sparkInst.instanceColor) {
+      this.sparkInst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private spawnMaterialImpact(
+    material: ImpactMaterial,
+    x: number,
+    y: number,
+    z: number,
+    scaleMult = 1.0
+  ): void {
+    const profile = IMPACT_MATERIAL_PROFILES[material];
+    const targetCount = Math.min(24, Math.round(profile.count * scaleMult));
+    this.sparkColorScratch.setHex(profile.colorHex);
+    let spawned = 0;
+    let colorDirty = false;
+    for (let i = 0; i < this.sparks.length && spawned < targetCount; i++) {
+      const s = this.sparks[i];
+      if (s.active) continue;
+      s.active = true;
+      s.maxLife = profile.lifeSec * (0.8 + Math.random() * 0.45);
+      s.life = s.maxLife;
+      s.gravity = profile.gravity;
+      s.scale = profile.scale * scaleMult * (0.75 + Math.random() * 0.5);
+      s.pos.set(x, y, z);
+      const spd = profile.spreadSpeed * (0.65 + Math.random() * 0.7);
+      s.vel.set(
+        (Math.random() - 0.5) * spd * 1.8,
+        profile.upBias + Math.random() * spd * 0.9,
+        (Math.random() - 0.5) * spd * 1.8
+      );
+      this.sparkInst.setColorAt(i, this.sparkColorScratch);
+      colorDirty = true;
+      spawned++;
+    }
+    if (colorDirty && this.sparkInst.instanceColor) {
+      this.sparkInst.instanceColor.needsUpdate = true;
+    }
+    const distM = Math.hypot(x - this.playerPos.x, y - this.playerPos.y, z - this.playerPos.z);
+    this.sound.playMaterialImpactSound(material, distM);
+  }
+
+  private applyLocalIncomingDamage(
+    rawDamage: number,
+    deathReason: string,
+    ammoCategory?: 'ball_556' | 'pistol_9mm' | 'heavy_762' | 'rocket_he'
+  ): void {
+    const res = computeUnifiedCombatDamage({
+      rawDamage,
+      health: this.health,
+      maxHealth: this.maxHealth,
+      armor: this.armor,
+      shieldActive: this.equippedTool === 'shield',
+      ammoCategory,
+    });
+    this.health = res.remainingHealth;
+    this.armor = res.remainingArmor;
+    this.playerHitReaction = Math.min(1.0, this.playerHitReaction + (res.armorBroken ? 1.0 : 0.65));
+    this.playerHitReactionDir = Math.random() > 0.5 ? 1 : -1;
+    this.damageFlashSeq++;
+    this.damageFlashIntensity = Math.min(1.0, (res.healthDamage + res.armorDamage * 0.45) / 28);
+    this.seismicShake = Math.max(this.seismicShake, res.armorBroken ? 0.45 : 0.18);
+    if (res.armorBroken) {
+      this.sound.playHitMarkerSound('armor_break');
+      this.showAlert('ARMOR PLATE SHATTERED — Take cover or restock!');
+    }
+    if (this.health <= 0) {
+      this.triggerPlayerDeathIntoWater(deathReason);
+    }
+  }
+
+  private registerOutgoingHitFeedback(
+    kind: 'normal' | 'armor' | 'armor_break' | 'kill',
+    damage: number,
+    material?: string
+  ): void {
+    this.hitFeedbackSeq++;
+    this.lastHitFeedback = { kind, seq: this.hitFeedbackSeq, damage: Math.round(damage), material };
+    this.hitFeedbackClearTimer = kind === 'kill' ? 0.48 : 0.28;
+    this.sound.playHitMarkerSound(kind);
+  }
+
+  public triggerWeaponInspect(): void {
+    if (this.reloadTimer > 0 || !isFirearmId(this.equippedTool) || this.inVehicle || this.rovPiloting) return;
+    const profile = getWeaponCombatProfile(this.equippedTool);
+    this.weaponInspectDuration = profile.inspectDurationSec;
+    this.weaponInspectTimer = profile.inspectDurationSec;
+    this.sound.playWeaponInspectSound();
+    this.emitTelemetry();
+  }
+
+  public setFeedbackIntensity(intensity: FeedbackIntensity): void {
+    this.feedbackIntensity = intensity;
+    this.emitTelemetry();
   }
 
   private initSplashSystem(): void {
@@ -2803,9 +2971,16 @@ export class DamEngine {
   public setPreviewStage(
     stage:
       | 'intro'
+      | 'overview'
+      | 'privacy'
+      | 'confirm'
+      | 'auth'
       | 'role_select'
       | 'menu'
       | 'mode_select'
+      | 'ecosystem_select'
+      | 'vehicle_garage'
+      | 'profile'
       | 'multiplayer_menu'
       | 'server_browser'
       | 'waiting_room'
@@ -2818,15 +2993,120 @@ export class DamEngine {
     }
     if (stage === 'intro') {
       this.introElapsed = 0;
+      this.startupTitleAudioPlayed = false;
+    }
+    const isShowcaseStage =
+      stage === 'overview' || stage === 'vehicle_garage' || stage === 'ecosystem_select';
+    if (!isShowcaseStage && this.overviewTarget) {
+      this.overviewTarget = null;
     }
     if (stage !== 'playing') {
       document.exitPointerLock?.();
     } else {
       if (prevStage !== 'playing') {
         this.cameraMode = 'third_person';
+        this.overviewTarget = null;
       }
       this.emitTelemetry();
     }
+  }
+
+  public setOverviewTarget(target: OverviewCameraTarget | null): void {
+    this.overviewTarget = target;
+    if (target) {
+      this.overviewYaw = target.defaultYaw;
+      this.overviewPitch = target.defaultPitch;
+      this.overviewDist = target.defaultDistance;
+    }
+  }
+
+  public adjustOverviewOrbit(deltaYaw: number, deltaPitch: number, deltaZoom: number): void {
+    if (!this.overviewTarget) return;
+    this.overviewYaw += deltaYaw;
+    this.overviewPitch = Math.max(-0.2, Math.min(1.2, this.overviewPitch + deltaPitch));
+    this.overviewDist = Math.max(
+      this.overviewTarget.minDistance,
+      Math.min(this.overviewTarget.maxDistance, this.overviewDist + deltaZoom)
+    );
+  }
+
+  public resetOverviewOrbit(): void {
+    if (!this.overviewTarget) return;
+    this.overviewYaw = this.overviewTarget.defaultYaw;
+    this.overviewPitch = this.overviewTarget.defaultPitch;
+    this.overviewDist = this.overviewTarget.defaultDistance;
+  }
+
+  public setSmartOptimizerMode(mode: SmartOptimizerMode): void {
+    this.smartOptimizer.setMode(mode);
+  }
+
+  public setSmartOptimizerProfile(profileId: SmartGraphicsProfileId): void {
+    this.smartOptimizer.setManualProfile(profileId);
+    const budget = this.smartOptimizer.getBudget();
+    this.qualityTier = budget.engineTier;
+    this.renderScale = budget.targetRenderScale;
+    this.applyPixelRatio();
+  }
+
+  public applyAccountProfile(profile: AccountProfileData): void {
+    if (profile.displayName) {
+      this.setPlayerCallsign(profile.displayName);
+    }
+    if (profile.preferences) {
+      if (
+        profile.preferences.optimizerMode === 'full_auto' ||
+        profile.preferences.optimizerMode === 'manual_override'
+      ) {
+        this.smartOptimizer.setMode(profile.preferences.optimizerMode);
+      }
+      if (typeof profile.preferences.muted === 'boolean') {
+        this.sound.setMuted(profile.preferences.muted);
+      }
+    }
+    if (profile.saveSummary) {
+      const s = profile.saveSummary;
+      if (Number.isFinite(s.points)) this.points = Math.max(0, s.points);
+      if (Array.isArray(s.unlockedRoles) && s.unlockedRoles.length > 0) {
+        this.unlockedRoles = Array.from(new Set(s.unlockedRoles as TeamRole[]));
+      }
+      if (Array.isArray(s.ownedPasses)) {
+        this.ownedPasses = s.ownedPasses as ToolId[];
+      }
+      if (s.stats) {
+        this.careerProfile.stats = {
+          disastersSurvived: Number(s.stats.disastersSurvived) || 0,
+          raidsNeutralized: Number(s.stats.raidsNeutralized) || 0,
+          repairsCompleted: Number(s.stats.repairsCompleted) || 0,
+          hacksThwarted: Number(s.stats.hacksThwarted) || 0,
+          escapesCompleted: Number(s.stats.escapesCompleted) || 0,
+          peakGenerationMw: Math.max(190, Number(s.stats.peakGenerationMw) || 190),
+        };
+      }
+      this.persistCareer();
+    }
+    if (profile.selectedSpawnDam === 'dam1' || profile.selectedSpawnDam === 'dam2') {
+      this.selectedSpawnDam = profile.selectedSpawnDam;
+    }
+    if (
+      profile.selectedRole &&
+      profile.selectedRole in ROLE_CONFIG &&
+      this.unlockedRoles.includes(profile.selectedRole as TeamRole)
+    ) {
+      this.role = profile.selectedRole as TeamRole;
+    }
+    this.emitTelemetry();
+  }
+
+  public exportAccountSaveSummary(): AccountProfileData['saveSummary'] {
+    return {
+      hasSavedGame: true,
+      lastSavedAt: new Date().toISOString(),
+      points: Math.round(this.points),
+      unlockedRoles: [...this.unlockedRoles],
+      ownedPasses: [...this.ownedPasses],
+      stats: { ...this.careerProfile.stats },
+    };
   }
 
   public selectTeam(role: TeamRole, spawnDam: DamSpawnTarget = this.selectedSpawnDam): boolean {
@@ -2856,10 +3136,12 @@ export class DamEngine {
     const merged = new Set<ToolId>([...cfg.defaultTools, ...this.ownedPasses]);
     this.inventory = Array.from(merged);
     this.equippedTool = this.inventory[0];
-    this.ammo = this.equippedTool === 'minigun' ? 120 : 30;
+    this.ammo = isFirearmId(this.equippedTool) ? getWeaponCombatProfile(this.equippedTool).magCapacity : 30;
     this.reserveAmmo = 180;
     this.maxHealth = role === 'admin_security' ? 160 : role === 'admin_dam' ? 140 : 100;
     this.health = this.maxHealth;
+    this.maxArmor = role === 'admin_security' ? 120 : role === 'security' || role === 'admin_dam' ? 100 : 75;
+    this.armor = this.maxArmor;
     this.spawnPlayerForRole(role, spawnDam);
     const damLabel = spawnDam === 'dam1' ? 'Primary Dam (Dam 1)' : 'Secondary Dam (Dam 2)';
     this.roleMissionText = `${cfg.missionBanner} [${damLabel}]`;
@@ -2912,11 +3194,25 @@ export class DamEngine {
   public equipTool(tool: ToolId): void {
     if (!this.inventory.includes(tool)) return;
     if (this.reloadTimer > 0 && this.reloadTargetTool !== tool) {
+      // Safe interruption: cancel pending reload without losing or duplicating ammo
       this.reloadTimer = 0;
       this.reloadDuration = 0;
       this.reloadTargetTool = null;
+      this.reloadIsEmpty = false;
+      this.lastReloadPhase = 'ready';
     }
+    this.weaponInspectTimer = 0;
+    this.weaponInspectDuration = 0;
     this.equippedTool = tool;
+    if (isFirearmId(tool)) {
+      const profile = getWeaponCombatProfile(tool);
+      this.weaponSwitchDuration = profile.drawDurationSec;
+      this.weaponSwitchTimer = profile.drawDurationSec;
+      this.sound.playWeaponSwitchSound();
+    } else {
+      this.weaponSwitchTimer = 0;
+      this.weaponSwitchDuration = 0;
+    }
     this.syncFpViewmodelAppearance();
     if (tool === 'flashlight') {
       this.setFlashlightEnabled(!this.flashlightOn);
@@ -3158,10 +3454,167 @@ export class DamEngine {
       );
       if (canopyInter) canopyInter.position.set(cur.pos.x - 2.2, cur.pos.y + 0.9, cur.pos.z + 1.8);
     }
+    this.vehicleSim.onExitVehicle(type);
     this.sound.playPointChime();
     this.showAlert(`Exited ${type.replace(/_/g, ' ').toUpperCase()}.`);
     this.emitTelemetry();
     return true;
+  }
+
+  public setVehicleOperatingLevel(level: VehicleOperatingLevel): void {
+    this.vehicleSim.setOperatingLevel(level);
+    this.showAlert(`Vehicle Operating Level: ${level.toUpperCase()}`);
+    this.emitTelemetry();
+  }
+
+  public updateVehicleInputSettings(next: Partial<VehicleInputSettings>): void {
+    this.vehicleSim.updateInputSettings(next);
+    this.emitTelemetry();
+  }
+
+  public updateVehicleBinding(action: keyof VehicleControlBindings, code: string): void {
+    this.vehicleSim.updateBinding(action, code);
+    this.emitTelemetry();
+  }
+
+  public resetVehicleControls(): void {
+    this.vehicleSim.resetControls();
+    this.showAlert('Vehicle controls & deadzone reset to defaults.');
+    this.emitTelemetry();
+  }
+
+  public updateMobileVehicleLayout(next: Partial<MobileVehicleLayoutSettings>): void {
+    this.vehicleSim.updateMobileLayout(next);
+    this.emitTelemetry();
+  }
+
+  public triggerVehicleSimAction(action: string, payload?: string): void {
+    if (!this.inVehicle || !this.activeVehicle) return;
+    const fb = this.vehicleSim.triggerAction(this.activeVehicle, action, payload);
+    this.applyVehicleActionFeedback(this.activeVehicle, fb);
+    this.emitTelemetry();
+  }
+
+  private applyVehicleActionFeedback(id: VehicleType, fb: VehicleActionFeedback): void {
+    if (fb.sound) this.sound.playVehicleEventSound(fb.sound);
+    if (fb.alert) this.showAlert(fb.alert);
+    if (fb.toggleCanopy && this.isHelicopterVehicle(id)) {
+      this.cobraCanopyOpen[id] = !this.cobraCanopyOpen[id];
+    }
+    if (fb.triggerExcavateLandslide && this.disasterDirector.landslideBlocked) {
+      const p = this.vehicleStates.excavator.pos;
+      if (Math.hypot(p.x - 64, p.z + 345) < 28) {
+        this.disasterDirector.landslideBlocked = false;
+        this.world.expansion.landslideGroup.visible = false;
+        this.points += 60;
+        this.sound.playPointChime();
+        this.showAlert('Gorge Landslide CLEARED with Excavator! (+60 pts)');
+      }
+    }
+    if (fb.triggerRecovery) {
+      const st = this.vehicleStates[id];
+      if (id === 'atv') st.pos.set(34, 8.0, -2);
+      else if (id === 'truck') st.pos.set(85, 8.0, 17);
+      else if (id === 'forklift') st.pos.set(85, 8.0, 27);
+      else if (id === 'excavator') st.pos.set(59, 74.5, -334);
+      else if (id === 'helicopter') st.pos.set(104, 8.0, -18);
+      else if (id === 'cobra_primary') st.pos.set(38.0, 94.4, -384.25);
+      else if (id === 'submarine') st.pos.set(-52, 57.2, -68);
+      else if (id === 'submarine_deep') st.pos.set(-18, 96.5, -456);
+      else if (id === 'submarine_secondary') st.pos.set(-34, -1.6, 74);
+      else if (id === 'boat') st.pos.set(-36, 0.15, 12);
+      else if (id === 'boat_primary') st.pos.set(-59, 58.15, -228);
+      else if (id === 'boat_deep_lake') st.pos.set(-34, 98.15, -451);
+      else if (id === 'boat_ocean') st.pos.set(5.8, -1.85, 504);
+      this.vehicleHorizVel.set(0, 0);
+    }
+  }
+
+  private gatherNearbyCreaturesForCobra(origin: THREE.Vector3): CobraCreatureScanEntry[] {
+    const out = this.cobraScanScratch;
+    out.length = 0;
+
+    // 1. Titan Prime (Tiamat Prime) — Special Protected Apex Protocol
+    if (this.tiamatPrime?.state) {
+      const ts = this.tiamatPrime.state;
+      const dist = Math.hypot(origin.x - ts.x, origin.y - ts.y, origin.z - ts.z);
+      if (dist < 420) {
+        out.push({
+          id: 'titan_prime',
+          name: 'Titan Prime (Tiamat)',
+          ecosystem: ts.currentZone || 'Abyssal Sanctuary',
+          recoveryClass: 'SPECIAL',
+          estimatedMassKg: 480000,
+          distanceM: Math.round(dist),
+          position: { x: ts.x, y: ts.y, z: ts.z },
+          status: 'PROTECTED_SPECIAL',
+        });
+      }
+    }
+
+    // 2. Voraxis Apex — Special Protocol
+    if (this.voraxis?.state) {
+      const vs = this.voraxis.state;
+      const dist = Math.hypot(origin.x - vs.x, origin.y - vs.y, origin.z - vs.z);
+      if (dist < 480) {
+        out.push({
+          id: 'voraxis_apex',
+          name: 'Voraxis Apex',
+          ecosystem: 'Primordial Expanse',
+          recoveryClass: 'SPECIAL',
+          estimatedMassKg: 920000,
+          distanceM: Math.round(dist),
+          position: { x: vs.x, y: vs.y, z: vs.z },
+          status: 'PROTECTED_SPECIAL',
+        });
+      }
+    }
+
+    // 3. Aether-Chernobog — Special Protocol
+    if (this.aetherChernobog?.state) {
+      const cs = this.aetherChernobog.state;
+      const dist = Math.hypot(origin.x - cs.x, origin.y - cs.y, origin.z - cs.z);
+      if (dist < 480) {
+        out.push({
+          id: 'aether_chernobog',
+          name: 'Aether-Chernobog',
+          ecosystem: 'Hadal Cavern',
+          recoveryClass: 'SPECIAL',
+          estimatedMassKg: 610000,
+          distanceM: Math.round(dist),
+          position: { x: cs.x, y: cs.y, z: cs.z },
+          status: 'PROTECTED_SPECIAL',
+        });
+      }
+    }
+
+    // 4. Local ecosystem fauna (SMALL, MEDIUM, LARGE rescueable examples anchored to dam/reservoir habitats)
+    const sampleFauna: Array<{ id: string; name: string; eco: string; cls: 'SMALL' | 'MEDIUM' | 'LARGE'; mass: number; x: number; y: number; z: number }> = [
+      { id: 'eco_falcon_1', name: 'Canyon Peregrine', eco: 'Mountain Highlands', cls: 'SMALL', mass: 18, x: 46, y: 98, z: -360 },
+      { id: 'eco_otter_1', name: 'Reservoir River Otter', eco: 'Primary Reservoir', cls: 'SMALL', mass: 26, x: -48, y: 58.2, z: -180 },
+      { id: 'eco_deer_1', name: 'Highland Stag', eco: 'Gorge Forest', cls: 'MEDIUM', mass: 185, x: 76, y: 12, z: -65 },
+      { id: 'eco_seal_1', name: 'Coastal Harbor Seal', eco: 'Marine Ocean', cls: 'MEDIUM', mass: 240, x: 18, y: -1.2, z: 485 },
+      { id: 'eco_manta_1', name: 'Pelagic Reef Manta', eco: 'Marine Ocean', cls: 'LARGE', mass: 1180, x: -12, y: -1.5, z: 540 },
+      { id: 'eco_elk_1', name: 'Alpine Bull Elk', eco: 'Deep Lake Shore', cls: 'LARGE', mass: 980, x: -42, y: 98.4, z: -420 },
+    ];
+    for (let i = 0; i < sampleFauna.length; i++) {
+      const f = sampleFauna[i];
+      const dist = Math.hypot(origin.x - f.x, origin.y - f.y, origin.z - f.z);
+      if (dist < 380) {
+        out.push({
+          id: f.id,
+          name: f.name,
+          ecosystem: f.eco,
+          recoveryClass: f.cls,
+          estimatedMassKg: f.mass,
+          distanceM: Math.round(dist),
+          position: { x: f.x, y: f.y, z: f.z },
+          status: 'NEARBY',
+        });
+      }
+    }
+    out.sort((a, b) => a.distanceM - b.distanceM);
+    return out;
   }
 
   public exitRov(): boolean {
@@ -3237,6 +3690,8 @@ export class DamEngine {
     } else {
       this.showAlert(`Driving ${type.toUpperCase()}! Press [E] to exit.`);
     }
+    this.vehicleSim.onEnterVehicle(type);
+    this.sound.playVehicleEventSound('engine_on');
     this.emitTelemetry();
   }
 
@@ -3251,14 +3706,21 @@ export class DamEngine {
       return;
     }
     if (this.reloadTimer > 0 || this.reserveAmmo <= 0) return;
-    const cap = this.equippedTool === 'minigun' ? 120 : this.equippedTool === 'rpg' ? 6 : 30;
+    const profile = getWeaponCombatProfile(this.equippedTool);
+    const cap = profile.magCapacity;
     const needed = cap - this.ammo;
     if (needed <= 0) return;
-    const isHeavy = this.equippedTool === 'minigun' || this.equippedTool === 'rpg';
-    this.reloadDuration = this.equippedTool === 'minigun' ? 1.65 : this.equippedTool === 'rpg' ? 1.55 : 1.15;
+    this.weaponInspectTimer = 0;
+    this.reloadIsEmpty = this.ammo <= 0;
+    this.reloadDuration = this.reloadIsEmpty ? profile.emptyReloadDurationSec : profile.reloadDurationSec;
     this.reloadTimer = this.reloadDuration;
     this.reloadTargetTool = this.equippedTool;
-    this.sound.playReloadSound(isHeavy);
+    this.lastReloadPhase = 'mag_out';
+    if (isFirearmId(this.equippedTool)) {
+      this.sound.playReloadStageSound('mag_out', this.equippedTool);
+    } else {
+      this.sound.playReloadSound(false);
+    }
     this.emitTelemetry();
   }
 
@@ -5280,6 +5742,31 @@ export class DamEngine {
   // =========================================================
   private onKeyDown = (e: KeyboardEvent) => {
     this.keys[e.code] = true;
+    if (this.inVehicle && this.activeVehicle) {
+      if (!e.repeat) {
+        const fb = this.vehicleSim.handleVehicleKeyDown(this.activeVehicle, e.code);
+        if (fb) this.applyVehicleActionFeedback(this.activeVehicle, fb);
+      }
+      if (e.code === 'KeyE') {
+        if (this.activeVehicle !== 'excavator') this.triggerInteract();
+      }
+      if (e.code === 'KeyQ' && this.isHelicopterVehicle(this.activeVehicle)) {
+        this.triggerHelicopterAction('toggle_weapon');
+      }
+      if (e.code === 'KeyO' && this.isHelicopterVehicle(this.activeVehicle)) {
+        this.triggerHelicopterAction('toggle_canopy');
+      }
+      if (e.code === 'KeyX' && this.activeVehicle !== 'forklift') {
+        this.triggerTurbo();
+      }
+      if (e.code === 'KeyV' && this.activeVehicle !== 'atv') {
+        this.cycleCameraMode();
+      }
+      if (e.code === 'KeyB' && this.activeVehicle !== 'atv') {
+        this.toggleCinematicPip();
+      }
+      return;
+    }
     if (e.code === 'Space') {
       if (this.cinematicDirector.isFlyoverBlockingCamera()) {
         this.skipCinematic();
@@ -5289,16 +5776,11 @@ export class DamEngine {
     }
     if (e.code === 'KeyB') this.toggleCinematicPip();
     if (e.code === 'KeyR') this.triggerReload();
+    if (e.code === 'KeyY' && !e.repeat) this.triggerWeaponInspect();
     if (e.code === 'KeyE') this.triggerInteract();
     if (e.code === 'KeyV') this.cycleCameraMode();
     if (e.code === 'KeyN') this.toggleAquaticVisionMode();
     if (e.code === 'KeyT') this.toggleVoraxisTracker();
-    if (e.code === 'KeyQ' && this.inVehicle && this.isHelicopterVehicle(this.activeVehicle)) {
-      this.triggerHelicopterAction('toggle_weapon');
-    }
-    if (e.code === 'KeyO' && this.inVehicle && this.isHelicopterVehicle(this.activeVehicle)) {
-      this.triggerHelicopterAction('toggle_canopy');
-    }
     if (e.code === 'KeyX') {
       this.triggerTurbo();
     }
@@ -5556,39 +6038,40 @@ export class DamEngine {
       return;
     }
 
-    // Firearms: M4A1, Pistol, Minigun, RPG
+    // Firearms: Unified FPS + TPS combat powered by weapon profiles (no duplication)
     if (this.reloadTimer > 0) return;
+    if (this.weaponSwitchTimer > 0.08) return;
     if (this.ammo <= 0) {
       this.triggerReload();
       return;
     }
+    const profile = getWeaponCombatProfile(this.equippedTool);
+    const ammoSpec = AMMO_CATEGORIES[profile.ammoCategory];
+    const fbMult = getFeedbackMultiplier(this.feedbackIntensity);
+    const isRocket = profile.id === 'rpg';
+    const isHeavy = isRocket || profile.id === 'minigun';
+    this.weaponInspectTimer = 0;
     this.ammo--;
-    this.fireCooldown =
-      this.equippedTool === 'minigun'
-        ? 0.08
-        : this.equippedTool === 'm4a1'
-        ? 0.13
-        : this.equippedTool === 'rpg'
-        ? 0.85
-        : 0.28;
+    this.fireCooldown = profile.fireRateSec;
 
-    const isRocket = this.equippedTool === 'rpg';
-    const isHeavy = isRocket || this.equippedTool === 'minigun';
-    this.weaponRecoil = Math.min(
-      1.0,
-      this.weaponRecoil + (isRocket ? 0.95 : this.equippedTool === 'minigun' ? 0.34 : this.equippedTool === 'pistol' ? 0.45 : 0.56)
+    this.weaponRecoil = Math.min(1.0, this.weaponRecoil + profile.recoil.amount * fbMult);
+    this.recoilCameraKick = Math.min(
+      0.095,
+      this.recoilCameraKick + profile.recoil.cameraPitchRad * fbMult
     );
+    this.recoilYawKick += (Math.random() - 0.5) * profile.recoil.yawJitterRad * fbMult;
+    this.seismicShake = Math.max(this.seismicShake, (isRocket ? 0.34 : isHeavy ? 0.08 : 0.04) * fbMult);
     this.muzzleFlashTimer = isRocket ? 0.085 : 0.055;
     this.syncFpViewmodelAppearance();
-    this.sound.playGunshot(isHeavy);
+    this.sound.playGunshot(isHeavy, profile.id);
 
-    // Direction from camera look (zero heap allocation via scratch vectors + tracer pool)
+    // Direction from camera look (shared between FPS and TPS for consistent hit detection)
     this.camera.getWorldDirection(_v4);
     _v5.copy(this.playerPos);
-    _v5.y += 1.5;
+    _v5.y += this.cameraMode === 'first_person' ? 1.8 : 1.5;
     _v5.addScaledVector(_v4, 0.9);
 
-    if (!isRocket) {
+    if (ammoSpec.casingEject) {
       this.spawnShellCasing(_v5, _v4);
       this.sound.playShellClink();
     }
@@ -5597,11 +6080,11 @@ export class DamEngine {
     this.acquireTracer(
       _v5,
       _v4,
-      isRocket ? 42 : 95,
+      profile.muzzleSpeed,
       1.8,
       true,
       this.role === 'raider' || this.role === 'special_raider' || this.role === 'oil_raider',
-      isRocket ? 95 : this.equippedTool === 'm4a1' ? 32 : 22,
+      profile.damage,
       isRocket
     );
   }
@@ -5867,6 +6350,31 @@ export class DamEngine {
         this.gpuGuardActive = true;
       } else if (this.frameTimeEma < 18.0 && this.gpuGuardActive) {
         this.gpuGuardActive = false;
+      }
+
+      const smartDecision = this.smartOptimizer.recordFrame({
+        elapsedSec: elapsed,
+        frameTimeMs: this.frameTimeEma,
+        cpuFrameMs: this.lastCpuFrameMs,
+        drawCalls: this.renderer.info.render.calls,
+        currentRenderScale: this.renderScale,
+        isMobileDevice: this.isMobileDevice,
+      });
+
+      if (this.smartOptimizer.mode === 'full_auto' && smartDecision.profileChanged) {
+        this.qualityTier = smartDecision.budget.engineTier;
+        const targetFps = toEngineFpsTarget(this.smartOptimizer.fpsTarget);
+        if (this.graphics.fpsTarget !== targetFps) {
+          this.graphics.fpsTarget = targetFps;
+        }
+        if (
+          this.graphics.adaptiveResolution &&
+          !this.isSoftwareGl &&
+          Math.abs(smartDecision.suggestedRenderScale - this.renderScale) >= 0.04
+        ) {
+          this.renderScale = smartDecision.suggestedRenderScale;
+          this.applyPixelRatio();
+        }
       }
 
       const adaptiveTargetMs = resolveAdaptiveTargetMs(this.graphics.fpsTarget, this.isMobileDevice);
@@ -6328,7 +6836,20 @@ export class DamEngine {
 
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     this.swingTimer = Math.max(0, this.swingTimer - dt);
-    this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 14, dt);
+    this.weaponInspectTimer = Math.max(0, this.weaponInspectTimer - dt);
+    this.weaponSwitchTimer = Math.max(0, this.weaponSwitchTimer - dt);
+    this.playerHitReaction = Math.max(0, this.playerHitReaction - dt * 3.2);
+    this.damageFlashIntensity = Math.max(0, this.damageFlashIntensity - dt * 2.4);
+    if (this.hitFeedbackClearTimer > 0) {
+      this.hitFeedbackClearTimer = Math.max(0, this.hitFeedbackClearTimer - dt);
+      if (this.hitFeedbackClearTimer <= 0) {
+        this.lastHitFeedback = null;
+      }
+    }
+    const activeWepProfile = getWeaponCombatProfile(this.equippedTool);
+    this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, activeWepProfile.recoil.weaponRecoverRate, dt);
+    this.recoilCameraKick = THREE.MathUtils.damp(this.recoilCameraKick, 0, activeWepProfile.recoil.cameraRecoverRate, dt);
+    this.recoilYawKick = THREE.MathUtils.damp(this.recoilYawKick, 0, activeWepProfile.recoil.cameraRecoverRate, dt);
     this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
     const spinTarget =
       this.equippedTool === 'minigun' && (this.isFiring || this.isAiming) && this.reloadTimer <= 0 ? 1 : 0;
@@ -6342,17 +6863,28 @@ export class DamEngine {
 
     if (this.reloadTimer > 0) {
       this.reloadTimer = Math.max(0, this.reloadTimer - dt);
+      const prog01 = this.reloadDuration > 0 ? Math.min(1, 1 - this.reloadTimer / this.reloadDuration) : 1;
+      const nextPhase = getReloadPhase(prog01);
+      if (nextPhase !== this.lastReloadPhase && nextPhase !== 'ready') {
+        this.lastReloadPhase = nextPhase;
+        const rTool = this.reloadTargetTool ?? this.equippedTool;
+        if (isFirearmId(rTool)) {
+          this.sound.playReloadStageSound(nextPhase, rTool);
+        }
+      }
       if (this.reloadTimer <= 0) {
         const tool = this.reloadTargetTool ?? this.equippedTool;
-        const cap = tool === 'minigun' ? 120 : tool === 'rpg' ? 6 : 30;
+        const rProfile = getWeaponCombatProfile(tool);
+        const cap = rProfile.magCapacity;
         const needed = Math.max(0, cap - this.ammo);
         const take = Math.min(needed, this.reserveAmmo);
         this.ammo += take;
         this.reserveAmmo -= take;
         this.reloadTargetTool = null;
         this.reloadDuration = 0;
+        this.reloadIsEmpty = false;
+        this.lastReloadPhase = 'ready';
         this.syncFpViewmodelAppearance();
-        this.sound.playWrenchClang();
         this.emitTelemetry();
       }
     }
@@ -6868,6 +7400,75 @@ export class DamEngine {
         this.currentLocomotionMode = 'ground_vehicle';
       }
 
+      // Step modular per-vehicle simulation subsystem (13 independent controllers)
+      const simSurfY = this.getLocalWaterSurfaceY(vs.pos.x, vs.pos.y, vs.pos.z);
+      const simDepthM = Math.max(0, simSurfY - vs.pos.y);
+      const simTerrain: VehicleSurfaceTerrain = this.isHelicopterVehicle(vType)
+        ? 'air'
+        : this.isSubmarineVehicle(vType) || this.isBoatVehicle(vType)
+        ? 'water'
+        : vs.pos.z < -300
+        ? 'rock'
+        : vs.pos.y < 2.5
+        ? 'mud'
+        : 'concrete';
+      const simOut = this.vehicleSim.stepVehicle(
+        vType,
+        {
+          dt,
+          throttleInput: -moveZ,
+          steerInput: moveX,
+          verticalInput: verticalSteer,
+          handbrake: Boolean(this.keys['Space']),
+          turbo: wantTurboKey,
+          slopeDeg: 0,
+          terrain: simTerrain,
+          waterDepthM: simDepthM,
+          altitudeM: Math.max(0, vs.pos.y - this.world.getGroundHeight(vs.pos.x, vs.pos.y + 4, vs.pos.z)),
+          windSpeedMs: this.weatherState?.windSpeedMs ?? 3.8,
+          waveHeightM:
+            vType === 'boat_ocean'
+              ? 0.95 + (this.weatherState?.rainIntensity ?? 0) * 0.85
+              : (this.weatherState?.rainIntensity ?? 0) > 0.35
+              ? 1.4
+              : 0.42,
+          roughWeather: Boolean((this.weatherState?.rainIntensity ?? 0) > 0.35 || (this.weatherState?.windSpeedMs ?? 0) > 9),
+          operatingLevel: this.vehicleSim.operatingLevel,
+          extraKeys: {
+            r: Boolean(this.keys['KeyR']),
+            f: Boolean(this.keys['KeyF']),
+            t: Boolean(this.keys['KeyT']),
+            g: Boolean(this.keys['KeyG']),
+            y: Boolean(this.keys['KeyY']),
+            h: Boolean(this.keys['KeyH']),
+            q: Boolean(this.keys['KeyQ']),
+            e: Boolean(this.keys['KeyE']),
+            z: Boolean(this.keys['KeyZ']),
+            x: Boolean(this.keys['KeyX']),
+          },
+        },
+        vType === 'cobra_primary' ? this.gatherNearbyCreaturesForCobra(vs.pos) : [],
+        this.world.getLocationName(vs.pos.x, vs.pos.y, vs.pos.z)
+      );
+      this.vehicleSim.syncKinematics(vType, this.currentDisplaySpeedMs);
+      if (vType === 'atv') {
+        this.atvVisualPitchRad = simOut.pitchRad;
+        this.atvVisualOffsetY = simOut.offsetY;
+      } else if (vType === 'truck') {
+        this.truckVisualSagM = simOut.offsetY;
+      } else if (vType === 'boat_primary' && simOut.sampleCompleted) {
+        this.points += 35;
+        this.sound.playVehicleEventSound('chime');
+        this.showAlert('Water Quality Sample logged! (+35 pts)');
+      } else if (vType === 'boat_ocean') {
+        this.boatDynamics.boat_ocean.pitchRad = THREE.MathUtils.damp(
+          this.boatDynamics.boat_ocean.pitchRad,
+          simOut.pitchRad,
+          6,
+          dt
+        );
+      }
+
       if (len > 0.08 && !this.isBoatVehicle(vType)) {
         const turnRate = this.isHelicopterVehicle(vType)
           ? MOVEMENT_CONFIG.helicopter.turnSpeed * 3.2
@@ -7282,6 +7883,15 @@ export class DamEngine {
       this.reloadTimer > 0 && this.reloadDuration > 0
         ? 1 - this.reloadTimer / this.reloadDuration
         : 0;
+    const inspectProgress =
+      this.weaponInspectTimer > 0 && this.weaponInspectDuration > 0
+        ? 1 - this.weaponInspectTimer / this.weaponInspectDuration
+        : 0;
+    const switchProgress =
+      this.weaponSwitchTimer > 0 && this.weaponSwitchDuration > 0
+        ? 1 - this.weaponSwitchTimer / this.weaponSwitchDuration
+        : 1;
+    const wepProf = getWeaponCombatProfile(this.equippedTool);
     const animSpeedRatio = this.onLadder
       ? climbingUp || climbingDown
         ? 1.0
@@ -7298,40 +7908,98 @@ export class DamEngine {
       {
         recoil: this.weaponRecoil,
         reloadProgress,
+        reloadStyle: wepProf.reloadStyle,
         barrelSpin: this.minigunRotorAngle,
         muzzleFlash: this.muzzleFlashTimer > 0,
+        inspectProgress,
+        switchProgress,
       },
       {
         isSprinting: this.isSprintingNow,
         isCrouching: this.isCrouchingNow,
         isDiving: this.isDiving,
         isSwimBoosting: this.isSwimBoostingNow,
+        hitReaction: this.playerHitReaction,
+        hitReactionDir: this.playerHitReactionDir,
       }
     );
 
-    // First-person animated viewmodel
+    // First-person animated viewmodel with per-weapon profiles, ADS, sprint cant, reload stages, inspect & draw blend
     const showFp =
       this.cameraMode === 'first_person' &&
       !this.inVehicle &&
       !this.rovPiloting &&
-      (this.equippedTool === 'm4a1' ||
-        this.equippedTool === 'pistol' ||
-        this.equippedTool === 'minigun' ||
-        this.equippedTool === 'rpg');
+      isFirearmId(this.equippedTool);
     this.fpWeaponGroup.visible = showFp;
     if (showFp) {
-      const bob = Math.min(1, len) * Math.sin(this.clock.elapsedTime * 9.5) * 0.012;
-      const aimX = this.isAiming ? 0.11 : 0.27;
-      const aimY = this.isAiming ? -0.175 : -0.22;
-      this.fpWeaponGroup.position.x = THREE.MathUtils.damp(this.fpWeaponGroup.position.x, aimX, 14, dt);
-      this.fpWeaponGroup.position.y = THREE.MathUtils.damp(this.fpWeaponGroup.position.y, aimY + bob, 14, dt);
+      const sprintBlend = this.isSprintingNow && speed > 1.5 && !this.isAiming && reloadProgress <= 0 ? 1 : 0;
+      const moveBobFreq = this.isSprintingNow ? 13.5 : 9.2;
+      const moveBobAmp = this.isSprintingNow ? 0.022 : this.isAiming ? 0.003 : 0.011;
+      const bobY = Math.min(1, len) * Math.sin(this.clock.elapsedTime * moveBobFreq) * moveBobAmp;
+      const bobX = Math.min(1, len) * Math.cos(this.clock.elapsedTime * moveBobFreq * 0.5) * moveBobAmp * 0.7;
+
+      const baseOff = this.isAiming ? wepProf.adsOffset : sprintBlend > 0.5 ? wepProf.sprintOffset : wepProf.hipOffset;
+      const drawDip = switchProgress < 1 ? (1 - switchProgress) * 0.16 : 0;
+      this.fpWeaponGroup.position.x = THREE.MathUtils.damp(this.fpWeaponGroup.position.x, baseOff.x + bobX, 15, dt);
+      this.fpWeaponGroup.position.y = THREE.MathUtils.damp(this.fpWeaponGroup.position.y, baseOff.y + bobY - drawDip, 15, dt);
+      this.fpWeaponGroup.position.z = THREE.MathUtils.damp(this.fpWeaponGroup.position.z, baseOff.z, 15, dt);
+
       const reloadDip = reloadProgress > 0 ? Math.sin(reloadProgress * Math.PI) : 0;
-      this.fpWeaponRecoilGroup.position.z = this.weaponRecoil * 0.075;
-      this.fpWeaponRecoilGroup.position.y = -reloadDip * 0.095;
-      this.fpWeaponRecoilGroup.rotation.x = this.weaponRecoil * 0.14 - reloadDip * 0.55;
-      this.fpWeaponRecoilGroup.rotation.z = reloadDip * 0.32;
-      this.fpMagMesh.position.y = -0.11 - reloadDip * 0.14;
-      this.fpMinigunRotor.rotation.z = this.minigunRotorAngle;
+      const magOutCurve =
+        reloadProgress > 0 && reloadProgress < 0.36
+          ? reloadProgress / 0.36
+          : reloadProgress >= 0.36 && reloadProgress < 0.74
+          ? 1 - (reloadProgress - 0.36) / 0.38
+          : 0;
+      const boltKick =
+        reloadProgress >= 0.74 && reloadProgress < 1
+          ? Math.sin(((reloadProgress - 0.74) / 0.26) * Math.PI)
+          : 0;
+      const inspectSin = inspectProgress > 0 ? Math.sin(inspectProgress * Math.PI) : 0;
+
+      const targetSprintRotX = sprintBlend > 0.5 ? wepProf.sprintOffset.rotX : 0;
+      const targetSprintRotY = sprintBlend > 0.5 ? wepProf.sprintOffset.rotY : 0;
+      const targetSprintRotZ = sprintBlend > 0.5 ? wepProf.sprintOffset.rotZ : 0;
+
+      const rPitch = wepProf.reloadStyle === 'slide_rack' ? 0.36 : wepProf.reloadStyle === 'warhead_tube' ? 0.65 : 0.52;
+      const rRoll = wepProf.reloadStyle === 'drum_latch' ? -0.34 : wepProf.reloadStyle === 'warhead_tube' ? 0.42 : 0.32;
+
+      this.fpWeaponRecoilGroup.position.z =
+        this.weaponRecoil * wepProf.recoil.kickZ + boltKick * 0.032;
+      this.fpWeaponRecoilGroup.position.y =
+        -reloadDip * 0.088 + inspectSin * 0.045 - drawDip * 0.4;
+      this.fpWeaponRecoilGroup.rotation.x = THREE.MathUtils.damp(
+        this.fpWeaponRecoilGroup.rotation.x,
+        this.weaponRecoil * wepProf.recoil.pitchRad -
+          reloadDip * rPitch +
+          boltKick * 0.14 +
+          inspectSin * 0.26 +
+          targetSprintRotX -
+          drawDip * 1.6,
+        18,
+        dt
+      );
+      this.fpWeaponRecoilGroup.rotation.y = THREE.MathUtils.damp(
+        this.fpWeaponRecoilGroup.rotation.y,
+        targetSprintRotY + inspectSin * 0.42,
+        14,
+        dt
+      );
+      this.fpWeaponRecoilGroup.rotation.z = THREE.MathUtils.damp(
+        this.fpWeaponRecoilGroup.rotation.z,
+        reloadDip * rRoll +
+          this.weaponRecoil * wepProf.recoil.rollRad +
+          inspectSin * 0.52 +
+          targetSprintRotZ,
+        16,
+        dt
+      );
+
+      // Synchronized magazine removal / insertion travel
+      this.fpMagMesh.position.y = -0.11 - magOutCurve * 0.22;
+      this.fpMagMesh.rotation.z = magOutCurve * 0.25;
+      this.fpMinigunRotor.rotation.z = this.minigunRotorAngle + (inspectSin > 0 && wepProf.inspectStyle === 'rotor_spin' ? inspectProgress * Math.PI * 4 : 0);
+
       const flashOn = this.muzzleFlashTimer > 0;
       this.fpMuzzleFlash.visible = flashOn;
       if (flashOn) {
@@ -7753,19 +8421,51 @@ export class DamEngine {
 
   private updateCamera(dt: number, elapsed: number): void {
     if (this.previewStage === 'intro') {
-      // Dramatic flyover: Lake -> Primary Dam -> Primary Reservoir -> Secondary Dam Powerhouse
-      const t = THREE.MathUtils.clamp(this.introElapsed / 3.8, 0, 1);
-      _v1.set(
-        THREE.MathUtils.lerp(-65, -24, t),
-        THREE.MathUtils.lerp(88, 34, t),
-        THREE.MathUtils.lerp(-140, 56, t)
-      );
-      _v2.set(-15, THREE.MathUtils.lerp(54, 18, t), THREE.MathUtils.lerp(-38, -14, t));
+      // Exact 3-stage cinematic startup tour using existing dam world geometry
+      const pose = evaluateStartupTourCamera(this.introElapsed);
+      if (pose.stage === 'title_reveal' && !this.startupTitleAudioPlayed) {
+        this.startupTitleAudioPlayed = true;
+        this.sound.playCinematicTitleImpact();
+      }
+      _v1.set(pose.camPos[0], pose.camPos[1], pose.camPos[2]);
+      _v2.set(pose.lookAt[0], pose.lookAt[1], pose.lookAt[2]);
       if (this.snapCameraNextFrame) {
         this.camera.position.copy(_v1);
         this.snapCameraNextFrame = false;
       } else {
-        this.camera.position.lerp(_v1, 1 - Math.exp(-3.5 * dt));
+        this.camera.position.lerp(_v1, 1 - Math.exp(-5.0 * dt));
+      }
+      if (Math.abs(this.camera.fov - pose.fov) > 0.08) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, pose.fov, 6.0, dt);
+        this.camera.updateProjectionMatrix();
+      }
+      this.camera.lookAt(_v2);
+      return;
+    }
+
+    if (
+      (this.previewStage === 'overview' ||
+        this.previewStage === 'vehicle_garage' ||
+        this.previewStage === 'ecosystem_select') &&
+      this.overviewTarget
+    ) {
+      const orbit = computeOrbitCameraPose({
+        target: this.overviewTarget.target,
+        distance: this.overviewDist,
+        yawRad: this.overviewYaw,
+        pitchRad: this.overviewPitch,
+      });
+      _v1.set(orbit.camPos[0], orbit.camPos[1], orbit.camPos[2]);
+      _v2.set(orbit.lookAt[0], orbit.lookAt[1], orbit.lookAt[2]);
+      if (this.snapCameraNextFrame) {
+        this.camera.position.copy(_v1);
+        this.snapCameraNextFrame = false;
+      } else {
+        this.camera.position.lerp(_v1, 1 - Math.exp(-5.5 * dt));
+      }
+      if (Math.abs(this.camera.fov - this.overviewTarget.fov) > 0.1) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.overviewTarget.fov, 6.0, dt);
+        this.camera.updateProjectionMatrix();
       }
       this.camera.lookAt(_v2);
       return;
@@ -7868,10 +8568,12 @@ export class DamEngine {
       _v1.set(this.playerPos.x + shakeX * 0.4, this.playerPos.y + 1.95 + shakeY * 0.4, this.playerPos.z);
       this.camera.position.copy(_v1);
       const lookDist = 12;
+      const effPitch = THREE.MathUtils.clamp(this.cameraPitch + this.recoilCameraKick, -1.25, 1.25);
+      const effYaw = this.cameraYaw + this.recoilYawKick;
       _v2.set(
-        _v1.x - Math.sin(this.cameraYaw) * Math.cos(this.cameraPitch) * lookDist,
-        _v1.y - Math.sin(this.cameraPitch) * lookDist,
-        _v1.z - Math.cos(this.cameraYaw) * Math.cos(this.cameraPitch) * lookDist
+        _v1.x - Math.sin(effYaw) * Math.cos(effPitch) * lookDist,
+        _v1.y - Math.sin(effPitch) * lookDist,
+        _v1.z - Math.cos(effYaw) * Math.cos(effPitch) * lookDist
       );
       this.camera.lookAt(_v2);
       return;
@@ -9487,12 +10189,12 @@ export class DamEngine {
           _v1.copy(this.playerPos);
           _v1.y += 1.2;
           if (tr.mesh.position.distanceToSquared(_v1) < 1.32) {
-            const dmg = this.equippedTool === 'shield' ? tr.damage * 0.35 : tr.damage;
-            this.health = Math.max(0, this.health - dmg);
+            this.applyLocalIncomingDamage(
+              tr.damage,
+              'Eliminated and swept into the dam reservoir!',
+              tr.isRocket ? 'rocket_he' : 'ball_556'
+            );
             hit = true;
-            if (this.health <= 0) {
-              this.triggerPlayerDeathIntoWater('Eliminated and swept into the dam reservoir!');
-            }
           }
         }
       }
@@ -9504,15 +10206,19 @@ export class DamEngine {
         if (hitBot) {
           hit = true;
           if (!hitBot.isAlive) {
+            this.registerOutgoingHitFeedback('kill', tr.damage, 'metal');
             this.points += 40;
             if (hitBot.faction === 'raider') this.careerProfile.stats.raidsNeutralized++;
             this.persistCareer();
             this.sound.playPointChime();
             this.showAlert(`Neutralized ${hitBot.label}! (+40 pts)`);
+          } else {
+            this.registerOutgoingHitFeedback('armor', tr.damage, 'metal');
           }
         } else if (tr.mesh.position.distanceToSquared(this.voraxis.rig.root.position) < 68 * 68) {
           hit = true;
           this.voraxis.registerIncomingDamage(tr.damage);
+          this.registerOutgoingHitFeedback('armor', tr.damage, 'concrete');
           if (tr.isRocket) {
             this.points += 15;
           }
@@ -9524,6 +10230,7 @@ export class DamEngine {
             if (tr.mesh.position.distanceToSquared(_v1) < 1.8) {
               hit = true;
               this.mpClient.sendCombatHit(rid, tr.damage);
+              this.registerOutgoingHitFeedback('normal', tr.damage, 'metal');
               break;
             }
           }
@@ -9539,6 +10246,7 @@ export class DamEngine {
       const trailFade = Math.max(0.15, tr.life / Math.max(0.01, tr.maxLife));
       tr.trailMesh.scale.z = (tr.isRocket ? 1.2 : 1.0) * trailFade;
 
+      let impactMat: ImpactMaterial | null = null;
       const localSurfY = this.getLocalWaterSurfaceY(
         tr.mesh.position.x,
         tr.mesh.position.y,
@@ -9546,14 +10254,33 @@ export class DamEngine {
       );
       if (tr.mesh.position.y <= localSurfY && tr.mesh.position.y >= localSurfY - 2.5) {
         hit = true;
+        impactMat = 'water';
         this.emitSplash(tr.mesh.position.x, localSurfY + 0.15, tr.mesh.position.z, tr.isRocket ? 14 : 6, 4.5, 6.5);
       }
 
-      if (tr.isRocket && !hit) {
+      if (!hit) {
         const groundY = this.world.getGroundHeight(tr.mesh.position.x, tr.mesh.position.y + 1.0, tr.mesh.position.z);
-        if (tr.mesh.position.y <= groundY + 0.35 || this.hitsWall(tr.mesh.position.x, tr.mesh.position.y, tr.mesh.position.z)) {
+        if (tr.mesh.position.y <= groundY + 0.35) {
           hit = true;
-          if (tr.fromPlayer) {
+          impactMat = 'ground';
+          if (tr.isRocket && tr.fromPlayer) {
+            this.botManager.damageBotAtPoint(tr.mesh.position, 8.5, tr.damage * 0.85);
+          }
+        } else if (this.hitsWall(tr.mesh.position.x, tr.mesh.position.y, tr.mesh.position.z)) {
+          hit = true;
+          // Classify surface material cleanly using known dam world coordinates
+          const wx = tr.mesh.position.x;
+          const wy = tr.mesh.position.y;
+          const wz = tr.mesh.position.z;
+          impactMat =
+            wy > 16 && wy < 22 && Math.abs(wx) < 35 && wz > -20
+              ? 'glass'
+              : wx > 10 && wx < 42 && wz > -12 && wz < 18
+              ? 'metal'
+              : Math.abs(wx) > 65
+              ? 'wood'
+              : 'concrete';
+          if (tr.isRocket && tr.fromPlayer) {
             this.botManager.damageBotAtPoint(tr.mesh.position, 8.5, tr.damage * 0.85);
           }
         }
@@ -9561,6 +10288,7 @@ export class DamEngine {
 
       if (tr.isRocket && tr.mesh.position.z <= -29.2 && tr.mesh.position.z >= -44 && tr.mesh.position.y >= 24 && tr.mesh.position.y <= 68) {
         hit = true;
+        impactMat = 'concrete';
         this.spawnProceduralFracture(0.75, tr.mesh.position.x, tr.mesh.position.y);
         this.damIntegrity = Math.max(0, this.damIntegrity - 12);
         this.emitSplash(tr.mesh.position.x, tr.mesh.position.y - 1.5, tr.mesh.position.z + 1.5, 10, 6, 8);
@@ -9568,13 +10296,23 @@ export class DamEngine {
 
       if (hit || tr.life <= 0) {
         if (hit) {
-          this.spawnSparkBurst(
-            tr.mesh.position.x,
-            tr.mesh.position.y,
-            tr.mesh.position.z,
-            tr.isRocket ? 24 : 9,
-            tr.isRocket
-          );
+          if (impactMat) {
+            this.spawnMaterialImpact(
+              impactMat,
+              tr.mesh.position.x,
+              tr.mesh.position.y,
+              tr.mesh.position.z,
+              tr.isRocket ? 1.85 : 1.0
+            );
+          } else {
+            this.spawnSparkBurst(
+              tr.mesh.position.x,
+              tr.mesh.position.y,
+              tr.mesh.position.z,
+              tr.isRocket ? 24 : 9,
+              tr.isRocket
+            );
+          }
           if (tr.isRocket) this.sound.playExplosion();
         }
         tr.active = false;
@@ -9838,11 +10576,29 @@ export class DamEngine {
       },
       this.visibilityScratch
     );
-    this.world.hadalCavern.root.visible = this.visibilityScratch.hadalCavernVisible;
-    this.world.primordialExpanse.root.visible = this.visibilityScratch.primordialExpanseVisible;
-    this.world.vortarixIsland.root.visible = this.visibilityScratch.vortarixIslandVisible;
-    this.aetherChernobog.rig.root.visible = this.visibilityScratch.chernobogRigVisible;
-    this.voraxis.rig.root.visible = this.visibilityScratch.voraxisRigVisible;
+    const showcaseFocus =
+      (this.previewStage === 'overview' ||
+        this.previewStage === 'vehicle_garage' ||
+        this.previewStage === 'ecosystem_select') &&
+      this.overviewTarget
+        ? this.overviewTarget.biomeFocus
+        : null;
+    this.world.hadalCavern.root.visible =
+      showcaseFocus === 'hadal' || showcaseFocus === 'deep_lake'
+        ? true
+        : this.visibilityScratch.hadalCavernVisible;
+    this.world.primordialExpanse.root.visible =
+      showcaseFocus === 'primordial'
+        ? true
+        : this.visibilityScratch.primordialExpanseVisible;
+    this.world.vortarixIsland.root.visible =
+      showcaseFocus === 'ocean' ? true : this.visibilityScratch.vortarixIslandVisible;
+    this.aetherChernobog.rig.root.visible =
+      showcaseFocus === 'hadal' || showcaseFocus === 'deep_lake'
+        ? true
+        : this.visibilityScratch.chernobogRigVisible;
+    this.voraxis.rig.root.visible =
+      showcaseFocus === 'primordial' ? true : this.visibilityScratch.voraxisRigVisible;
 
     const inSurfaceDamView = (camY >= -35 && camZ > -1060 && camZ < 620) || pipActive;
     const inPrimarySightline = (camY >= -35 && camZ > -1060 && camZ < 240) || pipActive;
@@ -10001,13 +10757,13 @@ export class DamEngine {
       if (!s.active) continue;
       anySparkDirty = true;
       s.life -= dt;
-      s.vel.y -= 6.5 * dt;
+      s.vel.y -= (s.gravity ?? 6.5) * dt;
       s.pos.addScaledVector(s.vel, dt);
       if (s.life <= 0) {
         s.active = false;
         this.sparkDummy.scale.set(0, 0, 0);
       } else {
-        const sc = (s.life / s.maxLife) * 1.15;
+        const sc = (s.life / s.maxLife) * 1.15 * (s.scale ?? 1.0);
         this.sparkDummy.position.copy(s.pos);
         this.sparkDummy.scale.set(sc, sc, sc);
       }
@@ -10524,8 +11280,10 @@ export class DamEngine {
     }
 
     // 4x4 ATV & Submersible ROV transforms
-    exp.atvGroup.position.copy(this.atvPos);
+    exp.atvGroup.position.set(this.atvPos.x, this.atvPos.y + this.atvVisualOffsetY, this.atvPos.z);
+    exp.atvGroup.rotation.order = 'YXZ';
     exp.atvGroup.rotation.y = this.atvYaw;
+    exp.atvGroup.rotation.x = this.activeVehicle === 'atv' ? this.atvVisualPitchRad : 0;
     if (this.inVehicle && (Math.abs(this.touchMove.x) > 0.1 || Math.abs(this.touchMove.y) > 0.1 || this.keys['KeyW'] || this.keys['KeyS'])) {
       for (let wi = 0; wi < exp.atvWheels.length; wi++) {
         exp.atvWheels[wi].rotation.x += dt * 14;
@@ -10615,8 +11373,29 @@ export class DamEngine {
           grp.rotation.x = this.cobraFlightDyn[vt].pitchRad;
           grp.rotation.z = this.cobraFlightDyn[vt].bankRad;
         } else {
-          grp.position.copy(st.pos);
+          const yOff = vt === 'truck' ? this.truckVisualSagM : 0;
+          grp.position.set(st.pos.x, st.pos.y + yOff, st.pos.z);
           grp.rotation.y = st.yaw;
+          // Live hydraulic animations on Forklift tines & Excavator boom/cabin
+          if (vt === 'forklift' && grp.children.length >= 5) {
+            const h = 0.35 + (this.vehicleSim.forklift.forkHeightM - 0.15) * 0.65;
+            const halfSpread = this.vehicleSim.forklift.tineSpacingM * 0.5;
+            const tineL = grp.children[3];
+            const tineR = grp.children[4];
+            if (tineL && tineR) {
+              tineL.position.y = h;
+              tineR.position.y = h;
+              tineL.position.x = -halfSpread;
+              tineR.position.x = halfSpread;
+              tineL.rotation.x = (this.vehicleSim.forklift.forkTiltDeg * Math.PI) / 180;
+              tineR.rotation.x = (this.vehicleSim.forklift.forkTiltDeg * Math.PI) / 180;
+            }
+          } else if (vt === 'excavator' && grp.children.length >= 8) {
+            const cabYawRad = (this.vehicleSim.excavator.cabinYawDeg * Math.PI) / 180;
+            const boomPitchRad = -0.25 - (this.vehicleSim.excavator.boomAngleDeg * Math.PI) / 180 * 0.45;
+            grp.children[5].rotation.y = cabYawRad;
+            grp.children[6].rotation.x = boomPitchRad;
+          }
         }
       }
     }
@@ -11574,8 +12353,23 @@ export class DamEngine {
       points: this.points,
       health: this.health,
       maxHealth: this.maxHealth,
+      armor: Math.round(this.armor),
+      maxArmor: this.maxArmor,
       ammo: this.ammo,
       reserveAmmo: this.reserveAmmo,
+      hitFeedback: this.lastHitFeedback ? { ...this.lastHitFeedback } : null,
+      damageFlashSeq: this.damageFlashSeq,
+      damageFlashIntensity: Number(this.damageFlashIntensity.toFixed(2)),
+      startupPhase: (() => {
+        const sp = evaluateStartupTourCamera(this.introElapsed);
+        return {
+          stage: sp.stage,
+          elapsedSec: Number(this.introElapsed.toFixed(2)),
+          totalSec: STARTUP_TIMELINE.totalTourSec,
+          progressPct: Math.round(sp.progress01 * 100),
+          label: sp.label,
+        };
+      })(),
       role: this.role,
       selectedSpawnDam: this.selectedSpawnDam,
       equippedTool: this.equippedTool,
@@ -11597,6 +12391,8 @@ export class DamEngine {
       flashlightOn: this.flashlightOn,
       jetpackFuel: this.jetpackFuel,
       isSwimming: this.isSwimming,
+      vehicleSim: this.inVehicle && this.activeVehicle ? this.vehicleSim.getSnapshot(this.activeVehicle) : null,
+      smartOptimizer: this.smartOptimizer.getSnapshot(),
       downedInWater: this.downedInWaterTimer > 0,
       tabletValveCooldown: this.tabletValveCooldown,
       tabletTurbineCooldown: this.tabletTurbineCooldown,
@@ -11864,23 +12660,38 @@ export class DamEngine {
         };
       })(),
       creatureStatusEffect: this.creatureStatusEffect ? { ...this.creatureStatusEffect } : null,
-      weaponAnim: {
-        reloading: this.reloadTimer > 0,
-        reloadProgressPct:
+      weaponAnim: (() => {
+        const wp = getWeaponCombatProfile(this.equippedTool);
+        const rProg =
           this.reloadTimer > 0 && this.reloadDuration > 0
-            ? Math.round(Math.min(1, 1 - this.reloadTimer / this.reloadDuration) * 100)
-            : 0,
-        spinRatio: Number(this.minigunSpinRatio.toFixed(2)),
-        caliberLabel:
-          this.equippedTool === 'minigun'
-            ? '7.62MM ROTARY'
-            : this.equippedTool === 'rpg'
-            ? '84MM HEAT'
-            : this.equippedTool === 'pistol'
-            ? '9MM PULSE'
-            : '5.56MM GAUSS',
-        chamberReady: this.reloadTimer <= 0 && this.ammo > 0,
-      },
+            ? Math.min(1, 1 - this.reloadTimer / this.reloadDuration)
+            : 0;
+        const iProg =
+          this.weaponInspectTimer > 0 && this.weaponInspectDuration > 0
+            ? Math.min(1, 1 - this.weaponInspectTimer / this.weaponInspectDuration)
+            : 0;
+        const dProg =
+          this.weaponSwitchTimer > 0 && this.weaponSwitchDuration > 0
+            ? Math.min(1, 1 - this.weaponSwitchTimer / this.weaponSwitchDuration)
+            : 1;
+        return {
+          reloading: this.reloadTimer > 0,
+          reloadProgressPct: Math.round(rProg * 100),
+          reloadPhase: this.reloadTimer > 0 ? getReloadPhase(rProg) : 'ready',
+          isEmptyReload: this.reloadTimer > 0 && this.reloadIsEmpty,
+          inspecting: this.weaponInspectTimer > 0,
+          inspectProgressPct: Math.round(iProg * 100),
+          switching: this.weaponSwitchTimer > 0,
+          drawProgressPct: Math.round(dProg * 100),
+          spinRatio: Number(this.minigunSpinRatio.toFixed(2)),
+          caliberLabel: wp.caliberLabel,
+          ammoCategory: wp.ammoCategory,
+          ammoLabel: AMMO_CATEGORIES[wp.ammoCategory].shortLabel,
+          chamberReady: this.reloadTimer <= 0 && this.ammo > 0,
+          cameraPerspective: this.cameraMode,
+          feedbackIntensity: this.feedbackIntensity,
+        };
+      })(),
       facilitiesOverview: (() => {
         if (this.facilitiesCacheDirty || this.cachedFacilitiesOverview.length === 0) {
           this.cachedFacilitiesOverview = this.world.facilitiesBundle.records.map((rec) => {
