@@ -97,6 +97,8 @@ interface GameHUDProps {
   onUpdateVehicleInputSettings?: (next: Partial<VehicleInputSettings>) => void;
   onResetVehicleControls?: () => void;
   onUpdateMobileVehicleLayout?: (next: Partial<MobileVehicleLayoutSettings>) => void;
+  onTriggerBloodMoonCinematic?: (shotId: string) => void;
+  onDismissBloodMoonCinematic?: () => void;
 }
 
 const TOOL_LABELS: Record<ToolId, string> = {
@@ -200,6 +202,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onUpdateVehicleInputSettings,
   onResetVehicleControls,
   onUpdateMobileVehicleLayout,
+  onTriggerBloodMoonCinematic,
+  onDismissBloodMoonCinematic,
 }) => {
   const showTouch =
     graphics.touchControlsMode === 'on' ||
@@ -1479,6 +1483,57 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <div className="mt-1 pt-1 border-t border-white/10 text-[9px] text-cyan-200 leading-snug">
                   {telemetry.voraxisTracker.routeSummary}
                 </div>
+              </div>
+            )}
+            {telemetry.bloodMoon && (
+              <div className="pointer-events-auto bg-zinc-950/88 border border-rose-500/35 rounded px-2 py-1 text-[9px] font-mono-num text-zinc-200 shadow w-[152px]">
+                <div className="flex items-center justify-between gap-1">
+                  <span
+                    className={
+                      telemetry.bloodMoon.phase === 'BLOOD_MOON'
+                        ? 'text-rose-400 font-bold'
+                        : telemetry.bloodMoon.phase === 'SUNSET'
+                        ? 'text-amber-300 font-bold'
+                        : 'text-sky-300 font-bold'
+                    }
+                  >
+                    {telemetry.bloodMoon.phase === 'BLOOD_MOON'
+                      ? 'BLOOD MOON'
+                      : telemetry.bloodMoon.phase}
+                  </span>
+                  <span className="text-zinc-100">{telemetry.bloodMoon.formattedClock}</span>
+                </div>
+                <div className="flex items-center justify-between text-[8.5px] text-zinc-400 mt-0.5">
+                  <span>{Math.ceil(telemetry.bloodMoon.phaseRemainingMin)}m left</span>
+                  <span>
+                    Sunset {Math.max(0, Math.ceil(330 - telemetry.bloodMoon.cycleMinute))}m
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[8.5px] text-zinc-400">
+                  <span className="truncate capitalize">
+                    {telemetry.bloodMoon.weatherKind.replace(/_/g, ' ')}
+                  </span>
+                  <span>C{telemetry.bloodMoon.cycleNumber}</span>
+                </div>
+                {telemetry.titanEncounter?.activeCinematicShot ? (
+                  <button
+                    onClick={() => onDismissBloodMoonCinematic?.()}
+                    className="mt-1 w-full py-0.5 rounded bg-rose-900/70 hover:bg-rose-800 border border-rose-400/50 text-[8.5px] font-semibold text-rose-100 cursor-pointer"
+                  >
+                    Exit View
+                  </button>
+                ) : telemetry.titanEncounter?.recommendedCinematicShot ? (
+                  <button
+                    onClick={() =>
+                      onTriggerBloodMoonCinematic?.(
+                        telemetry.titanEncounter!.recommendedCinematicShot!
+                      )
+                    }
+                    className="mt-1 w-full py-0.5 rounded bg-zinc-900/90 hover:bg-rose-950/80 border border-rose-500/40 text-[8.5px] font-semibold text-rose-200 cursor-pointer truncate"
+                  >
+                    View: {telemetry.titanEncounter.recommendedCinematicShot.replace(/_/g, ' ')}
+                  </button>
+                ) : null}
               </div>
             )}
             <TacticalMinimap telemetry={telemetry} />

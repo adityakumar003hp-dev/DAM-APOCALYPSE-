@@ -752,11 +752,13 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Authoritative server tick: match countdowns, SCADA hacks, stale connection sweeps & custom room TTL
+  // Authoritative server tick: match countdowns, SCADA hacks, Blood Moon clock sync, stale connection sweeps & custom room TTL
+  let bloodMoonBroadcastTick = 0;
   setInterval(() => {
     const now = Date.now();
     const tickRes = registry.tick(now);
     let lobbyDirty = false;
+    bloodMoonBroadcastTick++;
 
     for (const srv of tickRes.startedServers) {
       broadcastToRoom(srv, {
@@ -775,6 +777,21 @@ async function startServer(): Promise<void> {
         breached: true,
         serverTime: now,
       });
+    }
+
+    if (bloodMoonBroadcastTick % 4 === 0) {
+      for (const srv of registry.listRawServers()) {
+        if (srv.clients.size > 0 && srv.shared.bloodMoon) {
+          broadcastToRoom(srv, {
+            type: 'world:bloodmoon',
+            totalElapsedMinutes: srv.shared.bloodMoon.totalElapsedMinutes,
+            cycleNumber: Math.floor(srv.shared.bloodMoon.totalElapsedMinutes / 330) + 1,
+            timeScale: srv.shared.bloodMoon.timeScale,
+            titanEncounter: srv.shared.titanEncounter,
+            serverTime: now,
+          });
+        }
+      }
     }
 
     for (const t of tickRes.timedOutPlayers) {

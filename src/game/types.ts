@@ -1,6 +1,8 @@
 import type { EcosystemTelemetrySnapshot } from './primordialEcosystemSim';
 import type { VehicleTelemetrySnapshot } from './vehicleTypes';
 import type { SmartOptimizerSnapshot } from './smartOptimizer';
+import type { BloodMoonTelemetry } from './bloodMoonDirector';
+import type { TitanEncounterTelemetry } from './titanEncounterDirector';
 
 export type TeamRole =
   | 'engineer'
@@ -1245,6 +1247,8 @@ export interface MovementTelemetry {
 }
 
 export interface DamTelemetry {
+  bloodMoon?: BloodMoonTelemetry;
+  titanEncounter?: TitanEncounterTelemetry;
   waterLevel: number;
   safetyLevel: number;
   criticalLevel: number;

@@ -246,6 +246,40 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({ telemetry }) =
       ctx.fillText('VRX', 0, -7);
       ctx.restore();
     }
+    // Live Chernobog Tracker Vector (CHB) & inter-titan confrontation vector (Facility Radar Telemetry)
+    const enc = telemetry.titanEncounter;
+    if (enc && (enc.chernobogAwakened || enc.disturbanceLevel >= 0.3)) {
+      const chx = Math.max(10, Math.min(MAP_W - 10, toCanvasX(enc.chernobogPos[0])));
+      const chy = Math.max(10, Math.min(MAP_H - 10, toCanvasY(enc.chernobogPos[2])));
+      if (enc.voraxisAwakened && telemetry.voraxisTracker.enabled) {
+        const vx = Math.max(10, Math.min(MAP_W - 10, toCanvasX(enc.voraxisPos[0])));
+        const vy = Math.max(10, Math.min(MAP_H - 10, toCanvasY(enc.voraxisPos[2])));
+        ctx.save();
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.85)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 2]);
+        ctx.beginPath();
+        ctx.moveTo(chx, chy);
+        ctx.lineTo(vx, vy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.translate(chx, chy);
+      ctx.fillStyle = '#a855f7';
+      ctx.strokeStyle = '#f3e8ff';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e9d5ff';
+      ctx.font = 'bold 7px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('CHB', 0, -7);
+      ctx.restore();
+    }
   }, [collapsed, telemetry]);
 
   return (
@@ -281,6 +315,14 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({ telemetry }) =
             <div className="flex items-center justify-between px-1.5 py-0.5 border-t border-white/10 text-[9px] font-mono-num text-rose-300">
               <span>VRX {telemetry.voraxisTracker.compassCardinal} {telemetry.voraxisTracker.bearingDeg}°</span>
               <span>{telemetry.voraxisTracker.distanceM}m</span>
+            </div>
+          )}
+          {telemetry.titanEncounter && telemetry.titanEncounter.stage !== 'dormant' && (
+            <div className="flex items-center justify-between px-1.5 py-0.5 border-t border-rose-500/25 bg-rose-950/35 text-[8.5px] font-mono-num text-rose-200">
+              <span className="truncate max-w-[92px] uppercase">
+                {telemetry.titanEncounter.stage.replace(/_/g, ' ')}
+              </span>
+              <span>{telemetry.titanEncounter.interTitanDistanceM}m</span>
             </div>
           )}
         </div>

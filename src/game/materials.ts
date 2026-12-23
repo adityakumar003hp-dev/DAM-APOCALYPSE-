@@ -26,6 +26,10 @@ export interface WaterUniforms {
   uPlanarReflTex: THREE.IUniform<THREE.Texture | null>;
   uPlanarReflMatrix: THREE.IUniform<THREE.Matrix4>;
   uPlanarPlaneY: THREE.IUniform<number>;
+  uMoonDir: THREE.IUniform<THREE.Vector3>;
+  uMoonColor: THREE.IUniform<THREE.Color>;
+  uMoonIntensity: THREE.IUniform<number>;
+  uCrimsonFactor: THREE.IUniform<number>;
 }
 
 export function createReservoirWaterMaterial(): {
@@ -57,6 +61,10 @@ export function createReservoirWaterMaterial(): {
     uPlanarReflTex: { value: null },
     uPlanarReflMatrix: { value: new THREE.Matrix4() },
     uPlanarPlaneY: { value: 0.0 },
+    uMoonDir: { value: new THREE.Vector3(0.45, 0.35, -0.78).normalize() },
+    uMoonColor: { value: new THREE.Color('#e03b2f') },
+    uMoonIntensity: { value: 0.0 },
+    uCrimsonFactor: { value: 0.0 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -124,6 +132,10 @@ export function createReservoirWaterMaterial(): {
       uniform float uHasPlanarRefl;
       uniform sampler2D uPlanarReflTex;
       uniform float uPlanarPlaneY;
+      uniform vec3 uMoonDir;
+      uniform vec3 uMoonColor;
+      uniform float uMoonIntensity;
+      uniform float uCrimsonFactor;
 
       varying vec3 vWorldPos;
       varying float vWaveH;
@@ -363,6 +375,17 @@ export function createReservoirWaterMaterial(): {
         // Sun / Moon & Lightning Specular Glints
         vec3 specTint = mix(uSunColor, vec3(0.88, 0.95, 1.0), 0.45);
         color += specTint * specTight + mix(vec3(0.65, 0.86, 1.0), specTint, 0.4) * specBroad;
+
+        // Blood Moon directional crimson moonlight water-glint path & subtle crest highlights
+        if (uMoonIntensity > 0.02) {
+          vec3 Lm = normalize(uMoonDir);
+          vec3 Hm = normalize(Lm + V);
+          float mNdotH = max(dot(N, Hm), 0.0001);
+          float mTight = min(1.35, pow(mNdotH, 160.0) * 1.15 * uMoonIntensity);
+          float mBroad = min(0.32, pow(mNdotH, 18.0) * 0.22 * uMoonIntensity);
+          float mRim = clamp(vWaveH * 2.4 + 0.22, 0.0, 1.0) * fresnel * uCrimsonFactor * 0.28;
+          color += uMoonColor * (mTight + mBroad + mRim);
+        }
 
         // Shoreline contact foam, Waterfall plunge pools, Gorge whitewater rapids, Breach & Centered Turbine Wake foam
         float wallContact = (1.0 - isUpstream) * (1.0 - smoothstep(-2.5, 5.5, vWorldPos.z)) * (1.0 - smoothstep(42.0, 58.0, abs(vWorldPos.x + 12.0)));
@@ -741,6 +764,18 @@ export function createSkyDomeMaterial(): {
     uSunDir: THREE.IUniform<THREE.Vector3>;
     uCloudCover: THREE.IUniform<number>;
     uLightningFlash: THREE.IUniform<number>;
+    uMoonDir: THREE.IUniform<THREE.Vector3>;
+    uMoonColor: THREE.IUniform<THREE.Color>;
+    uMoonIntensity: THREE.IUniform<number>;
+    uMoonHaloIntensity: THREE.IUniform<number>;
+    uCrimsonFactor: THREE.IUniform<number>;
+    uCloudCrimsonEdge: THREE.IUniform<THREE.Color>;
+    uCloudShadowColor: THREE.IUniform<THREE.Color>;
+    uAuroraIntensity: THREE.IUniform<number>;
+    uAuroraCrimsonMix: THREE.IUniform<number>;
+    uStarVisibility: THREE.IUniform<number>;
+    uStarDimNearMoon: THREE.IUniform<number>;
+    uFalseDawn: THREE.IUniform<number>;
   };
 } {
   const uniforms = {
@@ -751,6 +786,18 @@ export function createSkyDomeMaterial(): {
     uSunDir: { value: new THREE.Vector3(0.4, 0.35, -0.7).normalize() },
     uCloudCover: { value: 0.62 },
     uLightningFlash: { value: 0.0 },
+    uMoonDir: { value: new THREE.Vector3(0.45, -0.35, -0.78).normalize() },
+    uMoonColor: { value: new THREE.Color('#e03b2f') },
+    uMoonIntensity: { value: 0.0 },
+    uMoonHaloIntensity: { value: 0.0 },
+    uCrimsonFactor: { value: 0.0 },
+    uCloudCrimsonEdge: { value: new THREE.Color('#d93c32') },
+    uCloudShadowColor: { value: new THREE.Color('#1d0c12') },
+    uAuroraIntensity: { value: 0.0 },
+    uAuroraCrimsonMix: { value: 0.0 },
+    uStarVisibility: { value: 0.8 },
+    uStarDimNearMoon: { value: 0.24 },
+    uFalseDawn: { value: 0.0 },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -773,6 +820,18 @@ export function createSkyDomeMaterial(): {
       uniform vec3 uSunDir;
       uniform float uCloudCover;
       uniform float uLightningFlash;
+      uniform vec3 uMoonDir;
+      uniform vec3 uMoonColor;
+      uniform float uMoonIntensity;
+      uniform float uMoonHaloIntensity;
+      uniform float uCrimsonFactor;
+      uniform vec3 uCloudCrimsonEdge;
+      uniform vec3 uCloudShadowColor;
+      uniform float uAuroraIntensity;
+      uniform float uAuroraCrimsonMix;
+      uniform float uStarVisibility;
+      uniform float uStarDimNearMoon;
+      uniform float uFalseDawn;
       varying vec3 vWorldDir;
 
       float hash(vec2 p) {
@@ -832,20 +891,52 @@ export function createSkyDomeMaterial(): {
         sky += uSunColor * (miePhase * (0.5 + 0.5 * dayWeight) + sunDisc);
 
         // Atmospheric ionosphere shimmer & orbital starfield visible during dusk/night/high altitude
-        float nightWeight = 1.0 - dayWeight;
+        vec3 moonDir = normalize(uMoonDir);
+        float moonCos = dot(d, moonDir);
+        float moonAmt = max(moonCos, 0.0);
+        float moonStarDim = uMoonIntensity > 0.04
+          ? smoothstep(0.05, uStarDimNearMoon, acos(clamp(moonCos, -1.0, 1.0)))
+          : 1.0;
+
+        float nightWeight = clamp(max(1.0 - dayWeight, uStarVisibility * 0.85), 0.0, 1.0);
         if (d.y > 0.04 && nightWeight > 0.02) {
           vec2 starCell = floor(d.xz / (d.y + 0.28) * 105.0);
           float starSeed = hash(starCell);
           float twinkle = 0.6 + 0.4 * sin(uTime * (2.2 + starSeed * 4.5) + starSeed * 40.0);
           float starSpark = smoothstep(0.992, 0.9992, starSeed) * twinkle * smoothstep(0.04, 0.25, d.y);
-          sky += vec3(0.74, 0.92, 1.0) * starSpark * 1.2 * nightWeight;
+          sky += vec3(0.74, 0.92, 1.0) * starSpark * 1.2 * nightWeight * moonStarDim;
 
           float auroraBand = sin(d.x * 7.5 + d.z * 4.2 + uTime * 0.35) * cos(d.z * 6.0 - uTime * 0.25);
           float auroraMask = smoothstep(0.15, 0.72, auroraBand) * smoothstep(0.08, 0.4, d.y) * (1.0 - smoothstep(0.45, 0.88, d.y));
-          sky += mix(vec3(0.04, 0.58, 0.72), vec3(0.12, 0.85, 0.68), 0.5 + 0.5 * sin(d.x * 3.0)) * auroraMask * 0.24 * nightWeight;
+          vec3 auroraBaseCol = mix(vec3(0.04, 0.58, 0.72), vec3(0.12, 0.85, 0.68), 0.5 + 0.5 * sin(d.x * 3.0));
+          vec3 auroraCrimsonCol = mix(vec3(0.68, 0.10, 0.16), vec3(0.92, 0.24, 0.18), 0.5 + 0.5 * cos(d.z * 2.5 + uTime * 0.2));
+          vec3 auroraCol = mix(auroraBaseCol, auroraCrimsonCol, clamp(uAuroraCrimsonMix, 0.0, 1.0));
+          float auroraGain = max(0.24 * nightWeight, uAuroraIntensity * 0.62);
+          sky += auroraCol * auroraMask * auroraGain;
         }
 
-        // Dual-layer volumetric clouds with Beer-Powder self-shadowing & forward-scattered silver lining
+        // True 3D Blood Moon disc with procedural maria craters, limb darkening & crimson atmospheric halo
+        if (uMoonIntensity > 0.02 && moonDir.y > -0.18) {
+          float moonDiscMask = smoothstep(0.9942, 0.9956, moonAmt);
+          float moonLimb = smoothstep(0.9942, 0.9994, moonAmt);
+          float maria = fbm(d.xy * 26.0 + d.zz * 14.0);
+          vec3 moonSurf = mix(uMoonColor * 0.42, uMoonColor * 1.48 + vec3(0.22, 0.04, 0.02), clamp(moonLimb * 0.72 + maria * 0.48, 0.0, 1.0));
+          float haloInner = pow(moonAmt, 42.0) * 0.65 * uMoonHaloIntensity;
+          float haloRing = exp(-pow((acos(clamp(moonCos, -1.0, 1.0)) - 0.22) * 14.0, 2.0)) * 0.24 * uMoonHaloIntensity;
+          float scatterWide = pow(moonAmt, 6.0) * 0.36 * uCrimsonFactor * uMoonHaloIntensity;
+          sky += uMoonColor * (haloInner + haloRing + scatterWide);
+          sky = mix(sky, moonSurf * (0.9 + uMoonIntensity * 0.42), moonDiscMask * smoothstep(-0.08, 0.06, d.y));
+        }
+
+        // Subtle crimson atmospheric horizon scattering & False Dawn glow
+        if (uCrimsonFactor > 0.01) {
+          sky += vec3(0.46, 0.08, 0.09) * horizonGlow * uCrimsonFactor * (0.45 + pow(moonAmt, 2.0) * 0.55);
+        }
+        if (uFalseDawn > 0.01) {
+          sky += vec3(0.55, 0.36, 0.42) * horizonGlow * uFalseDawn * 0.35;
+        }
+
+        // Dual-layer volumetric clouds with Beer-Powder self-shadowing & forward-scattered silver/crimson lining
         if (d.y > 0.01) {
           vec2 cloudUv = d.xz / (d.y + 0.14) * 1.25 + vec2(uTime * 0.009, uTime * 0.0035);
           float c = fbm(cloudUv);
@@ -853,20 +944,23 @@ export function createSkyDomeMaterial(): {
           float cirrus = fbm(cloudUv * 2.4 + vec2(-uTime * 0.014, uTime * 0.007)) * 0.35;
           float cloudDensity = c + detail;
 
-          vec2 sunOffset = normalize(sunDir.xz + vec2(0.001, 0.001)) * 0.11;
-          float cSun = fbm(cloudUv + sunOffset);
-          float beer = exp(-max(0.0, cSun - 0.32) * 3.2);
+          vec2 litDirXZ = normalize(mix(sunDir.xz, moonDir.xz, clamp(uCrimsonFactor * 1.2, 0.0, 1.0)) + vec2(0.001, 0.001)) * 0.11;
+          float cLit = fbm(cloudUv + litDirXZ);
+          float beer = exp(-max(0.0, cLit - 0.32) * 3.2);
           float powder = 1.0 - exp(-max(0.05, cloudDensity) * 2.6);
-          float litTerm = clamp(mix(beer * powder * 1.45, 0.55 + (c - cSun) * 2.8, 0.45), 0.12, 1.0);
+          float litTerm = clamp(mix(beer * powder * 1.45, 0.55 + (c - cLit) * 2.8, 0.45), 0.12, 1.0);
 
           float cloudMask = smoothstep(1.04 - uCloudCover, 0.94, cloudDensity) * smoothstep(0.01, 0.22, d.y);
           float cirrusMask = smoothstep(0.58, 0.86, cirrus) * (1.0 - cloudMask * 0.7) * smoothstep(0.06, 0.38, d.y) * 0.28;
-          vec3 cloudShadow = mix(uHorizonColor * 0.52, uTopColor * 0.68, 0.38);
-          vec3 cloudLit = mix(uHorizonColor * 1.24, uSunColor * 1.15, 0.38 + pow(sunAmt, 2.2) * 0.62);
+          vec3 cloudShadowBase = mix(uHorizonColor * 0.52, uTopColor * 0.68, 0.38);
+          vec3 cloudShadow = mix(cloudShadowBase, uCloudShadowColor, clamp(uCrimsonFactor * 0.9, 0.0, 1.0));
+          vec3 cloudLitBase = mix(uHorizonColor * 1.24, uSunColor * 1.15, 0.38 + pow(sunAmt, 2.2) * 0.62);
+          vec3 cloudLit = mix(cloudLitBase, uCloudCrimsonEdge * (0.85 + pow(moonAmt, 3.0) * 0.65), clamp(uCrimsonFactor * 0.95, 0.0, 1.0));
           vec3 cloudCol = mix(cloudShadow, cloudLit, litTerm * smoothstep(0.34, 0.86, cloudDensity));
           cloudCol += uSunColor * (pow(sunAmt, 10.0) * 0.48 + miePhase * 0.22) * (1.0 - smoothstep(0.52, 0.9, cloudDensity));
+          cloudCol += uCloudCrimsonEdge * (pow(moonAmt, 8.0) * 0.58 * uMoonHaloIntensity) * (1.0 - smoothstep(0.45, 0.92, cloudDensity));
           cloudCol += vec3(0.75, 0.88, 1.0) * uLightningFlash * (0.48 + c * 0.82);
-          sky = mix(sky, mix(uHorizonColor, uSunColor * 1.08, 0.35), cirrusMask);
+          sky = mix(sky, mix(uHorizonColor, mix(uSunColor * 1.08, uCloudCrimsonEdge, uCrimsonFactor * 0.7), 0.35), cirrusMask);
           sky = mix(sky, cloudCol, cloudMask * 0.92);
         }
 

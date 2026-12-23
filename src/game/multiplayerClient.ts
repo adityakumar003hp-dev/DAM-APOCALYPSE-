@@ -1,3 +1,4 @@
+import type { TitanEncounterSyncPayload } from './titanEncounterDirector';
 import type {
   CreateServerPayload,
   PublicServerInfo,
@@ -42,6 +43,12 @@ export interface RoomSharedSync {
     cooldownUntil: number;
     gatesJammedUntil: number;
   };
+  bloodMoon?: {
+    totalElapsedMinutes: number;
+    timeScale: number;
+    lastTickMs: number;
+  };
+  titanEncounter?: TitanEncounterSyncPayload;
 }
 
 export interface MultiplayerCallbacks {
@@ -71,6 +78,13 @@ export interface MultiplayerCallbacks {
   onRoomStateUpdate?: (server: PublicServerInfo, serverTime: number) => void;
   onMatchCountdown?: (server: PublicServerInfo, countdownEndsAt: number, serverTime: number) => void;
   onMatchStarted?: (server: PublicServerInfo, serverTime: number) => void;
+  onBloodMoonSync?: (sync: {
+    totalElapsedMinutes: number;
+    cycleNumber: number;
+    timeScale?: number;
+    serverTime?: number;
+  }) => void;
+  onTitanEncounterSync?: (sync: TitanEncounterSyncPayload) => void;
   onJoinRejected?: (code: string, message: string) => void;
   onMatchError?: (message: string) => void;
 }
@@ -445,6 +459,16 @@ export class MultiplayerClient {
             );
           } else if (type === 'combat:hit') {
             this.callbacks.onCombatHit(String(msg.attackerId || ''), Number(msg.damage) || 0);
+          } else if (type === 'world:bloodmoon') {
+            this.callbacks.onBloodMoonSync?.({
+              totalElapsedMinutes: Number(msg.totalElapsedMinutes) || 0,
+              cycleNumber: Number(msg.cycleNumber) || 1,
+              timeScale: typeof msg.timeScale === 'number' ? msg.timeScale : undefined,
+              serverTime: Number(msg.serverTime) || Date.now(),
+            });
+            if (msg.titanEncounter && typeof msg.titanEncounter === 'object') {
+              this.callbacks.onTitanEncounterSync?.(msg.titanEncounter as TitanEncounterSyncPayload);
+            }
           } else if (type === 'pong') {
             const sentAt = Number(msg.clientTime);
             if (Number.isFinite(sentAt) && sentAt > 0) {

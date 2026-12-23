@@ -1221,6 +1221,10 @@ export default function App() {
           onUpdateVehicleInputSettings={(next) => engineRef.current?.updateVehicleInputSettings(next)}
           onResetVehicleControls={() => engineRef.current?.resetVehicleControls()}
           onUpdateMobileVehicleLayout={(next) => engineRef.current?.updateMobileVehicleLayout(next)}
+          onTriggerBloodMoonCinematic={(shotId) =>
+            engineRef.current?.triggerBloodMoonCinematic(shotId as never)
+          }
+          onDismissBloodMoonCinematic={() => engineRef.current?.dismissBloodMoonCinematic()}
         />
       )}
 

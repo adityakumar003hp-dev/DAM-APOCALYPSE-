@@ -15,6 +15,19 @@ export class SoundEngine {
   private lastImpactSoundAt = 0;
   private lastShellSoundAt = 0;
   private lastHitMarkerAt = 0;
+  // Blood Moon layered atmospheric + adaptive soundtrack continuous nodes
+  private bloodMoonDroneOscA: OscillatorNode | null = null;
+  private bloodMoonDroneOscB: OscillatorNode | null = null;
+  private bloodMoonDroneFilter: BiquadFilterNode | null = null;
+  private bloodMoonDroneGain: GainNode | null = null;
+  private windBedFilter: BiquadFilterNode | null = null;
+  private windBedGain: GainNode | null = null;
+  private musicPulseOsc: OscillatorNode | null = null;
+  private musicPulseFilter: BiquadFilterNode | null = null;
+  private musicPulseGain: GainNode | null = null;
+  private lastChernobogSoundAt = 0;
+  private lastVoraxisSpatialAt = 0;
+  private lastMusicBeatAt = 0;
 
   public init(): void {
     if (this.initialized || typeof window === 'undefined') return;
@@ -101,6 +114,56 @@ export class SoundEngine {
     this.vehicleFilter.connect(this.vehicleGain);
     this.vehicleGain.connect(this.masterGain);
     this.vehicleOsc.start();
+
+    // Continuous Blood Moon atmospheric drone (sub-harmonic crimson bed, silent in calm daylight)
+    this.bloodMoonDroneOscA = this.ctx.createOscillator();
+    this.bloodMoonDroneOscB = this.ctx.createOscillator();
+    this.bloodMoonDroneOscA.type = 'sawtooth';
+    this.bloodMoonDroneOscB.type = 'triangle';
+    this.bloodMoonDroneOscA.frequency.value = 38;
+    this.bloodMoonDroneOscB.frequency.value = 57;
+    this.bloodMoonDroneFilter = this.ctx.createBiquadFilter();
+    this.bloodMoonDroneFilter.type = 'lowpass';
+    this.bloodMoonDroneFilter.frequency.value = 110;
+    this.bloodMoonDroneFilter.Q.value = 1.4;
+    this.bloodMoonDroneGain = this.ctx.createGain();
+    this.bloodMoonDroneGain.gain.value = 0.0;
+    this.bloodMoonDroneOscA.connect(this.bloodMoonDroneFilter);
+    this.bloodMoonDroneOscB.connect(this.bloodMoonDroneFilter);
+    this.bloodMoonDroneFilter.connect(this.bloodMoonDroneGain);
+    this.bloodMoonDroneGain.connect(this.masterGain);
+    this.bloodMoonDroneOscA.start();
+    this.bloodMoonDroneOscB.start();
+
+    // Layered ecosystem wind (foliage/aerial altitude wind bed)
+    const windSrc = this.ctx.createBufferSource();
+    windSrc.buffer = noiseBuffer;
+    windSrc.loop = true;
+    this.windBedFilter = this.ctx.createBiquadFilter();
+    this.windBedFilter.type = 'bandpass';
+    this.windBedFilter.frequency.value = 380;
+    this.windBedFilter.Q.value = 1.1;
+    this.windBedGain = this.ctx.createGain();
+    this.windBedGain.gain.value = 0.0;
+    windSrc.connect(this.windBedFilter);
+    this.windBedFilter.connect(this.windBedGain);
+    this.windBedGain.connect(this.masterGain);
+    windSrc.start();
+
+    // Adaptive procedural titan-encounter soundtrack bed (original harmonic low brass/cello pulse)
+    this.musicPulseOsc = this.ctx.createOscillator();
+    this.musicPulseOsc.type = 'sawtooth';
+    this.musicPulseOsc.frequency.value = 55;
+    this.musicPulseFilter = this.ctx.createBiquadFilter();
+    this.musicPulseFilter.type = 'lowpass';
+    this.musicPulseFilter.frequency.value = 180;
+    this.musicPulseFilter.Q.value = 1.8;
+    this.musicPulseGain = this.ctx.createGain();
+    this.musicPulseGain.gain.value = 0.0;
+    this.musicPulseOsc.connect(this.musicPulseFilter);
+    this.musicPulseFilter.connect(this.musicPulseGain);
+    this.musicPulseGain.connect(this.masterGain);
+    this.musicPulseOsc.start();
 
     this.initialized = true;
   }
@@ -859,6 +922,213 @@ export class SoundEngine {
     }
   }
 
+  /** Spatial distance-attenuated Voraxis trigger (respects voice budget / anti-spam). */
+  public playVoraxisSpatialSound(
+    kind:
+      | 'seismic_roar'
+      | 'predator_sonar'
+      | 'cataclysm_pulse'
+      | 'storm_wings'
+      | 'null_shield'
+      | 'hydro_surge'
+      | 'titan_strike',
+    distanceM: number
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastVoraxisSpatialAt < 0.28) return;
+    if (distanceM > 1400) return;
+    this.lastVoraxisSpatialAt = now;
+    this.playVoraxisSoundEvent(kind);
+  }
+
+  /** Distinct Aether-Chernobog Cherenkov reactor / gamma beam / barrier / wing identity with distance attenuation. */
+  public playChernobogSoundEvent(
+    kind: 'awakening' | 'gamma_beam' | 'barrier' | 'wing_surge' | 'presence',
+    distanceM: number
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastChernobogSoundAt < 0.35) return;
+    const atten = Math.max(0, Math.min(1, 1 - distanceM / 1350));
+    if (atten <= 0.03) return;
+    this.lastChernobogSoundAt = now;
+
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    filter.type = 'bandpass';
+
+    if (kind === 'awakening') {
+      oscA.type = 'sawtooth';
+      oscB.type = 'sine';
+      oscA.frequency.setValueAtTime(34, now);
+      oscA.frequency.exponentialRampToValueAtTime(92, now + 1.8);
+      oscB.frequency.setValueAtTime(160, now);
+      oscB.frequency.exponentialRampToValueAtTime(62, now + 1.8);
+      filter.frequency.value = 260;
+      filter.Q.value = 1.6;
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.32 * atten, now + 0.55);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
+      oscA.stop(now + 2.15);
+      oscB.stop(now + 2.15);
+    } else if (kind === 'gamma_beam') {
+      oscA.type = 'sawtooth';
+      oscB.type = 'square';
+      oscA.frequency.setValueAtTime(220, now);
+      oscA.frequency.exponentialRampToValueAtTime(88, now + 0.65);
+      oscB.frequency.setValueAtTime(440, now);
+      oscB.frequency.exponentialRampToValueAtTime(140, now + 0.65);
+      filter.frequency.value = 640;
+      filter.Q.value = 2.1;
+      gain.gain.setValueAtTime(0.18 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+      oscA.stop(now + 0.75);
+      oscB.stop(now + 0.75);
+    } else if (kind === 'barrier') {
+      oscA.type = 'triangle';
+      oscB.type = 'sine';
+      oscA.frequency.setValueAtTime(128, now);
+      oscA.frequency.linearRampToValueAtTime(196, now + 0.5);
+      oscB.frequency.setValueAtTime(256, now);
+      oscB.frequency.linearRampToValueAtTime(182, now + 0.5);
+      filter.frequency.value = 420;
+      gain.gain.setValueAtTime(0.16 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+      oscA.stop(now + 0.72);
+      oscB.stop(now + 0.72);
+    } else {
+      oscA.type = 'triangle';
+      oscB.type = 'sine';
+      oscA.frequency.setValueAtTime(kind === 'wing_surge' ? 78 : 42, now);
+      oscA.frequency.exponentialRampToValueAtTime(24, now + 0.9);
+      oscB.frequency.setValueAtTime(kind === 'wing_surge' ? 116 : 64, now);
+      oscB.frequency.exponentialRampToValueAtTime(32, now + 0.9);
+      filter.frequency.value = 180;
+      gain.gain.setValueAtTime(0.18 * atten, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+      oscA.stop(now + 1.0);
+      oscB.stop(now + 1.0);
+    }
+
+    oscA.connect(filter);
+    oscB.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    oscA.start(now);
+    oscB.start(now);
+  }
+
+  /** Smoothly updates Blood Moon atmospheric drone, 3-ecosystem wind bed, and adaptive fight soundtrack. */
+  public updateBloodMoonAudio(params: {
+    phase: 'SUNSET' | 'BLOOD_MOON' | 'MORNING';
+    crimsonFactor: number;
+    windSpeedMs: number;
+    playerAltitudeM: number;
+    submerged: boolean;
+    musicIntensity: number;
+    audioSilenceDip: number;
+    soundtrackCue:
+      | 'idle'
+      | 'first_contact'
+      | 'opening_clash'
+      | 'escalation'
+      | 'major_confrontation'
+      | 'climax'
+      | 'moonset_fade';
+    nearestTitanDistanceM: number;
+  }): void {
+    if (
+      !this.ctx ||
+      !this.bloodMoonDroneGain ||
+      !this.bloodMoonDroneFilter ||
+      !this.bloodMoonDroneOscA ||
+      !this.bloodMoonDroneOscB ||
+      !this.windBedGain ||
+      !this.windBedFilter ||
+      !this.musicPulseGain ||
+      !this.musicPulseFilter ||
+      !this.musicPulseOsc
+    ) {
+      return;
+    }
+
+    const t = this.ctx.currentTime;
+    const dip = 1 - Math.max(0, Math.min(0.75, params.audioSilenceDip));
+    const titanPresence = Math.max(0, Math.min(1, 1 - params.nearestTitanDistanceM / 1100));
+
+    // Crimson atmospheric drone (deep harmonic resonance scaled by Blood Moon phase & silence dip)
+    const droneBase =
+      params.phase === 'BLOOD_MOON'
+        ? 0.045 + params.crimsonFactor * 0.075
+        : params.phase === 'SUNSET'
+        ? 0.015 + params.crimsonFactor * 0.03
+        : params.crimsonFactor * 0.025;
+    const droneTarget = (droneBase + titanPresence * 0.035) * dip;
+    this.bloodMoonDroneGain.gain.setTargetAtTime(droneTarget, t, 0.35);
+    this.bloodMoonDroneFilter.frequency.setTargetAtTime(
+      params.submerged ? 82 : 95 + params.crimsonFactor * 125 + params.musicIntensity * 85,
+      t,
+      0.35
+    );
+    const freqA = 36 + params.crimsonFactor * 6 + Math.sin(t * 0.22) * 1.4;
+    this.bloodMoonDroneOscA.frequency.setTargetAtTime(freqA, t, 0.2);
+    this.bloodMoonDroneOscB.frequency.setTargetAtTime(freqA * 1.498, t, 0.2);
+
+    // Three-ecosystem wind layer (quiet underwater, rich in terrestrial breeze & aerial altitude)
+    const altGain = Math.max(0, Math.min(1, (params.playerAltitudeM - 20) / 140));
+    const windNorm = Math.max(0, Math.min(1, params.windSpeedMs / 24));
+    const windTarget = params.submerged ? 0.008 : (0.018 + windNorm * 0.068 + altGain * 0.045) * dip;
+    this.windBedGain.gain.setTargetAtTime(windTarget, t, 0.3);
+    this.windBedFilter.frequency.setTargetAtTime(
+      params.submerged ? 140 : 280 + windNorm * 420 + altGain * 340,
+      t,
+      0.3
+    );
+
+    // Adaptive procedural titan-encounter soundtrack pulse (zero copyrighted tracks, smooth crossfade)
+    if (params.soundtrackCue === 'idle' || params.musicIntensity <= 0.02) {
+      this.musicPulseGain.gain.setTargetAtTime(0.0, t, 0.45);
+    } else {
+      const pulsePeriod =
+        params.soundtrackCue === 'climax'
+          ? 0.48
+          : params.soundtrackCue === 'major_confrontation'
+          ? 0.62
+          : params.soundtrackCue === 'escalation' || params.soundtrackCue === 'opening_clash'
+          ? 0.8
+          : 1.4;
+      if (t - this.lastMusicBeatAt >= pulsePeriod) {
+        this.lastMusicBeatAt = t;
+        const notes =
+          params.soundtrackCue === 'climax'
+            ? [55, 58.27, 65.41, 49]
+            : params.soundtrackCue === 'major_confrontation'
+            ? [55, 55, 65.41, 61.74]
+            : params.soundtrackCue === 'escalation'
+            ? [55, 51.91, 49]
+            : [49, 46.25];
+        const note = notes[Math.floor(t / pulsePeriod) % notes.length];
+        this.musicPulseOsc.frequency.setTargetAtTime(note, t, 0.05);
+        this.musicPulseFilter.frequency.setTargetAtTime(
+          params.submerged ? 140 : 180 + params.musicIntensity * 320,
+          t,
+          0.08
+        );
+        const peak = (0.045 + params.musicIntensity * 0.11) * dip;
+        this.musicPulseGain.gain.setTargetAtTime(peak, t, 0.04);
+      } else {
+        this.musicPulseGain.gain.setTargetAtTime(
+          (0.02 + params.musicIntensity * 0.048) * dip,
+          t,
+          0.22
+        );
+      }
+    }
+  }
+
   public playCreatureStrikeVfx(
     vfxType:
       | 'pressure_ring'
@@ -1152,6 +1422,15 @@ export class SoundEngine {
     this.vehicleOsc = null;
     this.vehicleFilter = null;
     this.vehicleGain = null;
+    this.bloodMoonDroneOscA = null;
+    this.bloodMoonDroneOscB = null;
+    this.bloodMoonDroneFilter = null;
+    this.bloodMoonDroneGain = null;
+    this.windBedFilter = null;
+    this.windBedGain = null;
+    this.musicPulseOsc = null;
+    this.musicPulseFilter = null;
+    this.musicPulseGain = null;
     this.initialized = false;
   }
 }

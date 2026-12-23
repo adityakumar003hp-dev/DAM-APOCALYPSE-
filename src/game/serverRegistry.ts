@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
+import type { TitanEncounterSyncPayload } from './titanEncounterDirector';
 import {
   MAX_SERVER_PLAYERS,
   SERVER_MAPS,
@@ -56,6 +57,12 @@ export interface RoomSharedDamState {
   emvOpenings: number[];
   primaryGateOpenings: number[];
   scadaHack: ScadaHackState;
+  bloodMoon: {
+    totalElapsedMinutes: number;
+    timeScale: number;
+    lastTickMs: number;
+  };
+  titanEncounter: TitanEncounterSyncPayload;
 }
 
 export interface GameServerInstance {
@@ -178,6 +185,24 @@ export function createInitialSharedState(): RoomSharedDamState {
       attackerId: null,
       cooldownUntil: 0,
       gatesJammedUntil: 0,
+    },
+    bloodMoon: {
+      totalElapsedMinutes: 0,
+      timeScale: 0.5,
+      lastTickMs: Date.now(),
+    },
+    titanEncounter: {
+      stage: 'dormant',
+      fightStage: 'none',
+      outcome: 'none',
+      intensity: 0,
+      momentumBalance: 0,
+      encounterNumber: 0,
+      chernobogAwakened: false,
+      voraxisAwakened: false,
+      chernobogPos: [-12, -408, -568],
+      voraxisPos: [0, 30, -1080],
+      lastTickMs: Date.now(),
     },
   };
 }
@@ -379,6 +404,10 @@ export class AuthoritativeServerRegistry {
   public getServer(serverId: string): GameServerInstance | undefined {
     const clean = sanitizeServerId(serverId);
     return this.servers.get(clean);
+  }
+
+  public listRawServers(): GameServerInstance[] {
+    return Array.from(this.servers.values());
   }
 
   public createServer(payload: CreateServerPayload): {
@@ -838,6 +867,14 @@ export class AuthoritativeServerRegistry {
         srv.shared.scadaHack.gatesJammedUntil = now + 22000;
         srv.shared.scadaHack.cooldownUntil = now + 30000;
         scadaBreachedServers.push(srv);
+      }
+
+      // Authoritative Blood Moon world clock (never resets at 24-hour milestone)
+      const bm = srv.shared.bloodMoon;
+      if (bm) {
+        const dtSec = Math.max(0, Math.min(5, (now - bm.lastTickMs) / 1000));
+        bm.totalElapsedMinutes += dtSec * bm.timeScale;
+        bm.lastTickMs = now;
       }
 
       // Stale connection sweep (25s)
