@@ -1,27 +1,34 @@
 /**
  * DAM DISASTER 2 — THE BLOOD MOON APOCALYPSE (Part 1 of 2)
  * Authoritative Blood Moon World Director:
- * - Single source of truth for the exact 330 in-game minute cycle:
- *     SUNSET:     30 in-game minutes  (00..30)
- *     BLOOD MOON: 120 in-game minutes (30..150) — ALWAYS nighttime; no sunrise until minute 150
- *     MORNING:    180 in-game minutes (150..330)
- * - Starts at 5:00 PM (1020 minutes past midnight). 24-hour milestones NEVER reset the world,
- *   never interrupt an active Blood Moon, and never interrupt an active titan confrontation.
+ * - Single source of truth for the exact 5-cycles-per-24-hour schedule anchored at 00:00 (midnight):
+ *     MORNING:    120 in-game minutes (000..120) — 2h 00m daylight
+ *     SUNSET:     24 in-game minutes  (120..144) — 24m sunset transition
+ *     BLOOD MOON: 120 in-game minutes (144..264) — 2h 00m STRICTLY nighttime; no sunrise until minute 264
+ *     SUNRISE:    24 in-game minutes  (264..288) — 24m dawn & sunrise transition
+ *     Total:      288 in-game minutes (4h 48m) × 5 = 1440 minutes (24h 00m exact!)
+ * - Exact Blood Moon windows per 24-hour day:
+ *     Cycle 1: 2:24 AM – 4:24 AM | Cycle 2: 7:12 AM – 9:12 AM | Cycle 3: 12:00 PM – 2:00 PM
+ *     Cycle 4: 4:48 PM – 6:48 PM | Cycle 5: 9:36 PM – 11:36 PM
+ * - Daily totals: Blood Moon 10h, Morning 10h, Sunset 2h, Sunrise 2h = 24h exact.
+ * - 24-hour milestones NEVER reset the world, never interrupt an active Blood Moon, or titan combat.
  * - Pure environmental simulation: ZERO missions, quests, research objectives, or collectibles.
  */
 
-export const BLOOD_MOON_START_MINUTES_OF_DAY = 17 * 60; // 5:00 PM
-export const SUNSET_DURATION_MIN = 30;
-export const BLOOD_MOON_DURATION_MIN = 120;
-export const MORNING_DURATION_MIN = 180;
+export const BLOOD_MOON_START_MINUTES_OF_DAY = 0; // Anchored at 12:00 AM (00:00) for exact 5-cycle 24h day
+export const MORNING_DURATION_MIN = 120; // 2 hours daylight
+export const SUNSET_DURATION_MIN = 24; // 24 minutes
+export const BLOOD_MOON_DURATION_MIN = 120; // 2 hours Blood Moon
+export const SUNRISE_DURATION_MIN = 24; // 24 minutes
+export const CYCLES_PER_DAY = 5;
 export const CYCLE_TOTAL_MINUTES =
-  SUNSET_DURATION_MIN + BLOOD_MOON_DURATION_MIN + MORNING_DURATION_MIN; // 330 minutes (5h 30m)
+  MORNING_DURATION_MIN + SUNSET_DURATION_MIN + BLOOD_MOON_DURATION_MIN + SUNRISE_DURATION_MIN; // 288 minutes (4h 48m)
 
-/** Default real-time progression speed: 0.5 in-game min/sec (30m sunset=60s, 120m BM=4m, 180m morning=6m). */
+/** Default real-time progression speed: 0.5 in-game min/sec (24m sunset/sunrise=48s, 120m BM/morning=4m). */
 export const DEFAULT_BLOOD_MOON_TIME_SCALE = 0.5;
 export const BLOOD_MOON_SAVE_KEY = 'dd2_blood_moon_state_v1';
 
-export type BloodMoonPhase = 'SUNSET' | 'BLOOD_MOON' | 'MORNING';
+export type BloodMoonPhase = 'MORNING' | 'SUNSET' | 'BLOOD_MOON' | 'SUNRISE';
 
 export type SunsetSubPhase =
   | 'early_sunset'
@@ -254,14 +261,31 @@ export function resolvePhaseFromCycleMinute(cycleMinute: number): {
 } {
   const cm = ((cycleMinute % CYCLE_TOTAL_MINUTES) + CYCLE_TOTAL_MINUTES) % CYCLE_TOTAL_MINUTES;
 
-  if (cm < SUNSET_DURATION_MIN) {
+  if (cm < MORNING_DURATION_MIN) {
     const pm = cm;
+    let subPhase: MorningSubPhase = 'ecosystem_recovery';
+    if (pm >= 112) subPhase = 'final_transition';
+    else if (pm >= 96) subPhase = 'next_cycle_preparation';
+    else if (pm >= 78) subPhase = 'environmental_stabilization';
+    else if (pm >= 54) subPhase = 'normal_exploration';
+    else if (pm >= 30) subPhase = 'titan_aftermath';
+    return {
+      phase: 'MORNING',
+      phaseMinute: pm,
+      phaseDurationMin: MORNING_DURATION_MIN,
+      phaseRemainingMin: MORNING_DURATION_MIN - pm,
+      subPhase,
+    };
+  }
+
+  if (cm < MORNING_DURATION_MIN + SUNSET_DURATION_MIN) {
+    const pm = cm - MORNING_DURATION_MIN;
     let subPhase: SunsetSubPhase = 'early_sunset';
-    if (pm >= 25) subPhase = 'night_transition';
-    else if (pm >= 20) subPhase = 'final_sunset';
-    else if (pm >= 15) subPhase = 'environmental_transition';
-    else if (pm >= 10) subPhase = 'crimson_horizon';
-    else if (pm >= 5) subPhase = 'golden_horizon';
+    if (pm >= 20) subPhase = 'night_transition';
+    else if (pm >= 16) subPhase = 'final_sunset';
+    else if (pm >= 12) subPhase = 'environmental_transition';
+    else if (pm >= 8) subPhase = 'crimson_horizon';
+    else if (pm >= 4) subPhase = 'golden_horizon';
     return {
       phase: 'SUNSET',
       phaseMinute: pm,
@@ -271,8 +295,8 @@ export function resolvePhaseFromCycleMinute(cycleMinute: number): {
     };
   }
 
-  if (cm < SUNSET_DURATION_MIN + BLOOD_MOON_DURATION_MIN) {
-    const pm = cm - SUNSET_DURATION_MIN;
+  if (cm < MORNING_DURATION_MIN + SUNSET_DURATION_MIN + BLOOD_MOON_DURATION_MIN) {
+    const pm = cm - MORNING_DURATION_MIN - SUNSET_DURATION_MIN;
     let subPhase: BloodMoonSubPhase = 'first_warning';
     if (pm >= 115) subPhase = 'moonset';
     else if (pm >= 110) subPhase = 'blood_moon_climax';
@@ -293,20 +317,13 @@ export function resolvePhaseFromCycleMinute(cycleMinute: number): {
     };
   }
 
-  const pm = cm - SUNSET_DURATION_MIN - BLOOD_MOON_DURATION_MIN;
-  let subPhase: MorningSubPhase = 'dawn';
-  if (pm >= 165) subPhase = 'final_transition';
-  else if (pm >= 150) subPhase = 'next_cycle_preparation';
-  else if (pm >= 120) subPhase = 'environmental_stabilization';
-  else if (pm >= 90) subPhase = 'normal_exploration';
-  else if (pm >= 60) subPhase = 'titan_aftermath';
-  else if (pm >= 30) subPhase = 'ecosystem_recovery';
-  else if (pm >= 15) subPhase = 'daylight_establishment';
+  const pm = cm - MORNING_DURATION_MIN - SUNSET_DURATION_MIN - BLOOD_MOON_DURATION_MIN;
+  const subPhase: MorningSubPhase = pm >= 12 ? 'daylight_establishment' : 'dawn';
   return {
-    phase: 'MORNING',
+    phase: 'SUNRISE',
     phaseMinute: pm,
-    phaseDurationMin: MORNING_DURATION_MIN,
-    phaseRemainingMin: MORNING_DURATION_MIN - pm,
+    phaseDurationMin: SUNRISE_DURATION_MIN,
+    phaseRemainingMin: SUNRISE_DURATION_MIN - pm,
     subPhase,
   };
 }
@@ -344,8 +361,8 @@ export function evaluateDynamicWeather(
   const roll = hash - Math.floor(hash);
 
   if (phase === 'SUNSET') {
-    if (phaseMinute < 10) return { kind: 'atmospheric_haze', windSpeedMs: 4.5, rainIntensity: 0 };
-    if (phaseMinute < 20) return { kind: roll > 0.6 ? 'light_rain' : 'atmospheric_haze', windSpeedMs: 6.2, rainIntensity: roll > 0.6 ? 0.28 : 0 };
+    if (phaseMinute < 8) return { kind: 'atmospheric_haze', windSpeedMs: 4.5, rainIntensity: 0 };
+    if (phaseMinute < 16) return { kind: roll > 0.6 ? 'light_rain' : 'atmospheric_haze', windSpeedMs: 6.2, rainIntensity: roll > 0.6 ? 0.28 : 0 };
     return { kind: 'ground_mist', windSpeedMs: 7.4, rainIntensity: 0.08 };
   }
 
@@ -362,11 +379,14 @@ export function evaluateDynamicWeather(
     return { kind: 'regional_fog', windSpeedMs: 11.0, rainIntensity: 0.25 };
   }
 
-  // MORNING (180m)
-  if (phaseMinute < 15) return { kind: 'morning_mist', windSpeedMs: 5.5, rainIntensity: 0.04 };
-  if (phaseMinute < 30) return { kind: 'ground_mist', windSpeedMs: 4.8, rainIntensity: 0 };
-  if (phaseMinute < 60) return { kind: roll > 0.55 ? 'light_rain' : 'clear', windSpeedMs: 4.2, rainIntensity: roll > 0.55 ? 0.24 : 0 };
-  if (phaseMinute < 150) return { kind: roll > 0.78 ? 'light_rain' : 'clear', windSpeedMs: 3.8, rainIntensity: roll > 0.78 ? 0.18 : 0 };
+  if (phase === 'SUNRISE') {
+    if (phaseMinute < 12) return { kind: 'morning_mist', windSpeedMs: 5.5, rainIntensity: 0.04 };
+    return { kind: 'ground_mist', windSpeedMs: 4.8, rainIntensity: 0 };
+  }
+
+  // MORNING (120m)
+  if (phaseMinute < 24) return { kind: roll > 0.55 ? 'light_rain' : 'clear', windSpeedMs: 4.2, rainIntensity: roll > 0.55 ? 0.24 : 0 };
+  if (phaseMinute < 96) return { kind: roll > 0.78 ? 'light_rain' : 'clear', windSpeedMs: 3.8, rainIntensity: roll > 0.78 ? 0.18 : 0 };
   return { kind: 'atmospheric_haze', windSpeedMs: 4.6, rainIntensity: 0 };
 }
 
@@ -421,8 +441,8 @@ export function computeCelestialLighting(
     sunDir = normalize3(Math.cos(sunAz) * 0.9, sunElev, Math.sin(sunAz) * 0.9);
     sunIntensity = lerp(2.25, 0.0, smoothstep(0.18, 0.88, t));
 
-    if (phaseMinute < 5) {
-      const k = phaseMinute / 5;
+    if (t < 1 / 6) {
+      const k = t * 6;
       sunColor = lerpHex('#fff2d6', '#ffaa5b', k);
       skyTopColor = lerpHex('#1d4ed8', '#1f3668', k);
       skyHorizonColor = lerpHex('#93c5fd', '#f4a261', k);
@@ -431,8 +451,8 @@ export function computeCelestialLighting(
       hemiIntensity = lerp(1.16, 0.96, k);
       waterSkyColor = lerpHex('#5ea4e6', '#8d7a8e', k);
       waterDeepColor = '#043568';
-    } else if (phaseMinute < 10) {
-      const k = (phaseMinute - 5) / 5;
+    } else if (t < 2 / 6) {
+      const k = (t - 1 / 6) * 6;
       sunColor = lerpHex('#ffaa5b', '#f97336', k);
       skyTopColor = lerpHex('#1f3668', '#1e2752', k);
       skyHorizonColor = lerpHex('#f4a261', '#e76f51', k);
@@ -443,8 +463,8 @@ export function computeCelestialLighting(
       fogDensity = lerp(0.0021, 0.0026, k);
       waterSkyColor = lerpHex('#8d7a8e', '#7f515e', k);
       waterDeepColor = '#07243d';
-    } else if (phaseMinute < 15) {
-      const k = (phaseMinute - 10) / 5;
+    } else if (t < 3 / 6) {
+      const k = (t - 2 / 6) * 6;
       sunColor = lerpHex('#f97336', '#d84730', k);
       skyTopColor = lerpHex('#1e2752', '#171a38', k);
       skyHorizonColor = lerpHex('#e76f51', '#b53f3a', k);
@@ -458,8 +478,8 @@ export function computeCelestialLighting(
       waterSkyColor = lerpHex('#7f515e', '#582f3b', k);
       waterDeepColor = '#081b2e';
       starVisibility = lerp(0.0, 0.14, k);
-    } else if (phaseMinute < 20) {
-      const k = (phaseMinute - 15) / 5;
+    } else if (t < 4 / 6) {
+      const k = (t - 3 / 6) * 6;
       sunColor = lerpHex('#d84730', '#9f2a2a', k);
       skyTopColor = lerpHex('#171a38', '#0e1126', k);
       skyHorizonColor = lerpHex('#b53f3a', '#6e2529', k);
@@ -471,8 +491,8 @@ export function computeCelestialLighting(
       crimsonFactor = lerp(0.16, 0.22, k);
       starVisibility = lerp(0.14, 0.38, k);
       underwaterLightScale = lerp(0.65, 0.42, k);
-    } else if (phaseMinute < 25) {
-      const k = (phaseMinute - 20) / 5;
+    } else if (t < 5 / 6) {
+      const k = (t - 4 / 6) * 6;
       sunColor = lerpHex('#9f2a2a', '#59181d', k);
       skyTopColor = lerpHex('#0e1126', '#080b19', k);
       skyHorizonColor = lerpHex('#6e2529', '#3f1920', k);
@@ -485,7 +505,7 @@ export function computeCelestialLighting(
       starVisibility = lerp(0.38, 0.68, k);
       underwaterLightScale = lerp(0.42, 0.26, k);
     } else {
-      const k = (phaseMinute - 25) / 5;
+      const k = (t - 5 / 6) * 6;
       sunIntensity = 0.0; // Direct sunlight disabled in final night transition
       skyTopColor = lerpHex('#080b19', '#05060f', k);
       skyHorizonColor = lerpHex('#3f1920', '#231018', k);
@@ -575,11 +595,11 @@ export function computeCelestialLighting(
     if (phaseMinute >= 35 && phaseMinute < 45) lightningFrequencyBoost = 0.08;
     else if (phaseMinute >= 60 && phaseMinute < 90) lightningFrequencyBoost = 0.16;
     else if (phaseMinute >= 90 && phaseMinute < 115) lightningFrequencyBoost = 0.34;
-  } else {
-    // MORNING (180m)
-    const t = clamp01(phaseMinute / MORNING_DURATION_MIN);
-    if (phaseMinute < 15) {
-      const k = phaseMinute / 15;
+  } else if (phase === 'SUNRISE') {
+    // SUNRISE (24m): 0..12m dawn, 12..24m daylight establishment
+    const t = clamp01(phaseMinute / SUNRISE_DURATION_MIN);
+    if (phaseMinute < 12) {
+      const k = phaseMinute / 12;
       sunDir = normalize3(0.75, lerp(-0.08, 0.18, k), 0.62);
       sunColor = lerpHex('#d8997e', '#ffe4b8', k);
       sunIntensity = lerp(0.0, 1.45, k);
@@ -602,8 +622,8 @@ export function computeCelestialLighting(
       waterSkyColor = lerpHex('#344c6c', '#5e95c7', k);
       waterDeepColor = lerpHex('#061a30', '#043263', k);
       underwaterLightScale = lerp(0.32, 0.78, k);
-    } else if (phaseMinute < 30) {
-      const k = (phaseMinute - 15) / 15;
+    } else {
+      const k = (phaseMinute - 12) / 12;
       sunDir = normalize3(0.68, lerp(0.18, 0.56, k), 0.58);
       sunColor = lerpHex('#ffe4b8', '#fff7ed', k);
       sunIntensity = lerp(1.45, 2.55, k);
@@ -619,8 +639,12 @@ export function computeCelestialLighting(
       waterSkyColor = '#67b7f7';
       waterDeepColor = '#024585';
       underwaterLightScale = lerp(0.78, 1.0, k);
-    } else if (phaseMinute < 150) {
-      const noonArc = (phaseMinute - 30) / 120;
+    }
+    exposure = lerp(1.1, 1.2, t);
+  } else {
+    // MORNING / DAYLIGHT (120m)
+    if (phaseMinute < 96) {
+      const noonArc = phaseMinute / 96;
       sunDir = normalize3(
         lerp(0.68, -0.45, noonArc),
         0.56 + Math.sin(noonArc * Math.PI) * 0.28,
@@ -643,8 +667,8 @@ export function computeCelestialLighting(
       waterDeepColor = '#024585';
       underwaterLightScale = 1.0;
     } else {
-      // 150..180: Next cycle preparation & final transition into Sunset
-      const k = (phaseMinute - 150) / 30;
+      // 96..120: Next cycle preparation & final transition into Sunset
+      const k = (phaseMinute - 96) / 24;
       sunDir = normalize3(lerp(-0.45, -0.74, k), lerp(0.56, 0.32, k), lerp(0.58, 0.68, k));
       sunColor = lerpHex('#fff7ed', '#fff2d6', k);
       sunIntensity = lerp(2.65, 2.25, k);
@@ -660,7 +684,7 @@ export function computeCelestialLighting(
       waterDeepColor = '#043568';
       underwaterLightScale = lerp(1.0, 0.85, k);
     }
-    exposure = lerp(1.1, 1.22, smoothstep(0.0, 0.2, t));
+    exposure = 1.22;
   }
 
   // Regional weather modulation
@@ -822,23 +846,43 @@ export function evaluateEcosystemSignals(
     };
   }
 
-  // MORNING (180m)
-  const recover = smoothstep(0, 60, phaseMinute);
-  const nextPrep = smoothstep(150, 180, phaseMinute);
+  if (phase === 'SUNRISE') {
+    const t = clamp01(phaseMinute / SUNRISE_DURATION_MIN);
+    return {
+      terrestrialAlertLevel: lerp(0.35, 0.16, t),
+      aquaticDisturbance: lerp(0.28, 0.12, t),
+      aerialMigrationShift: lerp(0.32, 0.14, t),
+      windFoliageGain: lerp(1.35, 1.08, t),
+      wildlifeAlertLevel: lerp(0.3, 0.14, t),
+      particleIntensity: lerp(0.32, 0.14, t),
+      facilityDisturbanceActive: false,
+      sirenRequested: false,
+      radarAnomalyStrength: lerp(0.26, 0.08, t),
+      chernobogSignal: 'aftermath',
+      voraxisSignal: 'aftermath',
+      climaxIntensity: 0,
+      audioMood: 'dawn_recovery',
+      shouldSaveTitanSnapshot: false,
+    };
+  }
+
+  // MORNING (120m)
+  const recover = smoothstep(0, 40, phaseMinute);
+  const nextPrep = smoothstep(96, 120, phaseMinute);
   return {
-    terrestrialAlertLevel: clamp01(lerp(0.35, 0.05, recover) + nextPrep * 0.12),
-    aquaticDisturbance: clamp01(lerp(0.28, 0.04, recover) + nextPrep * 0.08),
-    aerialMigrationShift: clamp01(lerp(0.32, 0.05, recover) + nextPrep * 0.1),
-    windFoliageGain: lerp(1.35, 1.0, recover) + nextPrep * 0.2,
-    wildlifeAlertLevel: clamp01(lerp(0.3, 0.04, recover) + nextPrep * 0.15),
-    particleIntensity: lerp(0.34, 0.08, recover),
+    terrestrialAlertLevel: clamp01(lerp(0.16, 0.05, recover) + nextPrep * 0.12),
+    aquaticDisturbance: clamp01(lerp(0.12, 0.04, recover) + nextPrep * 0.08),
+    aerialMigrationShift: clamp01(lerp(0.14, 0.05, recover) + nextPrep * 0.1),
+    windFoliageGain: lerp(1.08, 1.0, recover) + nextPrep * 0.2,
+    wildlifeAlertLevel: clamp01(lerp(0.14, 0.04, recover) + nextPrep * 0.15),
+    particleIntensity: lerp(0.14, 0.08, recover),
     facilityDisturbanceActive: false,
     sirenRequested: false,
-    radarAnomalyStrength: lerp(0.28, 0.02, recover),
+    radarAnomalyStrength: lerp(0.08, 0.02, recover),
     chernobogSignal: 'aftermath',
     voraxisSignal: 'aftermath',
     climaxIntensity: 0,
-    audioMood: phaseMinute < 30 ? 'dawn_recovery' : phaseMinute >= 165 ? 'sunset_warm' : 'day_ambient',
+    audioMood: phaseMinute >= 108 ? 'sunset_warm' : 'day_ambient',
     shouldSaveTitanSnapshot: false,
   };
 }

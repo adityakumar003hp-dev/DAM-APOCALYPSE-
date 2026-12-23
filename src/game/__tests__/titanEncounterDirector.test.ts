@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   BloodMoonWorldDirector,
   CYCLE_TOTAL_MINUTES,
+  MORNING_DURATION_MIN,
   SUNSET_DURATION_MIN,
 } from '../bloodMoonDirector';
+
+const BM_START = MORNING_DURATION_MIN + SUNSET_DURATION_MIN; // 144m (2:24 AM in Cycle 1)
 import { createInitialChernobogState } from '../aetherChernobog';
 import { createInitialVoraxisState } from '../voraxisTitan';
 import {
@@ -14,7 +17,7 @@ import {
 } from '../titanEncounterDirector';
 
 test('TitanEncounterDirector progresses autonomously through awakening, detection, approach, contact, standoff, clash, and resolution', () => {
-  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: SUNSET_DURATION_MIN + 46 });
+  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: BM_START + 46 });
   const enc = new TitanEncounterDirector({ autoLoad: false, outcomeSeed: 0.72 });
   const ch = createInitialChernobogState();
   const vx = createInitialVoraxisState();
@@ -32,7 +35,7 @@ test('TitanEncounterDirector progresses autonomously through awakening, detectio
   assert.ok(out.reactions.cavernVibration > 0.25);
 
   // Voraxis detects during Blood Moon 60–75m
-  bm.jumpToCycleMinute(SUNSET_DURATION_MIN + 65);
+  bm.jumpToCycleMinute(BM_START + 65);
   out = enc.step({ dt: 0.1, bloodMoon: bm.step(0), chernobog: ch, voraxis: vx });
   assert.equal(out.telemetry.stage, 'voraxis_detection');
 
@@ -68,7 +71,7 @@ test('TitanEncounterDirector progresses autonomously through awakening, detectio
   assert.equal(out.reactions.soundtrackCue, 'opening_clash');
 
   // Major confrontation / Blood Moon climax (110–115m) — smoothly ramps musicIntensity
-  bm.jumpToCycleMinute(SUNSET_DURATION_MIN + 112);
+  bm.jumpToCycleMinute(BM_START + 112);
   for (let i = 0; i < 12; i++) {
     out = enc.step({ dt: 0.2, bloodMoon: bm.step(0), chernobog: ch, voraxis: vx });
   }
@@ -84,7 +87,7 @@ test('TitanEncounterDirector progresses autonomously through awakening, detectio
 });
 
 test('Encounter outcomes are not predetermined and depend on live state & seed', () => {
-  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: SUNSET_DURATION_MIN + 100 });
+  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: BM_START + 100 });
   const chStrong = createInitialChernobogState();
   chStrong.awakened = true;
   chStrong.cherenkovOutputPct = 100;
@@ -106,7 +109,7 @@ test('Encounter outcomes are not predetermined and depend on live state & seed',
 });
 
 test('Active encounter continues past moonset and is never reset by next Blood Moon', () => {
-  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: SUNSET_DURATION_MIN + 119 });
+  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: BM_START + 119 });
   const enc = new TitanEncounterDirector({ autoLoad: false });
   const ch = createInitialChernobogState();
   const vx = createInitialVoraxisState();
@@ -117,15 +120,15 @@ test('Active encounter continues past moonset and is never reset by next Blood M
   enc.step({ dt: 0.1, bloodMoon: bm.step(0), chernobog: ch, voraxis: vx });
   const encounterIdBefore = enc.encounterNumber;
 
-  // Cross into MORNING (past moonset)
-  bm.totalElapsedMinutes = SUNSET_DURATION_MIN + 125;
+  // Cross into SUNRISE (past moonset)
+  bm.totalElapsedMinutes = BM_START + 125;
   const morningOut = enc.step({ dt: 0.1, bloodMoon: bm.step(0), chernobog: ch, voraxis: vx });
   assert.equal(morningOut.telemetry.persistedBeyondMoonset, true);
   assert.equal(morningOut.telemetry.outcome, 'continuing');
   assert.equal(morningOut.telemetry.encounterNumber, encounterIdBefore);
 
   // Advance into the next cycle's Blood Moon — ongoing encounter must NOT reset
-  bm.totalElapsedMinutes = CYCLE_TOTAL_MINUTES + SUNSET_DURATION_MIN + 50;
+  bm.totalElapsedMinutes = CYCLE_TOTAL_MINUTES + BM_START + 50;
   const nextCycleOut = enc.step({ dt: 0.1, bloodMoon: bm.step(0), chernobog: ch, voraxis: vx });
   assert.equal(nextCycleOut.telemetry.encounterNumber, encounterIdBefore);
   assert.notEqual(nextCycleOut.telemetry.stage, 'dormant');
@@ -162,7 +165,7 @@ test('All 10 optional Blood Moon cinematic shots compute finite terrain-safe cam
 });
 
 test('Persistence round-trip and idempotent multiplayer server sync preserve titan state', () => {
-  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: SUNSET_DURATION_MIN + 92 });
+  const bm = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: BM_START + 92 });
   const enc = new TitanEncounterDirector({ autoLoad: false, outcomeSeed: 0.6 });
   const ch = createInitialChernobogState();
   const vx = createInitialVoraxisState();

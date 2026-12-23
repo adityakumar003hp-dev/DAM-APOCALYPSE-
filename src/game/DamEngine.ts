@@ -10007,7 +10007,12 @@ export class DamEngine {
       waterLevel: this.waterLevel,
       criticalLevel: this.criticalLevel,
       userRainEnabled: effectiveRainForWeather,
-      userTimeOfDay: bmOut.telemetry.phase === 'BLOOD_MOON' ? 'night' : bmOut.telemetry.phase === 'SUNSET' ? 'dusk' : this.graphics.timeOfDay,
+      userTimeOfDay:
+        bmOut.telemetry.phase === 'BLOOD_MOON'
+          ? 'night'
+          : bmOut.telemetry.phase === 'SUNSET' || bmOut.telemetry.phase === 'SUNRISE'
+          ? 'dusk'
+          : this.graphics.timeOfDay,
     });
     if (this.weatherState.effectiveTimeOfDay !== this.lastAppliedEffectiveTod) {
       this.lastAppliedEffectiveTod = this.weatherState.effectiveTimeOfDay;

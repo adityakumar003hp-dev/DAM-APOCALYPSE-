@@ -445,7 +445,12 @@ export class TitanEncounterDirector {
     const isClashing = voraxis.duelPhase === 'clashing' || voraxis.duelPhase === 'finisher';
 
     // Track persistence beyond moonset (NEVER forcibly end an active encounter at moonset or next Blood Moon)
-    if (prevPhase === 'BLOOD_MOON' && bmPhase === 'MORNING' && this.stage !== 'dormant' && this.stage !== 'resolved') {
+    if (
+      prevPhase === 'BLOOD_MOON' &&
+      (bmPhase === 'SUNRISE' || bmPhase === 'MORNING') &&
+      this.stage !== 'dormant' &&
+      this.stage !== 'resolved'
+    ) {
       this.persistedBeyondMoonset = true;
       this.outcome = 'continuing';
     }

@@ -1023,7 +1023,7 @@ export class SoundEngine {
 
   /** Smoothly updates Blood Moon atmospheric drone, 3-ecosystem wind bed, and adaptive fight soundtrack. */
   public updateBloodMoonAudio(params: {
-    phase: 'SUNSET' | 'BLOOD_MOON' | 'MORNING';
+    phase: 'SUNSET' | 'BLOOD_MOON' | 'SUNRISE' | 'MORNING';
     crimsonFactor: number;
     windSpeedMs: number;
     playerAltitudeM: number;

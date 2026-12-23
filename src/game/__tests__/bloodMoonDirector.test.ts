@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   BLOOD_MOON_DURATION_MIN,
   BLOOD_MOON_START_MINUTES_OF_DAY,
+  CYCLES_PER_DAY,
   CYCLE_TOTAL_MINUTES,
   MORNING_DURATION_MIN,
+  SUNRISE_DURATION_MIN,
   SUNSET_DURATION_MIN,
   BloodMoonWorldDirector,
   computeCelestialLighting,
@@ -19,64 +21,81 @@ import {
 } from '../bloodMoonDirector';
 import { createReservoirWaterMaterial, createSkyDomeMaterial } from '../materials';
 
-test('Exact 330-minute Blood Moon cycle durations and 5:00 PM start', () => {
-  assert.equal(BLOOD_MOON_START_MINUTES_OF_DAY, 1020);
-  assert.equal(SUNSET_DURATION_MIN, 30);
+test('Exact 288-minute cycle (5 cycles = 24h) anchored at 12:00 AM', () => {
+  assert.equal(BLOOD_MOON_START_MINUTES_OF_DAY, 0);
+  assert.equal(MORNING_DURATION_MIN, 120);
+  assert.equal(SUNSET_DURATION_MIN, 24);
   assert.equal(BLOOD_MOON_DURATION_MIN, 120);
-  assert.equal(MORNING_DURATION_MIN, 180);
-  assert.equal(CYCLE_TOTAL_MINUTES, 330);
-  assert.equal(formatInGameClock(BLOOD_MOON_START_MINUTES_OF_DAY), '5:00 PM');
+  assert.equal(SUNRISE_DURATION_MIN, 24);
+  assert.equal(CYCLES_PER_DAY, 5);
+  assert.equal(CYCLE_TOTAL_MINUTES, 288);
+  assert.equal(CYCLE_TOTAL_MINUTES * CYCLES_PER_DAY, 1440);
+  assert.equal(formatInGameClock(0), '12:00 AM');
 });
 
-test('24-hour milestone never resets cycle, phase, or encounter history', () => {
+test('Exact 5-cycle daily schedule and 10h/10h/2h/2h totals match spec', () => {
+  const expectedCycles = [
+    { cycle: 1, morning: '12:00 AM', sunset: '2:00 AM', bloodMoon: '2:24 AM', sunrise: '4:24 AM', end: '4:48 AM' },
+    { cycle: 2, morning: '4:48 AM', sunset: '6:48 AM', bloodMoon: '7:12 AM', sunrise: '9:12 AM', end: '9:36 AM' },
+    { cycle: 3, morning: '9:36 AM', sunset: '11:36 AM', bloodMoon: '12:00 PM', sunrise: '2:00 PM', end: '2:24 PM' },
+    { cycle: 4, morning: '2:24 PM', sunset: '4:24 PM', bloodMoon: '4:48 PM', sunrise: '6:48 PM', end: '7:12 PM' },
+    { cycle: 5, morning: '7:12 PM', sunset: '9:12 PM', bloodMoon: '9:36 PM', sunrise: '11:36 PM', end: '12:00 AM' },
+  ];
+
+  for (const row of expectedCycles) {
+    const base = (row.cycle - 1) * CYCLE_TOTAL_MINUTES;
+    assert.equal(getCycleScheduleSnapshot(base).cycleNumber, row.cycle);
+    assert.equal(getCycleScheduleSnapshot(base).formattedClock, row.morning);
+    assert.equal(resolvePhaseFromCycleMinute(base).phase, 'MORNING');
+
+    assert.equal(getCycleScheduleSnapshot(base + 120).formattedClock, row.sunset);
+    assert.equal(resolvePhaseFromCycleMinute(base + 120).phase, 'SUNSET');
+
+    assert.equal(getCycleScheduleSnapshot(base + 144).formattedClock, row.bloodMoon);
+    assert.equal(resolvePhaseFromCycleMinute(base + 144).phase, 'BLOOD_MOON');
+
+    assert.equal(getCycleScheduleSnapshot(base + 264).formattedClock, row.sunrise);
+    assert.equal(resolvePhaseFromCycleMinute(base + 264).phase, 'SUNRISE');
+
+    assert.equal(getCycleScheduleSnapshot(base + 288).formattedClock, row.end);
+  }
+
+  // Verify exact 24-hour totals across all 1440 minutes of a day
+  const totals = { MORNING: 0, SUNSET: 0, BLOOD_MOON: 0, SUNRISE: 0 };
+  for (let m = 0; m < 1440; m++) {
+    const info = resolvePhaseFromCycleMinute(m);
+    totals[info.phase] += 1;
+  }
+  assert.equal(totals.BLOOD_MOON, 600); // 10 hours
+  assert.equal(totals.MORNING, 600); // 10 hours
+  assert.equal(totals.SUNSET, 120); // 2 hours
+  assert.equal(totals.SUNRISE, 120); // 2 hours
+});
+
+test('24-hour midnight rollover never resets cycle count or encounter history', () => {
   const director = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: 0 });
-  // Trigger moonset on Cycle 01..04 to accumulate encounter history
-  for (let c = 0; c < 4; c++) {
-    director.totalElapsedMinutes = c * CYCLE_TOTAL_MINUTES + SUNSET_DURATION_MIN + 116;
+  const bmStartOffset = MORNING_DURATION_MIN + SUNSET_DURATION_MIN;
+
+  for (let c = 0; c < 5; c++) {
+    director.totalElapsedMinutes = c * CYCLE_TOTAL_MINUTES + bmStartOffset + 116;
     director.step(0);
   }
-  assert.equal(director.encounterHistoryCount, 4);
+  assert.equal(director.encounterHistoryCount, 5);
 
-  // Advance across the exact 24-hour milestone (1440 in-game minutes -> 5:00 PM Day 2)
-  // Cycle 05 starts at 4 * 330 = 1320 (3:00 PM Day 2); Blood Moon starts at 1350 (3:30 PM Day 2).
-  // At 1440 min elapsed, we are at Cycle 05, cycleMinute = 120, phaseMinute = 90 (opening_fight / Blood Moon!).
-  director.totalElapsedMinutes = 1439;
-  const before = director.step(0);
-  assert.equal(before.telemetry.cycleNumber, 5);
-  assert.equal(before.telemetry.phase, 'BLOOD_MOON');
-  assert.equal(before.telemetry.dayNumber, 2);
-  assert.equal(before.telemetry.formattedClock, '4:59 PM');
-
+  // Roll directly across 24:00 into Day 2 Cycle 6
   director.totalElapsedMinutes = 1440;
-  const atMilestone = director.step(0);
-  assert.equal(atMilestone.telemetry.cycleNumber, 5);
-  assert.equal(atMilestone.telemetry.phase, 'BLOOD_MOON');
-  assert.equal(atMilestone.telemetry.dayNumber, 2);
-  assert.equal(atMilestone.telemetry.formattedClock, '5:00 PM');
-  assert.equal(atMilestone.telemetry.encounterHistoryCount, 4);
-  assert.equal(atMilestone.lighting.sunIntensity, 0);
-
-  // Verify schedule continuity for Cycles 01..05
-  const c1 = getCycleScheduleSnapshot(0);
-  assert.equal(c1.cycleNumber, 1);
-  assert.equal(c1.formattedClock, '5:00 PM');
-  const c2 = getCycleScheduleSnapshot(CYCLE_TOTAL_MINUTES);
-  assert.equal(c2.cycleNumber, 2);
-  assert.equal(c2.formattedClock, '10:30 PM');
-  const c3 = getCycleScheduleSnapshot(CYCLE_TOTAL_MINUTES * 2);
-  assert.equal(c3.cycleNumber, 3);
-  assert.equal(c3.formattedClock, '4:00 AM');
-  const c4 = getCycleScheduleSnapshot(CYCLE_TOTAL_MINUTES * 3);
-  assert.equal(c4.cycleNumber, 4);
-  assert.equal(c4.formattedClock, '9:30 AM');
-  const c5 = getCycleScheduleSnapshot(CYCLE_TOTAL_MINUTES * 4);
-  assert.equal(c5.cycleNumber, 5);
-  assert.equal(c5.formattedClock, '3:00 PM');
+  const day2 = director.step(0);
+  assert.equal(day2.telemetry.cycleNumber, 6);
+  assert.equal(day2.telemetry.dayNumber, 2);
+  assert.equal(day2.telemetry.formattedClock, '12:00 AM');
+  assert.equal(day2.telemetry.phase, 'MORNING');
+  assert.equal(day2.telemetry.encounterHistoryCount, 5);
 });
 
 test('Strict nighttime invariant: sunIntensity is 0 for all 120 minutes of Blood Moon', () => {
+  const bmStartOffset = MORNING_DURATION_MIN + SUNSET_DURATION_MIN;
   for (let m = 0; m < BLOOD_MOON_DURATION_MIN; m += 0.5) {
-    const info = resolvePhaseFromCycleMinute(SUNSET_DURATION_MIN + m);
+    const info = resolvePhaseFromCycleMinute(bmStartOffset + m);
     assert.equal(info.phase, 'BLOOD_MOON');
     const light = computeCelestialLighting('BLOOD_MOON', m, 'clear');
     assert.equal(light.sunIntensity, 0, `Expected sunIntensity === 0 at Blood Moon minute ${m}`);
@@ -89,8 +108,8 @@ test('Strict nighttime invariant: sunIntensity is 0 for all 120 minutes of Blood
   const lateMoonset = computeCelestialLighting('BLOOD_MOON', 119.5, 'clear');
   assert.ok(lateMoonset.falseDawnGlow > 0.5);
 
-  // Sunrise starts in Morning dawn (0..15m)
-  const dawnMid = computeCelestialLighting('MORNING', 10, 'morning_mist');
+  // Actual sunrise happens during SUNRISE phase (24m)
+  const dawnMid = computeCelestialLighting('SUNRISE', 10, 'morning_mist');
   assert.ok(dawnMid.sunIntensity > 0.5);
 
   // Climax intensity peaks above moon rise start
@@ -102,7 +121,7 @@ test('Strict nighttime invariant: sunIntensity is 0 for all 120 minutes of Blood
   assert.ok(moonsetEnd.moonIntensity < climax.moonIntensity);
 });
 
-test('All 6 sunset, 11 Blood Moon, and 8 morning sub-phases resolve cleanly', () => {
+test('All 6 sunset, 11 Blood Moon, and 8 morning/sunrise sub-phases resolve cleanly', () => {
   const expectedSunset: SunsetSubPhase[] = [
     'early_sunset',
     'golden_horizon',
@@ -124,7 +143,7 @@ test('All 6 sunset, 11 Blood Moon, and 8 morning sub-phases resolve cleanly', ()
     'blood_moon_climax',
     'moonset',
   ];
-  const expectedMorning: MorningSubPhase[] = [
+  const expectedMorningAndSunrise: MorningSubPhase[] = [
     'dawn',
     'daylight_establishment',
     'ecosystem_recovery',
@@ -137,18 +156,18 @@ test('All 6 sunset, 11 Blood Moon, and 8 morning sub-phases resolve cleanly', ()
 
   const seenSunset = new Set<string>();
   const seenBM = new Set<string>();
-  const seenMorning = new Set<string>();
+  const seenDay = new Set<string>();
 
   for (let cm = 0; cm < CYCLE_TOTAL_MINUTES; cm += 1) {
     const res = resolvePhaseFromCycleMinute(cm);
     if (res.phase === 'SUNSET') seenSunset.add(res.subPhase);
     else if (res.phase === 'BLOOD_MOON') seenBM.add(res.subPhase);
-    else seenMorning.add(res.subPhase);
+    else seenDay.add(res.subPhase);
   }
 
   for (const s of expectedSunset) assert.ok(seenSunset.has(s), `Missing sunset sub-phase: ${s}`);
   for (const s of expectedBloodMoon) assert.ok(seenBM.has(s), `Missing Blood Moon sub-phase: ${s}`);
-  for (const s of expectedMorning) assert.ok(seenMorning.has(s), `Missing morning sub-phase: ${s}`);
+  for (const s of expectedMorningAndSunrise) assert.ok(seenDay.has(s), `Missing morning/sunrise sub-phase: ${s}`);
 });
 
 test('All 11 weather kinds are reachable and modulate lighting/fog/lightning', () => {
@@ -169,11 +188,14 @@ test('All 11 weather kinds are reachable and modulate lighting/fog/lightning', (
 
   for (let cycle = 1; cycle <= 16; cycle++) {
     for (let seed = 1; seed <= 12; seed++) {
-      for (let m = 0; m < SUNSET_DURATION_MIN; m += 5) {
+      for (let m = 0; m < SUNSET_DURATION_MIN; m += 4) {
         seen.add(evaluateDynamicWeather('SUNSET', m, cycle, seed).kind);
       }
       for (let m = 0; m < BLOOD_MOON_DURATION_MIN; m += 5) {
         seen.add(evaluateDynamicWeather('BLOOD_MOON', m, cycle, seed).kind);
+      }
+      for (let m = 0; m < SUNRISE_DURATION_MIN; m += 6) {
+        seen.add(evaluateDynamicWeather('SUNRISE', m, cycle, seed).kind);
       }
       for (let m = 0; m < MORNING_DURATION_MIN; m += 10) {
         seen.add(evaluateDynamicWeather('MORNING', m, cycle, seed).kind);
@@ -194,8 +216,9 @@ test('All 11 weather kinds are reachable and modulate lighting/fog/lightning', (
 });
 
 test('Director serialize/deserialize, idempotent server sync, and single-fire moonset save', () => {
+  const bmStartOffset = MORNING_DURATION_MIN + SUNSET_DURATION_MIN;
   const dir = new BloodMoonWorldDirector({ autoLoad: false, initialElapsedMinutes: 0, timeScale: 0.75 });
-  dir.totalElapsedMinutes = SUNSET_DURATION_MIN + 115.2;
+  dir.totalElapsedMinutes = bmStartOffset + 115.2;
   const firstMoonset = dir.step(0);
   assert.equal(firstMoonset.ecosystem.shouldSaveTitanSnapshot, true);
   assert.equal(dir.encounterHistoryCount, 1);
@@ -211,13 +234,11 @@ test('Director serialize/deserialize, idempotent server sync, and single-fire mo
   assert.equal(restored.timeScale, 0.75);
   assert.ok(Math.abs(restored.totalElapsedMinutes - dir.totalElapsedMinutes) < 1e-6);
 
-  // Small drift ignored to avoid jitter
   const beforeSync = restored.totalElapsedMinutes;
   restored.applyServerSync({ totalElapsedMinutes: beforeSync + 0.12, cycleNumber: 1, timeScale: 0.5 });
   assert.equal(restored.totalElapsedMinutes, beforeSync);
   assert.equal(restored.timeScale, 0.5);
 
-  // Large drift snaps cleanly on reconnect/join
   restored.applyServerSync({ totalElapsedMinutes: 500, cycleNumber: 2, timeScale: 0.5 });
   assert.equal(restored.totalElapsedMinutes, 500);
 });

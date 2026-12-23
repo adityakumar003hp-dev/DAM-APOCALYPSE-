@@ -785,7 +785,7 @@ async function startServer(): Promise<void> {
           broadcastToRoom(srv, {
             type: 'world:bloodmoon',
             totalElapsedMinutes: srv.shared.bloodMoon.totalElapsedMinutes,
-            cycleNumber: Math.floor(srv.shared.bloodMoon.totalElapsedMinutes / 330) + 1,
+            cycleNumber: Math.floor(srv.shared.bloodMoon.totalElapsedMinutes / 288) + 1,
             timeScale: srv.shared.bloodMoon.timeScale,
             titanEncounter: srv.shared.titanEncounter,
             serverTime: now,

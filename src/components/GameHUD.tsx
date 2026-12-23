@@ -1492,7 +1492,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     className={
                       telemetry.bloodMoon.phase === 'BLOOD_MOON'
                         ? 'text-rose-400 font-bold'
-                        : telemetry.bloodMoon.phase === 'SUNSET'
+                        : telemetry.bloodMoon.phase === 'SUNSET' || telemetry.bloodMoon.phase === 'SUNRISE'
                         ? 'text-amber-300 font-bold'
                         : 'text-sky-300 font-bold'
                     }
@@ -1506,14 +1506,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <div className="flex items-center justify-between text-[8.5px] text-zinc-400 mt-0.5">
                   <span>{Math.ceil(telemetry.bloodMoon.phaseRemainingMin)}m left</span>
                   <span>
-                    Sunset {Math.max(0, Math.ceil(330 - telemetry.bloodMoon.cycleMinute))}m
+                    Sunset{' '}
+                    {Math.max(
+                      0,
+                      Math.ceil(
+                        telemetry.bloodMoon.cycleMinute < 120
+                          ? 120 - telemetry.bloodMoon.cycleMinute
+                          : 288 - telemetry.bloodMoon.cycleMinute + 120
+                      )
+                    )}
+                    m
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[8.5px] text-zinc-400">
                   <span className="truncate capitalize">
                     {telemetry.bloodMoon.weatherKind.replace(/_/g, ' ')}
                   </span>
-                  <span>C{telemetry.bloodMoon.cycleNumber}</span>
+                  <span>C{((telemetry.bloodMoon.cycleNumber - 1) % 5) + 1}/5</span>
                 </div>
                 {telemetry.titanEncounter?.activeCinematicShot ? (
                   <button
