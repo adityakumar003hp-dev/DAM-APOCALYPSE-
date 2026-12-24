@@ -1039,6 +1039,12 @@ export class SoundEngine {
       | 'climax'
       | 'moonset_fade';
     nearestTitanDistanceM: number;
+    silentForestFactor?: number;
+    abyssalSignalStrength?: number;
+    earthResonanceStrength?: number;
+    ancientResonanceStrength?: number;
+    skyDistortionStrength?: number;
+    auroraStrength?: number;
   }): void {
     if (
       !this.ctx ||
@@ -1056,34 +1062,46 @@ export class SoundEngine {
     }
 
     const t = this.ctx.currentTime;
-    const dip = 1 - Math.max(0, Math.min(0.75, params.audioSilenceDip));
+    const silentDip = 1 - Math.max(0, Math.min(0.65, params.silentForestFactor ?? 0));
+    const dip = (1 - Math.max(0, Math.min(0.75, params.audioSilenceDip))) * silentDip;
     const titanPresence = Math.max(0, Math.min(1, 1 - params.nearestTitanDistanceM / 1100));
+    const abyssal = Math.max(0, Math.min(1, params.abyssalSignalStrength ?? 0));
+    const earthRes = Math.max(0, Math.min(1, params.earthResonanceStrength ?? 0));
+    const ancientRes = Math.max(0, Math.min(1, params.ancientResonanceStrength ?? 0));
+    const skyDist = Math.max(0, Math.min(1, params.skyDistortionStrength ?? 0));
+    const aurora = Math.max(0, Math.min(1, params.auroraStrength ?? 0));
 
-    // Crimson atmospheric drone (deep harmonic resonance scaled by Blood Moon phase & silence dip)
+    // Crimson atmospheric drone (deep harmonic resonance scaled by Blood Moon phase, phenomena & silence dip)
     const droneBase =
       params.phase === 'BLOOD_MOON'
         ? 0.045 + params.crimsonFactor * 0.075
         : params.phase === 'SUNSET'
         ? 0.015 + params.crimsonFactor * 0.03
         : params.crimsonFactor * 0.025;
-    const droneTarget = (droneBase + titanPresence * 0.035) * dip;
+    const phenomenonDrone =
+      earthRes * 0.03 + abyssal * (params.submerged ? 0.04 : 0.012) + ancientRes * 0.022 + aurora * 0.012;
+    const droneTarget = (droneBase + titanPresence * 0.035 + phenomenonDrone) * dip;
     this.bloodMoonDroneGain.gain.setTargetAtTime(droneTarget, t, 0.35);
     this.bloodMoonDroneFilter.frequency.setTargetAtTime(
-      params.submerged ? 82 : 95 + params.crimsonFactor * 125 + params.musicIntensity * 85,
+      params.submerged
+        ? 82 + abyssal * 95
+        : 95 + params.crimsonFactor * 125 + params.musicIntensity * 85 + skyDist * 110 + earthRes * 45,
       t,
       0.35
     );
-    const freqA = 36 + params.crimsonFactor * 6 + Math.sin(t * 0.22) * 1.4;
+    const freqA = 36 + params.crimsonFactor * 6 + Math.sin(t * (0.22 + skyDist * 0.4)) * (1.4 + earthRes * 2.2) - abyssal * 4;
     this.bloodMoonDroneOscA.frequency.setTargetAtTime(freqA, t, 0.2);
-    this.bloodMoonDroneOscB.frequency.setTargetAtTime(freqA * 1.498, t, 0.2);
+    this.bloodMoonDroneOscB.frequency.setTargetAtTime(freqA * (1.498 + ancientRes * 0.025), t, 0.2);
 
     // Three-ecosystem wind layer (quiet underwater, rich in terrestrial breeze & aerial altitude)
     const altGain = Math.max(0, Math.min(1, (params.playerAltitudeM - 20) / 140));
     const windNorm = Math.max(0, Math.min(1, params.windSpeedMs / 24));
-    const windTarget = params.submerged ? 0.008 : (0.018 + windNorm * 0.068 + altGain * 0.045) * dip;
+    const windTarget = params.submerged
+      ? 0.008 + abyssal * 0.018
+      : (0.018 + windNorm * 0.068 + altGain * 0.045 + aurora * 0.018) * dip;
     this.windBedGain.gain.setTargetAtTime(windTarget, t, 0.3);
     this.windBedFilter.frequency.setTargetAtTime(
-      params.submerged ? 140 : 280 + windNorm * 420 + altGain * 340,
+      params.submerged ? 140 + abyssal * 120 : 280 + windNorm * 420 + altGain * 340 + skyDist * 180,
       t,
       0.3
     );

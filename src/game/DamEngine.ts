@@ -143,11 +143,17 @@ import {
   type BloodMoonStepOutput,
 } from './bloodMoonDirector';
 import {
+  EcosystemDirector,
+  type EcosystemStepOutput,
+} from './ecosystemDirector';
+import {
   TitanEncounterDirector,
   computeCinematicShotFrame,
+  computeConclusionCinematicFrame,
   type BloodMoonCinematicShotId,
   type TitanEncounterStepOutput,
 } from './titanEncounterDirector';
+import { GlobalApocalypseStateManager } from './apocalypseStateManager';
 import { computeOrbitCameraPose, type OverviewCameraTarget } from './overviewCatalog';
 import type { AccountProfileData } from './authClient';
 import {
@@ -635,7 +641,14 @@ export class DamEngine {
   private rainPoints: THREE.Points;
   private bloodMoonDirector = new BloodMoonWorldDirector({ autoLoad: true });
   private lastBloodMoonOutput: BloodMoonStepOutput = this.bloodMoonDirector.getLastOutput();
+  private ecosystemDirector = new EcosystemDirector({ autoLoad: true });
+  private lastEcosystemOutput: EcosystemStepOutput | null = null;
   private titanEncounterDirector = new TitanEncounterDirector({ autoLoad: true });
+  private apocalypseManager = new GlobalApocalypseStateManager(
+    this.bloodMoonDirector,
+    this.ecosystemDirector,
+    this.titanEncounterDirector
+  );
   private lastTitanEncounterOutput: TitanEncounterStepOutput | null = null;
   private titanSnapshotRestored = false;
   private lastBloodMoonSaveSec = 0;
@@ -1513,6 +1526,9 @@ export class DamEngine {
           if (shared.bloodMoon) {
             this.bloodMoonDirector.applyServerSync(shared.bloodMoon);
           }
+          if (shared.ecosystem) {
+            this.ecosystemDirector.applyServerSync(shared.ecosystem);
+          }
           if (shared.titanEncounter) {
             this.titanEncounterDirector.applyServerSync(shared.titanEncounter);
           }
@@ -1522,6 +1538,9 @@ export class DamEngine {
       },
       onBloodMoonSync: (sync) => {
         this.bloodMoonDirector.applyServerSync(sync);
+      },
+      onEcosystemSync: (sync) => {
+        this.ecosystemDirector.applyServerSync(sync);
       },
       onTitanEncounterSync: (sync) => {
         this.titanEncounterDirector.applyServerSync(sync);
@@ -3111,6 +3130,10 @@ export class DamEngine {
     return this.bloodMoonDirector;
   }
 
+  public getEcosystemDirector(): EcosystemDirector {
+    return this.ecosystemDirector;
+  }
+
   public setBloodMoonTimeScale(inGameMinutesPerRealSec: number): void {
     this.bloodMoonDirector.setTimeScale(inGameMinutesPerRealSec);
     this.bloodMoonDirector.saveToStorage();
@@ -3124,6 +3147,10 @@ export class DamEngine {
 
   public getTitanEncounterDirector(): TitanEncounterDirector {
     return this.titanEncounterDirector;
+  }
+
+  public getApocalypseManager(): GlobalApocalypseStateManager {
+    return this.apocalypseManager;
   }
 
   public triggerBloodMoonCinematic(shotId: BloodMoonCinematicShotId, durationSec = 7.5): void {
@@ -8540,14 +8567,33 @@ export class DamEngine {
 
     // Optional, player-initiated Blood Moon & Titan Encounter cinematic shot (never pauses world or forces control)
     const activeBmShot = this.titanEncounterDirector.activeCinematicShot;
-    if (this.previewStage === 'playing' && activeBmShot) {
-      const frame = computeCinematicShotFrame(
-        activeBmShot,
-        [this.aetherChernobog.state.x, this.aetherChernobog.state.y, this.aetherChernobog.state.z],
-        [this.voraxis.state.x, this.voraxis.state.y, this.voraxis.state.z],
-        this.lastBloodMoonOutput.lighting.moonDir,
-        elapsed
-      );
+    const activeConclusion = this.titanEncounterDirector.activeConclusionCinematic;
+    if (this.previewStage === 'playing' && (activeBmShot || activeConclusion)) {
+      const chCoords: [number, number, number] = [
+        this.aetherChernobog.state.x,
+        this.aetherChernobog.state.y,
+        this.aetherChernobog.state.z,
+      ];
+      const vxCoords: [number, number, number] = [
+        this.voraxis.state.x,
+        this.voraxis.state.y,
+        this.voraxis.state.z,
+      ];
+      const frame = activeConclusion
+        ? computeConclusionCinematicFrame(
+            activeConclusion,
+            chCoords,
+            vxCoords,
+            this.lastBloodMoonOutput.lighting.moonDir,
+            elapsed
+          )
+        : computeCinematicShotFrame(
+            activeBmShot!,
+            chCoords,
+            vxCoords,
+            this.lastBloodMoonOutput.lighting.moonDir,
+            elapsed
+          );
       _v1.set(frame.position[0], frame.position[1], frame.position[2]);
       _v2.set(frame.lookAt[0], frame.lookAt[1], frame.lookAt[2]);
       this.camera.position.lerp(_v1, 1 - Math.exp(-2.8 * dt));
@@ -9953,16 +9999,45 @@ export class DamEngine {
       const d = this.disasterDirector.activeDisasters[i];
       this._weatherDisastersScratch.push({ type: d.type, stage: d.stage, severity: d.severity });
     }
-    // Authoritative Blood Moon World Director (exact 330-min cycle: 30m Sunset, 120m Blood Moon, 180m Morning)
+    // Authoritative Blood Moon World Director (exact 288-min 5-cycle schedule)
     const bmOut = this.bloodMoonDirector.step(dt);
     this.lastBloodMoonOutput = bmOut;
     const bmLight = bmOut.lighting;
     const bmEco = bmOut.ecosystem;
 
+    // Central Three-Ecosystem Director (Part 2 of 3: terrestrial + aquatic + aerial + 15 phenomena)
+    const ecoOut = this.ecosystemDirector.step({
+      dt,
+      bloodMoon: bmOut,
+      activeDisasterCount: this.disasterDirector.activeDisasters.length,
+      rainIntensity: this.weatherState.rainIntensity,
+      windSpeedMs: this.weatherState.telemetry.windSpeedMs,
+      facilityGridBlackout: this.hydro.grid.blackoutActive,
+      playerPos: this.playerPos,
+      chernobog: {
+        x: this.aetherChernobog.state.x,
+        y: this.aetherChernobog.state.y,
+        z: this.aetherChernobog.state.z,
+        awakened: this.aetherChernobog.state.awakened,
+        beamFiring: this.aetherChernobog.state.beamFiring,
+      },
+      voraxis: {
+        x: this.voraxis.state.x,
+        y: this.voraxis.state.y,
+        z: this.voraxis.state.z,
+        awakened: this.voraxis.state.awakened,
+        duelPhase: this.voraxis.state.duelPhase,
+      },
+      farLodMode: this.isMobileDevice || this.graphics.preset === 'mobile_60fps',
+    });
+    this.lastEcosystemOutput = ecoOut;
+    const ecoMods = ecoOut.modifiers;
+
     // Periodic save (every 12s) and on moonset without interrupting active titan combat or resetting at 24h
     if (elapsed - this.lastBloodMoonSaveSec >= 12 || bmEco.shouldSaveTitanSnapshot) {
       this.lastBloodMoonSaveSec = elapsed;
       this.bloodMoonDirector.saveToStorage();
+      this.ecosystemDirector.saveToStorage();
       this.titanEncounterDirector.saveToStorage(this.aetherChernobog.state, this.voraxis.state);
     }
 
@@ -9980,13 +10055,16 @@ export class DamEngine {
       );
     }
 
-    // Autonomous Chernobog awakening during Blood Moon 45–60m window ONLY when currently dormant
+    // Autonomous Chernobog awakening during Blood Moon 45–60m window ONLY when currently dormant and not defeated/dead
     if (
       bmOut.telemetry.phase === 'BLOOD_MOON' &&
       bmEco.chernobogSignal === 'awaken' &&
       this.bloodMoonChernobogTriggeredCycle !== bmOut.telemetry.cycleNumber &&
       !this.aetherChernobog.state.awakened &&
-      !this.aetherChernobog.state.voraxisSuppressedRetreat
+      !this.aetherChernobog.state.voraxisSuppressedRetreat &&
+      !this.titanEncounterDirector.isChernobogPermanentlyDead() &&
+      !this.titanEncounterDirector.isChernobogDefeated() &&
+      !this.titanEncounterDirector.isBothDead()
     ) {
       this.bloodMoonChernobogTriggeredCycle = bmOut.telemetry.cycleNumber;
       this.aetherChernobog.triggerManualAwakenAndBeam();
@@ -10138,25 +10216,28 @@ export class DamEngine {
     this.sunLight.position.copy(this.sunFocus).addScaledVector(this._bmSunDir, 120);
     this.sunLight.target.position.copy(this.sunFocus);
     this.sunLight.color.copy(this._bmSunCol);
-    this.sunLight.intensity = (bmLight.sunIntensity + this.lightningFlash * 3.0) * outdoorSunAtten;
+    // Apply authoritative Dynamic Lighting & Ecosystem Phenomenon Modifiers (ZERO flat red overlay)
+    const eclipseDim = 1 - ecoMods.eclipseDimming * 0.42;
+    const blackoutDim = 1 - ecoMods.facilityBlackoutFactor * 0.32;
+    this.sunLight.intensity =
+      (bmLight.sunIntensity + this.lightningFlash * 3.0) * outdoorSunAtten * eclipseDim;
 
     this.moonLight.position.copy(this.sunFocus).addScaledVector(this._bmMoonDir, 120);
     this.moonLight.target.position.copy(this.sunFocus);
     this.moonLight.color.copy(this._bmMoonCol);
-    this.moonLight.intensity = bmLight.moonIntensity * outdoorSunAtten;
+    this.moonLight.intensity =
+      (bmLight.moonIntensity + ecoMods.skyfallGlow * 0.35) * outdoorSunAtten * eclipseDim;
 
     this.hemiLight.color.copy(this._bmHemiSky);
     this.hemiLight.groundColor.copy(this._bmHemiGround);
     this.hemiLight.intensity = isSubterraneanView
-      ? inHadalCavern
-        ? 0.28
-        : 0.42
-      : bmLight.hemiIntensity + this.lightningFlash * 1.45;
+      ? (inHadalCavern ? 0.28 + ecoMods.cavernResonanceGlow * 0.22 : 0.42) * blackoutDim
+      : (bmLight.hemiIntensity + this.lightningFlash * 1.45) * eclipseDim * blackoutDim;
     this.rimLight.color.copy(this._bmRimCol);
     this.rimLight.intensity =
       (bmLight.rimIntensity * (0.76 + (totalDischargeFlow / 5) * 0.38) + this.lightningFlash * 1.1) *
       outdoorSunAtten;
-    this.renderer.toneMappingExposure = bmLight.exposure;
+    this.renderer.toneMappingExposure = bmLight.exposure * (1 - ecoMods.eclipseDimming * 0.08);
 
     this.skyUniforms.uSunDir.value.copy(this._bmSunDir);
     this.skyUniforms.uSunColor.value.copy(this._bmSunCol);
@@ -10166,16 +10247,33 @@ export class DamEngine {
     this.skyUniforms.uMoonDir.value.copy(this._bmMoonDir);
     this.skyUniforms.uMoonColor.value.copy(this._bmMoonCol);
     const bmEncReact = this.lastTitanEncounterOutput?.reactions;
-    this.skyUniforms.uMoonIntensity.value = bmLight.moonIntensity + (bmEncReact?.cloudCrimsonBoost ?? 0) * 0.5;
-    this.skyUniforms.uMoonHaloIntensity.value = bmLight.moonHaloIntensity + (bmEncReact?.crimsonScatterBoost ?? 0) * 0.4;
-    this.skyUniforms.uCrimsonFactor.value = Math.min(1, bmLight.crimsonFactor + (bmEncReact?.crimsonScatterBoost ?? 0));
+    this.skyUniforms.uMoonIntensity.value =
+      bmLight.moonIntensity +
+      (bmEncReact?.cloudCrimsonBoost ?? 0) * 0.5 +
+      ecoMods.skyfallGlow * 0.45;
+    this.skyUniforms.uMoonHaloIntensity.value =
+      bmLight.moonHaloIntensity +
+      (bmEncReact?.crimsonScatterBoost ?? 0) * 0.4 +
+      ecoMods.skyDistortion * 0.42;
+    this.skyUniforms.uCrimsonFactor.value = Math.min(
+      1,
+      bmLight.crimsonFactor +
+        (bmEncReact?.crimsonScatterBoost ?? 0) +
+        ecoMods.cloudCrimsonBoost * 0.25
+    );
     this.skyUniforms.uCloudCrimsonEdge.value.copy(this._bmCloudEdge);
     this.skyUniforms.uCloudShadowColor.value.copy(this._bmCloudShadow);
-    this.skyUniforms.uAuroraIntensity.value = bmLight.auroraIntensity;
-    this.skyUniforms.uAuroraCrimsonMix.value = bmLight.auroraCrimsonMix;
+    this.skyUniforms.uAuroraIntensity.value = Math.min(
+      1,
+      bmLight.auroraIntensity + ecoMods.auroraBoost * 0.65
+    );
+    this.skyUniforms.uAuroraCrimsonMix.value = Math.min(
+      1,
+      bmLight.auroraCrimsonMix + ecoMods.auroraBoost * 0.25
+    );
     this.skyUniforms.uStarVisibility.value = bmLight.starVisibility;
     this.skyUniforms.uStarDimNearMoon.value = bmLight.starMoonDimRadius;
-    this.skyUniforms.uFalseDawn.value = bmLight.falseDawnGlow;
+    this.skyUniforms.uFalseDawn.value = Math.min(1, bmLight.falseDawnGlow + ecoMods.falseDawnBoost * 0.55);
 
     this.waterUniforms.uSunDir.value.copy(this._bmSunDir);
     this.waterUniforms.uSunColor.value.copy(this._bmSunCol);
@@ -10183,14 +10281,21 @@ export class DamEngine {
     this.waterUniforms.uDeepColor.value.copy(this._bmWaterDeep);
     this.waterUniforms.uMoonDir.value.copy(this._bmMoonDir);
     this.waterUniforms.uMoonColor.value.copy(this._bmMoonCol);
-    this.waterUniforms.uMoonIntensity.value = bmLight.waterMoonReflStrength;
-    this.waterUniforms.uCrimsonFactor.value = bmLight.crimsonFactor;
+    this.waterUniforms.uMoonIntensity.value = Math.min(
+      1.6,
+      bmLight.waterMoonReflStrength + ecoMods.waterMirrorFactor * 0.55 + ecoMods.waterCrimsonReflBoost * 0.35
+    );
+    this.waterUniforms.uCrimsonFactor.value = Math.min(
+      1,
+      bmLight.crimsonFactor + ecoMods.waterCrimsonReflBoost * 0.3
+    );
     this.puddleUniforms.uSkyColor.value.copy(this._bmWaterSky);
 
     const fog = this.scene.fog as THREE.FogExp2;
     fog.color.copy(this._bmFog).lerp(this._flashColor, flashMix * 0.65);
     const turbNorm = this.ecoMetrics.reefBioState.turbidityNormalized;
-    const baseSurfaceFog = Math.max(this.weatherState.fogDensity, bmLight.fogDensity);
+    const baseSurfaceFog =
+      Math.max(this.weatherState.fogDensity, bmLight.fogDensity) + ecoMods.groundMistBoost * 0.0022;
     const surfaceFogDensity = inPrimordialDome ? 0.00058 : inRiftCavern ? 0.0011 : baseSurfaceFog;
     if (this.cameraSubmergeBlend > 0.01) {
       const inHadalSubterranean = camPos.y < 6.0 && camPos.z <= -340;
@@ -10240,7 +10345,10 @@ export class DamEngine {
       this.rtPass.uniforms.uTurbidity.value = turbNorm;
       this.rtPass.uniforms.uTime.value = elapsed;
       this.rtPass.uniforms.uVisionMode.value = this.visionModeBlend;
-      this.rtPass.uniforms.uInfrasoundPulse.value = this.lastTiamatResult.shaderDistortion;
+      this.rtPass.uniforms.uInfrasoundPulse.value = Math.max(
+        this.lastTiamatResult.shaderDistortion,
+        ecoMods.skyDistortion * 0.32 + ecoMods.groundVibration * 0.24
+      );
 
       // Project celestial light direction (Sun by day/sunset, Blood Moon by night) onto screen space for volumetric light shafts
       this.camera.getWorldDirection(_camFwdScratch);
@@ -10315,10 +10423,25 @@ export class DamEngine {
       playerAltitudeM: this.playerPos.y,
       submerged: this.cameraSubmergeBlend > 0.35,
       musicIntensity: this.lastTitanEncounterOutput?.reactions.musicIntensity ?? 0,
-      audioSilenceDip: this.lastTitanEncounterOutput?.reactions.audioSilenceDip ?? 0,
+      audioSilenceDip: Math.max(
+        this.lastTitanEncounterOutput?.reactions.audioSilenceDip ?? 0,
+        ecoMods.audioSilenceFactor
+      ),
       soundtrackCue: this.lastTitanEncounterOutput?.reactions.soundtrackCue ?? 'idle',
       nearestTitanDistanceM: Math.min(chDistSound, vxDistSound),
+      silentForestFactor: ecoMods.silentForestFactor,
+      abyssalSignalStrength: ecoMods.abyssalSignalGlow,
+      earthResonanceStrength: ecoMods.groundVibration,
+      ancientResonanceStrength: ecoMods.ancientResonanceGlow,
+      skyDistortionStrength: ecoMods.skyDistortion,
+      auroraStrength: ecoMods.auroraBoost,
     });
+    if (ecoMods.groundVibration > 0.32 && ecoOut.regionalInfluenceAtPlayer > 0.2) {
+      this.seismicShake = Math.max(
+        this.seismicShake,
+        ecoMods.groundVibration * ecoOut.regionalInfluenceAtPlayer * 0.14
+      );
+    }
 
     // Timers
     if (this.alertTimer > 0) {
@@ -10781,11 +10904,12 @@ export class DamEngine {
     this.skyUniforms.uTime.value = elapsed;
 
     // Synchronize real-time rain wetness & capillary waterlines across terrain, concrete & roads
+    const ecoWetBoost = this.lastEcosystemOutput?.modifiers.wetnessTarget ?? 0;
     const targetWet = this.weatherState.effectiveRainEnabled
-      ? Math.max(0.68, this.weatherState.rainIntensity)
+      ? Math.max(0.68, this.weatherState.rainIntensity, ecoWetBoost)
       : this.graphics.realisticMode
-      ? 0.25
-      : 0.0;
+      ? Math.max(0.25, ecoWetBoost * 0.65)
+      : ecoWetBoost * 0.5;
     this.world.weatherUniforms.uRainWetness.value = THREE.MathUtils.damp(
       this.world.weatherUniforms.uRainWetness.value,
       targetWet,
@@ -12058,7 +12182,11 @@ export class DamEngine {
     this.world.hadalCavern.update(
       elapsed,
       this.camera.position,
-      this.lastChernobogResult.cherenkovOutputPct / 100,
+      Math.min(
+        1,
+        this.lastChernobogResult.cherenkovOutputPct / 100 +
+          (this.lastEcosystemOutput?.modifiers.cavernResonanceGlow ?? 0) * 0.45
+      ),
       pipObs
     );
     this.world.primordialExpanse.update(
@@ -12164,7 +12292,11 @@ export class DamEngine {
         this.aetherChernobog.state.y = pending.chernobog.y;
         this.aetherChernobog.state.z = pending.chernobog.z;
         this.aetherChernobog.state.yaw = pending.chernobog.yaw;
-        this.aetherChernobog.state.awakened = pending.chernobog.awakened;
+        this.aetherChernobog.state.awakened =
+          this.titanEncounterDirector.isChernobogPermanentlyDead() ||
+          this.titanEncounterDirector.isChernobogDefeated()
+            ? false
+            : pending.chernobog.awakened;
         this.aetherChernobog.state.cherenkovOutputPct = pending.chernobog.cherenkovOutputPct;
       }
       if (pending.voraxis) {
@@ -12172,7 +12304,11 @@ export class DamEngine {
         this.voraxis.state.y = pending.voraxis.y;
         this.voraxis.state.z = pending.voraxis.z;
         this.voraxis.state.yaw = pending.voraxis.yaw;
-        this.voraxis.state.awakened = pending.voraxis.awakened;
+        this.voraxis.state.awakened =
+          this.titanEncounterDirector.isBothDead() ||
+          this.titanEncounterDirector.isVoraxisDefeated()
+            ? false
+            : pending.voraxis.awakened;
         this.voraxis.state.health = pending.voraxis.health;
         this.voraxis.state.energy = pending.voraxis.energy;
       }
@@ -12184,6 +12320,8 @@ export class DamEngine {
       bloodMoon: this.lastBloodMoonOutput,
       chernobog: this.aetherChernobog.state,
       voraxis: this.voraxis.state,
+      apocalypseIntensityLevel: this.lastEcosystemOutput?.telemetry.intensityLevel,
+      ecosystemStability: this.lastEcosystemOutput?.telemetry.globalStability,
     });
     this.lastTitanEncounterOutput = encOut;
 
@@ -12210,8 +12348,12 @@ export class DamEngine {
       this.titanEncounterDirector.saveToStorage(this.aetherChernobog.state, this.voraxis.state);
     }
     if (prevDuelPhase !== 'retreating' && this.lastVoraxisResult.duelPhase === 'retreating') {
-      this.showAlert('CHERNOBOG DEFEATED — VORAXIS RETREATING BACK TO THE PRIMORDIAL EXPANSE ECOSYSTEM!');
-      this.pushRadio('OPS', 'APEX-RETREAT', 'Aether-Chernobog sealed underground. Voraxis is returning cleanly to its subterranean Primordial Expanse ecosystem.');
+      const label = this.lastTitanEncounterOutput?.telemetry.outcomeLabel ?? 'ENCOUNTER UPDATE';
+      const reason =
+        this.lastTitanEncounterOutput?.telemetry.conclusionReason ||
+        'Voraxis is returning to its subterranean Primordial Expanse ecosystem.';
+      this.showAlert(`${label} — ${reason.toUpperCase()}`);
+      this.pushRadio('OPS', 'TITAN-END', `${label}: ${reason}`);
     }
     if (prevDuelPhase === 'retreating' && this.lastVoraxisResult.duelPhase === 'idle') {
       this.showAlert('VORAXIS HAS RETURNED TO ITS ECOSYSTEM — RESERVOIR CREATURES RECOVERING');
@@ -12361,7 +12503,8 @@ export class DamEngine {
         .lerp(this.moonLight.color, THREE.MathUtils.clamp(bmNow.lighting.crimsonFactor * 1.15, 0, 1));
       const baseDust = this.graphics.realisticMode ? 0.36 : 0.22;
       const bmBoost = bmNow.ecosystem.particleIntensity * 0.42 + bmNow.lighting.groundMistDensity * 0.28;
-      this.dustUniforms.uIntensity.value = Math.min(0.85, baseDust + bmBoost);
+      const ecoDustBoost = (this.lastEcosystemOutput?.modifiers.groundDustBoost ?? 0) * 0.32;
+      this.dustUniforms.uIntensity.value = Math.min(0.92, baseDust + bmBoost + ecoDustBoost);
     }
     this.marineSnowPoints.visible = showMarineSnow;
     if (this.marineSnowPoints.visible) {
@@ -12843,6 +12986,7 @@ export class DamEngine {
       activeEscape: this.cinematicDirector.getTelemetry().activeEscape,
       lastUniqueDeath: this.lastUniqueDeath,
       bloodMoon: this.lastBloodMoonOutput.telemetry,
+      bloodMoonEcosystem: this.lastEcosystemOutput?.telemetry,
       titanEncounter: this.lastTitanEncounterOutput?.telemetry,
       weather: {
         ...this.weatherState.telemetry,
@@ -13423,6 +13567,7 @@ export class DamEngine {
 
   public dispose(): void {
     this.bloodMoonDirector.saveToStorage();
+    this.ecosystemDirector.saveToStorage();
     this.titanEncounterDirector.saveToStorage(this.aetherChernobog.state, this.voraxis.state);
     this.disposed = true;
     cancelAnimationFrame(this.frameId);

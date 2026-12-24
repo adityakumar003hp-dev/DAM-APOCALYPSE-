@@ -39,17 +39,29 @@ export type SunsetSubPhase =
   | 'night_transition';
 
 export type BloodMoonSubPhase =
-  | 'first_warning'
-  | 'blood_moon_rise'
-  | 'ecosystem_transformation'
-  | 'environmental_disturbance'
-  | 'chernobog_awakening'
-  | 'voraxis_detection'
-  | 'first_confrontation'
-  | 'opening_fight'
-  | 'fight_escalation'
-  | 'blood_moon_climax'
-  | 'moonset';
+  | 'crimson_warning'
+  | 'blood_moon_rising'
+  | 'three_ecosystem_transformation'
+  | 'global_environmental_disturbance'
+  | 'environmental_escalation'
+  | 'atmospheric_intensification'
+  | 'world_instability'
+  | 'major_environmental_disturbance'
+  | 'blood_moon_cataclysm'
+  | 'blood_moon_sets';
+
+export const BLOOD_MOON_PHASE_LABELS: Record<BloodMoonSubPhase, string> = {
+  crimson_warning: 'Crimson Warning',
+  blood_moon_rising: 'Blood Moon Rising',
+  three_ecosystem_transformation: 'Three Ecosystem Transformation',
+  global_environmental_disturbance: 'Global Environmental Disturbance',
+  environmental_escalation: 'Environmental Escalation',
+  atmospheric_intensification: 'Atmospheric Intensification',
+  world_instability: 'World Instability',
+  major_environmental_disturbance: 'Major Environmental Disturbance',
+  blood_moon_cataclysm: 'Blood Moon Cataclysm',
+  blood_moon_sets: 'Blood Moon Sets',
+};
 
 export type MorningSubPhase =
   | 'dawn'
@@ -100,6 +112,12 @@ export type BloodMoonAudioMood =
   | 'blood_moon_climax'
   | 'dawn_recovery';
 
+export interface RegionalWeatherSnapshot {
+  terrestrial: ExtendedWeatherKind;
+  aquatic: ExtendedWeatherKind;
+  aerial: ExtendedWeatherKind;
+}
+
 export interface BloodMoonSerializedState {
   version: 1;
   totalElapsedMinutes: number;
@@ -108,6 +126,7 @@ export interface BloodMoonSerializedState {
   encounterHistoryCount: number;
   moonsetSavedForCycle?: number;
   weatherSeed: number;
+  regionalWeather?: RegionalWeatherSnapshot;
   paused: boolean;
   timeScale: number;
 }
@@ -170,17 +189,22 @@ export interface BloodMoonEcosystemSignals {
 export interface BloodMoonTelemetry {
   enabled: boolean;
   cycleNumber: number;
+  dayCycleNumber: number; // 1..5 within the current 24h day
   dayNumber: number;
   phase: BloodMoonPhase;
   subPhase: WorldSubPhase;
-  cycleMinute: number; // 0..330
-  phaseMinute: number; // 0..30 | 0..120 | 0..180
+  subPhaseLabel: string;
+  subPhaseRemainingMin: number;
+  cycleMinute: number; // 0..288
+  phaseMinute: number; // 0..120 | 0..24
   phaseDurationMin: number;
   phaseRemainingMin: number;
+  timeUntilNextBloodMoonMin: number; // 0 during active Blood Moon
   totalElapsedMinutes: number;
   clock24hMinutes: number; // 0..1440
   formattedClock: string;
   weatherKind: ExtendedWeatherKind;
+  regionalWeather: RegionalWeatherSnapshot;
   crimsonFactor: number;
   moonElevation: number;
   timeScale: number;
@@ -196,6 +220,7 @@ export interface BloodMoonStepOutput {
   telemetry: BloodMoonTelemetry;
   lighting: BloodMoonLightingProfile;
   weatherKind: ExtendedWeatherKind;
+  regionalWeather: RegionalWeatherSnapshot;
   windSpeedMs: number;
   rainIntensity: number;
   ecosystem: BloodMoonEcosystemSignals;
@@ -252,79 +277,149 @@ export function formatInGameClock(clockMinutesOfDay: number): string {
   return `${h12}:${m.toString().padStart(2, '0')} ${ampm}`;
 }
 
+export function getTimeUntilNextBloodMoonMin(cycleMinute: number): number {
+  const cm = ((cycleMinute % CYCLE_TOTAL_MINUTES) + CYCLE_TOTAL_MINUTES) % CYCLE_TOTAL_MINUTES;
+  const bmStart = MORNING_DURATION_MIN + SUNSET_DURATION_MIN; // 144
+  const bmEnd = bmStart + BLOOD_MOON_DURATION_MIN; // 264
+  if (cm >= bmStart && cm < bmEnd) return 0;
+  if (cm < bmStart) return bmStart - cm;
+  return CYCLE_TOTAL_MINUTES - cm + bmStart;
+}
+
+function formatSubPhaseLabel(phase: BloodMoonPhase, subPhase: WorldSubPhase): string {
+  if (phase === 'BLOOD_MOON' && subPhase in BLOOD_MOON_PHASE_LABELS) {
+    return BLOOD_MOON_PHASE_LABELS[subPhase as BloodMoonSubPhase];
+  }
+  return subPhase
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
 export function resolvePhaseFromCycleMinute(cycleMinute: number): {
   phase: BloodMoonPhase;
   phaseMinute: number;
   phaseDurationMin: number;
   phaseRemainingMin: number;
   subPhase: WorldSubPhase;
+  subPhaseRemainingMin: number;
 } {
   const cm = ((cycleMinute % CYCLE_TOTAL_MINUTES) + CYCLE_TOTAL_MINUTES) % CYCLE_TOTAL_MINUTES;
 
   if (cm < MORNING_DURATION_MIN) {
     const pm = cm;
     let subPhase: MorningSubPhase = 'ecosystem_recovery';
-    if (pm >= 112) subPhase = 'final_transition';
-    else if (pm >= 96) subPhase = 'next_cycle_preparation';
-    else if (pm >= 78) subPhase = 'environmental_stabilization';
-    else if (pm >= 54) subPhase = 'normal_exploration';
-    else if (pm >= 30) subPhase = 'titan_aftermath';
+    let subEnd = 30;
+    if (pm >= 112) {
+      subPhase = 'final_transition';
+      subEnd = 120;
+    } else if (pm >= 96) {
+      subPhase = 'next_cycle_preparation';
+      subEnd = 112;
+    } else if (pm >= 78) {
+      subPhase = 'environmental_stabilization';
+      subEnd = 96;
+    } else if (pm >= 54) {
+      subPhase = 'normal_exploration';
+      subEnd = 78;
+    } else if (pm >= 30) {
+      subPhase = 'titan_aftermath';
+      subEnd = 54;
+    }
     return {
       phase: 'MORNING',
       phaseMinute: pm,
       phaseDurationMin: MORNING_DURATION_MIN,
       phaseRemainingMin: MORNING_DURATION_MIN - pm,
       subPhase,
+      subPhaseRemainingMin: subEnd - pm,
     };
   }
 
   if (cm < MORNING_DURATION_MIN + SUNSET_DURATION_MIN) {
     const pm = cm - MORNING_DURATION_MIN;
     let subPhase: SunsetSubPhase = 'early_sunset';
-    if (pm >= 20) subPhase = 'night_transition';
-    else if (pm >= 16) subPhase = 'final_sunset';
-    else if (pm >= 12) subPhase = 'environmental_transition';
-    else if (pm >= 8) subPhase = 'crimson_horizon';
-    else if (pm >= 4) subPhase = 'golden_horizon';
+    let subEnd = 4;
+    if (pm >= 20) {
+      subPhase = 'night_transition';
+      subEnd = 24;
+    } else if (pm >= 16) {
+      subPhase = 'final_sunset';
+      subEnd = 20;
+    } else if (pm >= 12) {
+      subPhase = 'environmental_transition';
+      subEnd = 16;
+    } else if (pm >= 8) {
+      subPhase = 'crimson_horizon';
+      subEnd = 12;
+    } else if (pm >= 4) {
+      subPhase = 'golden_horizon';
+      subEnd = 8;
+    }
     return {
       phase: 'SUNSET',
       phaseMinute: pm,
       phaseDurationMin: SUNSET_DURATION_MIN,
       phaseRemainingMin: SUNSET_DURATION_MIN - pm,
       subPhase,
+      subPhaseRemainingMin: subEnd - pm,
     };
   }
 
   if (cm < MORNING_DURATION_MIN + SUNSET_DURATION_MIN + BLOOD_MOON_DURATION_MIN) {
     const pm = cm - MORNING_DURATION_MIN - SUNSET_DURATION_MIN;
-    let subPhase: BloodMoonSubPhase = 'first_warning';
-    if (pm >= 115) subPhase = 'moonset';
-    else if (pm >= 110) subPhase = 'blood_moon_climax';
-    else if (pm >= 100) subPhase = 'fight_escalation';
-    else if (pm >= 90) subPhase = 'opening_fight';
-    else if (pm >= 75) subPhase = 'first_confrontation';
-    else if (pm >= 60) subPhase = 'voraxis_detection';
-    else if (pm >= 45) subPhase = 'chernobog_awakening';
-    else if (pm >= 35) subPhase = 'environmental_disturbance';
-    else if (pm >= 20) subPhase = 'ecosystem_transformation';
-    else if (pm >= 10) subPhase = 'blood_moon_rise';
+    // Exact 10 relative Blood Moon windows (sum = 120m):
+    // 0-10, 10-20, 20-35, 35-45, 45-60, 60-75, 75-90, 90-105, 105-115, 115-120
+    let subPhase: BloodMoonSubPhase = 'crimson_warning';
+    let subEnd = 10;
+    if (pm >= 115) {
+      subPhase = 'blood_moon_sets';
+      subEnd = 120;
+    } else if (pm >= 105) {
+      subPhase = 'blood_moon_cataclysm';
+      subEnd = 115;
+    } else if (pm >= 90) {
+      subPhase = 'major_environmental_disturbance';
+      subEnd = 105;
+    } else if (pm >= 75) {
+      subPhase = 'world_instability';
+      subEnd = 90;
+    } else if (pm >= 60) {
+      subPhase = 'atmospheric_intensification';
+      subEnd = 75;
+    } else if (pm >= 45) {
+      subPhase = 'environmental_escalation';
+      subEnd = 60;
+    } else if (pm >= 35) {
+      subPhase = 'global_environmental_disturbance';
+      subEnd = 45;
+    } else if (pm >= 20) {
+      subPhase = 'three_ecosystem_transformation';
+      subEnd = 35;
+    } else if (pm >= 10) {
+      subPhase = 'blood_moon_rising';
+      subEnd = 20;
+    }
     return {
       phase: 'BLOOD_MOON',
       phaseMinute: pm,
       phaseDurationMin: BLOOD_MOON_DURATION_MIN,
       phaseRemainingMin: BLOOD_MOON_DURATION_MIN - pm,
       subPhase,
+      subPhaseRemainingMin: subEnd - pm,
     };
   }
 
   const pm = cm - MORNING_DURATION_MIN - SUNSET_DURATION_MIN - BLOOD_MOON_DURATION_MIN;
   const subPhase: MorningSubPhase = pm >= 12 ? 'daylight_establishment' : 'dawn';
+  const subEnd = pm >= 12 ? 24 : 12;
   return {
     phase: 'SUNRISE',
     phaseMinute: pm,
     phaseDurationMin: SUNRISE_DURATION_MIN,
     phaseRemainingMin: SUNRISE_DURATION_MIN - pm,
     subPhase,
+    subPhaseRemainingMin: subEnd - pm,
   };
 }
 
@@ -388,6 +483,82 @@ export function evaluateDynamicWeather(
   if (phaseMinute < 24) return { kind: roll > 0.55 ? 'light_rain' : 'clear', windSpeedMs: 4.2, rainIntensity: roll > 0.55 ? 0.24 : 0 };
   if (phaseMinute < 96) return { kind: roll > 0.78 ? 'light_rain' : 'clear', windSpeedMs: 3.8, rainIntensity: roll > 0.78 ? 0.18 : 0 };
   return { kind: 'atmospheric_haze', windSpeedMs: 4.6, rainIntensity: 0 };
+}
+
+function deterministicRoll(cycleNumber: number, weatherSeed: number, phaseMinute: number, salt: number): number {
+  const hash =
+    Math.sin(cycleNumber * 12.9898 + weatherSeed * 78.233 + Math.floor(phaseMinute / 10) * 3.17 + salt * 41.31) *
+    43758.5453;
+  return hash - Math.floor(hash);
+}
+
+/** Deterministic regional weather allowing terrestrial, aquatic, and aerial ecosystems to diverge simultaneously. */
+export function evaluateRegionalWeather(
+  phase: BloodMoonPhase,
+  phaseMinute: number,
+  cycleNumber: number,
+  weatherSeed: number
+): RegionalWeatherSnapshot {
+  const base = evaluateDynamicWeather(phase, phaseMinute, cycleNumber, weatherSeed).kind;
+  const rT = deterministicRoll(cycleNumber, weatherSeed, phaseMinute, 1);
+  const rQ = deterministicRoll(cycleNumber, weatherSeed, phaseMinute, 2);
+  const rA = deterministicRoll(cycleNumber, weatherSeed, phaseMinute, 3);
+
+  if (phase === 'BLOOD_MOON') {
+    const bmPool: ExtendedWeatherKind[] = [
+      'regional_fog',
+      'ground_mist',
+      'strong_wind',
+      'dust_storm',
+      'heavy_rain',
+      'thunderstorm',
+      'crimson_storm',
+    ];
+    const aquaticPool: ExtendedWeatherKind[] = [
+      'heavy_rain',
+      'thunderstorm',
+      'crimson_storm',
+      'regional_fog',
+      'strong_wind',
+    ];
+    const aerialPool: ExtendedWeatherKind[] = [
+      'strong_wind',
+      'thunderstorm',
+      'crimson_storm',
+      'atmospheric_haze',
+      'dust_storm',
+    ];
+    const terrestrial: ExtendedWeatherKind =
+      rT > 0.35 ? bmPool[Math.floor(rT * bmPool.length) % bmPool.length] : base;
+    const aquatic: ExtendedWeatherKind =
+      rQ > 0.25 ? aquaticPool[Math.floor(rQ * aquaticPool.length) % aquaticPool.length] : base;
+    const aerial: ExtendedWeatherKind =
+      rA > 0.2 ? aerialPool[Math.floor(rA * aerialPool.length) % aerialPool.length] : base;
+    return { terrestrial, aquatic, aerial };
+  }
+
+  if (phase === 'SUNSET') {
+    return {
+      terrestrial: rT > 0.55 ? 'atmospheric_haze' : base,
+      aquatic: rQ > 0.5 ? 'ground_mist' : base,
+      aerial: rA > 0.6 ? 'strong_wind' : 'atmospheric_haze',
+    };
+  }
+
+  if (phase === 'SUNRISE') {
+    return {
+      terrestrial: rT > 0.5 ? 'morning_mist' : base,
+      aquatic: rQ > 0.45 ? 'ground_mist' : 'morning_mist',
+      aerial: rA > 0.65 ? 'clear' : 'atmospheric_haze',
+    };
+  }
+
+  // MORNING
+  return {
+    terrestrial: rT > 0.72 ? 'light_rain' : base,
+    aquatic: rQ > 0.62 ? 'regional_fog' : rQ > 0.35 ? 'clear' : 'light_rain',
+    aerial: rA > 0.78 ? 'strong_wind' : rA > 0.4 ? 'clear' : 'atmospheric_haze',
+  };
 }
 
 export function computeCelestialLighting(
@@ -545,8 +716,9 @@ export function computeCelestialLighting(
     moonDir = normalize3(Math.cos(moonAz) * 0.85, moonElevation, -0.55 - Math.sin(moonAz) * 0.25);
 
     const riseFade = smoothstep(8, 22, phaseMinute);
+    // Peaks at 1.0 across Blood Moon Cataclysm (105..115m) and fades during Blood Moon Sets (115..120m)
     const climaxBoost =
-      smoothstep(95, 112, phaseMinute) * (1 - smoothstep(115, 120, phaseMinute));
+      smoothstep(90, 105, phaseMinute) * (1 - smoothstep(115, 120, phaseMinute));
     const moonsetFade = 1 - smoothstep(115, 120, phaseMinute);
 
     crimsonFactor = clamp01(lerp(0.28, 0.78, riseFade) + climaxBoost * 0.2) * Math.max(0.25, moonsetFade);
@@ -800,11 +972,11 @@ export function evaluateEcosystemSignals(
       chernobogSignal = 'combat';
       voraxisSignal = 'combat';
       climaxIntensity = 0.45;
-    } else if (phaseMinute < 110) {
+    } else if (phaseMinute < 105) {
       audioMood = 'titan_combat';
       chernobogSignal = 'escalate';
       voraxisSignal = 'escalate';
-      climaxIntensity = 0.72;
+      climaxIntensity = 0.78;
     } else if (phaseMinute < 115) {
       audioMood = 'blood_moon_climax';
       chernobogSignal = 'climax';
@@ -894,8 +1066,13 @@ export class BloodMoonWorldDirector {
   public encounterHistoryCount = 0;
   public weatherSeed = 17;
 
-  private lastPhase: BloodMoonPhase = 'SUNSET';
-  private lastSubPhase: WorldSubPhase = 'early_sunset';
+  private lastPhase: BloodMoonPhase = 'MORNING';
+  private lastSubPhase: WorldSubPhase = 'ecosystem_recovery';
+  private lastRegionalWeather: RegionalWeatherSnapshot = {
+    terrestrial: 'clear',
+    aquatic: 'clear',
+    aerial: 'clear',
+  };
   private lastOutput: BloodMoonStepOutput | null = null;
   private moonsetSavedForCycle = -1;
 
@@ -959,12 +1136,19 @@ export class BloodMoonWorldDirector {
       schedule.cycleNumber,
       this.weatherSeed
     );
+    const regionalWeather = evaluateRegionalWeather(
+      phaseInfo.phase,
+      phaseInfo.phaseMinute,
+      schedule.cycleNumber,
+      this.weatherSeed
+    );
+    this.lastRegionalWeather = regionalWeather;
     const lighting = computeCelestialLighting(phaseInfo.phase, phaseInfo.phaseMinute, weather.kind);
 
     let justEnteredMoonset = false;
     if (
       phaseInfo.phase === 'BLOOD_MOON' &&
-      phaseInfo.subPhase === 'moonset' &&
+      phaseInfo.subPhase === 'blood_moon_sets' &&
       this.moonsetSavedForCycle !== schedule.cycleNumber
     ) {
       this.moonsetSavedForCycle = schedule.cycleNumber;
@@ -975,21 +1159,28 @@ export class BloodMoonWorldDirector {
     const ecosystem = evaluateEcosystemSignals(phaseInfo.phase, phaseInfo.phaseMinute, justEnteredMoonset);
     this.lastPhase = phaseInfo.phase;
     this.lastSubPhase = phaseInfo.subPhase;
+    const dayCycleNumber = ((schedule.cycleNumber - 1) % CYCLES_PER_DAY) + 1;
+    const timeUntilNextBloodMoonMin = getTimeUntilNextBloodMoonMin(schedule.cycleMinute);
 
     const telemetry: BloodMoonTelemetry = {
       enabled: true,
       cycleNumber: schedule.cycleNumber,
+      dayCycleNumber,
       dayNumber: schedule.dayNumber,
       phase: phaseInfo.phase,
       subPhase: phaseInfo.subPhase,
+      subPhaseLabel: formatSubPhaseLabel(phaseInfo.phase, phaseInfo.subPhase),
+      subPhaseRemainingMin: Number(phaseInfo.subPhaseRemainingMin.toFixed(2)),
       cycleMinute: Number(schedule.cycleMinute.toFixed(2)),
       phaseMinute: Number(phaseInfo.phaseMinute.toFixed(2)),
       phaseDurationMin: phaseInfo.phaseDurationMin,
       phaseRemainingMin: Number(phaseInfo.phaseRemainingMin.toFixed(2)),
+      timeUntilNextBloodMoonMin: Number(timeUntilNextBloodMoonMin.toFixed(2)),
       totalElapsedMinutes: Number(this.totalElapsedMinutes.toFixed(2)),
       clock24hMinutes: Number(schedule.clock24hMinutes.toFixed(2)),
       formattedClock: schedule.formattedClock,
       weatherKind: weather.kind,
+      regionalWeather,
       crimsonFactor: Number(lighting.crimsonFactor.toFixed(3)),
       moonElevation: Number(lighting.moonElevation.toFixed(3)),
       timeScale: this.timeScale,
@@ -1005,6 +1196,7 @@ export class BloodMoonWorldDirector {
       telemetry,
       lighting,
       weatherKind: weather.kind,
+      regionalWeather,
       windSpeedMs: weather.windSpeedMs,
       rainIntensity: weather.rainIntensity,
       ecosystem,
@@ -1035,6 +1227,7 @@ export class BloodMoonWorldDirector {
       encounterHistoryCount: this.encounterHistoryCount,
       moonsetSavedForCycle: this.moonsetSavedForCycle,
       weatherSeed: this.weatherSeed,
+      regionalWeather: { ...this.lastRegionalWeather },
       paused: this.paused,
       timeScale: this.timeScale,
     };
@@ -1053,6 +1246,16 @@ export class BloodMoonWorldDirector {
     }
     if (typeof raw.weatherSeed === 'number' && Number.isFinite(raw.weatherSeed)) {
       this.weatherSeed = raw.weatherSeed;
+    }
+    if (raw.regionalWeather && typeof raw.regionalWeather === 'object') {
+      const rw = raw.regionalWeather;
+      if (rw.terrestrial && rw.aquatic && rw.aerial) {
+        this.lastRegionalWeather = {
+          terrestrial: rw.terrestrial,
+          aquatic: rw.aquatic,
+          aerial: rw.aerial,
+        };
+      }
     }
     if (typeof raw.paused === 'boolean') {
       this.paused = raw.paused;

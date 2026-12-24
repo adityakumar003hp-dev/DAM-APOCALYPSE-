@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { BloodMoonMonitorPanel } from './BloodMoonMonitorPanel';
 import { VoraxisEcosystemDossier } from './VoraxisEcosystemDossier';
 import {
   Activity,
@@ -161,7 +162,8 @@ export type CommandScreenId =
   | 'tiamat_dossier'
   | 'facilities'
   | 'chernobog_dossier'
-  | 'voraxis_dossier';
+  | 'voraxis_dossier'
+  | 'blood_moon_monitor';
 
 const SCREENS: Array<{ id: CommandScreenId; code: string; label: string }> = [
   { id: 'dam_map', code: '01', label: 'DAM MAP' },
@@ -188,6 +190,7 @@ const SCREENS: Array<{ id: CommandScreenId; code: string; label: string }> = [
   { id: 'facilities', code: '22', label: 'FACILITIES & RELOCATION' },
   { id: 'chernobog_dossier', code: '23', label: 'AETHER-CHERNOBOG DOSSIER' },
   { id: 'voraxis_dossier', code: '24', label: 'VORAXIS APEX DOSSIER' },
+  { id: 'blood_moon_monitor', code: '25', label: 'BLOOD MOON & TITAN MONITOR' },
 ];
 
 const DIFFICULTIES: DifficultyMode[] = ['free', 'easy', 'normal', 'hard', 'extreme', 'survival'];
@@ -3542,6 +3545,11 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
                 onAction={onAction}
                 onClose={onClose}
               />
+            )}
+
+            {/* SCREEN 25: BLOOD MOON, ECOSYSTEM & TITAN MONITORING DASHBOARD */}
+            {screen === 'blood_moon_monitor' && (
+              <BloodMoonMonitorPanel telemetry={telemetry} />
             )}
           </div>
         </div>

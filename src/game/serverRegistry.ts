@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
+import type { EcosystemSyncPayload } from './ecosystemDirector';
 import type { TitanEncounterSyncPayload } from './titanEncounterDirector';
 import {
   MAX_SERVER_PLAYERS,
@@ -63,6 +64,7 @@ export interface RoomSharedDamState {
     lastTickMs: number;
   };
   titanEncounter: TitanEncounterSyncPayload;
+  ecosystem: EcosystemSyncPayload;
 }
 
 export interface GameServerInstance {
@@ -195,6 +197,9 @@ export function createInitialSharedState(): RoomSharedDamState {
       stage: 'dormant',
       fightStage: 'none',
       outcome: 'none',
+      chernobogCondition: 'dormant',
+      voraxisCondition: 'dormant',
+      permanentlyDead: false,
       intensity: 0,
       momentumBalance: 0,
       encounterNumber: 0,
@@ -202,6 +207,14 @@ export function createInitialSharedState(): RoomSharedDamState {
       voraxisAwakened: false,
       chernobogPos: [-12, -408, -568],
       voraxisPos: [0, 30, -1080],
+      lastTickMs: Date.now(),
+    },
+    ecosystem: {
+      intensityLevel: 1,
+      intensityScore: 0.08,
+      globalStability: 0.96,
+      activePhenomena: [],
+      activeSpecialEvents: [],
       lastTickMs: Date.now(),
     },
   };

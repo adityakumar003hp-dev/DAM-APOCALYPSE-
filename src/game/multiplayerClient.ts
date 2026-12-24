@@ -1,3 +1,4 @@
+import type { EcosystemSyncPayload } from './ecosystemDirector';
 import type { TitanEncounterSyncPayload } from './titanEncounterDirector';
 import type {
   CreateServerPayload,
@@ -49,6 +50,7 @@ export interface RoomSharedSync {
     lastTickMs: number;
   };
   titanEncounter?: TitanEncounterSyncPayload;
+  ecosystem?: EcosystemSyncPayload;
 }
 
 export interface MultiplayerCallbacks {
@@ -85,6 +87,7 @@ export interface MultiplayerCallbacks {
     serverTime?: number;
   }) => void;
   onTitanEncounterSync?: (sync: TitanEncounterSyncPayload) => void;
+  onEcosystemSync?: (sync: EcosystemSyncPayload) => void;
   onJoinRejected?: (code: string, message: string) => void;
   onMatchError?: (message: string) => void;
 }
@@ -468,6 +471,9 @@ export class MultiplayerClient {
             });
             if (msg.titanEncounter && typeof msg.titanEncounter === 'object') {
               this.callbacks.onTitanEncounterSync?.(msg.titanEncounter as TitanEncounterSyncPayload);
+            }
+            if (msg.ecosystem && typeof msg.ecosystem === 'object') {
+              this.callbacks.onEcosystemSync?.(msg.ecosystem as EcosystemSyncPayload);
             }
           } else if (type === 'pong') {
             const sentAt = Number(msg.clientTime);

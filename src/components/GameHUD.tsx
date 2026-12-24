@@ -1486,7 +1486,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             )}
             {telemetry.bloodMoon && (
-              <div className="pointer-events-auto bg-zinc-950/88 border border-rose-500/35 rounded px-2 py-1 text-[9px] font-mono-num text-zinc-200 shadow w-[152px]">
+              <div className="pointer-events-auto bg-zinc-950/88 border border-rose-500/35 rounded px-2 py-1 text-[9px] font-mono-num text-zinc-200 shadow w-[164px]">
                 <div className="flex items-center justify-between gap-1">
                   <span
                     className={
@@ -1503,27 +1503,54 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   </span>
                   <span className="text-zinc-100">{telemetry.bloodMoon.formattedClock}</span>
                 </div>
+                {telemetry.bloodMoon.phase === 'BLOOD_MOON' && (
+                  <div className="text-[8px] text-rose-200/90 truncate mt-0.5">
+                    {telemetry.bloodMoon.subPhaseLabel}
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-[8.5px] text-zinc-400 mt-0.5">
-                  <span>{Math.ceil(telemetry.bloodMoon.phaseRemainingMin)}m left</span>
                   <span>
-                    Sunset{' '}
-                    {Math.max(
-                      0,
-                      Math.ceil(
-                        telemetry.bloodMoon.cycleMinute < 120
-                          ? 120 - telemetry.bloodMoon.cycleMinute
-                          : 288 - telemetry.bloodMoon.cycleMinute + 120
-                      )
+                    {Math.ceil(
+                      telemetry.bloodMoon.phase === 'BLOOD_MOON'
+                        ? telemetry.bloodMoon.subPhaseRemainingMin
+                        : telemetry.bloodMoon.phaseRemainingMin
                     )}
-                    m
+                    m left
+                  </span>
+                  <span>
+                    {telemetry.bloodMoon.phase === 'BLOOD_MOON'
+                      ? 'BM: Active'
+                      : `BM: ${Math.max(0, Math.ceil(telemetry.bloodMoon.timeUntilNextBloodMoonMin))}m`}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[8.5px] text-zinc-400">
                   <span className="truncate capitalize">
                     {telemetry.bloodMoon.weatherKind.replace(/_/g, ' ')}
                   </span>
-                  <span>C{((telemetry.bloodMoon.cycleNumber - 1) % 5) + 1}/5</span>
+                  <span>
+                    Day {telemetry.bloodMoon.dayNumber} · C{telemetry.bloodMoon.dayCycleNumber}/5
+                  </span>
                 </div>
+                {telemetry.bloodMoonEcosystem && (
+                  <div className="flex items-center justify-between text-[8px] text-zinc-400 mt-0.5 border-t border-white/10 pt-0.5 gap-1">
+                    <span
+                      className={
+                        telemetry.bloodMoonEcosystem.intensityLevel >= 4
+                          ? 'text-rose-400 font-semibold'
+                          : telemetry.bloodMoonEcosystem.intensityLevel >= 3
+                          ? 'text-amber-300 font-semibold'
+                          : 'text-zinc-300'
+                      }
+                    >
+                      L{telemetry.bloodMoonEcosystem.intensityLevel} {telemetry.bloodMoonEcosystem.intensityLabel}
+                    </span>
+                    <span className="truncate text-right text-zinc-400">
+                      {telemetry.bloodMoonEcosystem.activePhenomena.length > 0
+                        ? telemetry.bloodMoonEcosystem.activePhenomena[0].label
+                        : `Stab ${Math.round(telemetry.bloodMoonEcosystem.globalStability * 100)}%`}
+                    </span>
+                  </div>
+                )}
                 {telemetry.titanEncounter?.activeCinematicShot ? (
                   <button
                     onClick={() => onDismissBloodMoonCinematic?.()}

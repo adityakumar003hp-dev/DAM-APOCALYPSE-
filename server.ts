@@ -788,6 +788,7 @@ async function startServer(): Promise<void> {
             cycleNumber: Math.floor(srv.shared.bloodMoon.totalElapsedMinutes / 288) + 1,
             timeScale: srv.shared.bloodMoon.timeScale,
             titanEncounter: srv.shared.titanEncounter,
+            ecosystem: srv.shared.ecosystem,
             serverTime: now,
           });
         }

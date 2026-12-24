@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BLOOD_MOON_DURATION_MIN,
+  BLOOD_MOON_PHASE_LABELS,
   BLOOD_MOON_START_MINUTES_OF_DAY,
   CYCLES_PER_DAY,
   CYCLE_TOTAL_MINUTES,
@@ -11,8 +12,10 @@ import {
   BloodMoonWorldDirector,
   computeCelestialLighting,
   evaluateDynamicWeather,
+  evaluateRegionalWeather,
   formatInGameClock,
   getCycleScheduleSnapshot,
+  getTimeUntilNextBloodMoonMin,
   resolvePhaseFromCycleMinute,
   type BloodMoonSubPhase,
   type ExtendedWeatherKind,
@@ -86,9 +89,11 @@ test('24-hour midnight rollover never resets cycle count or encounter history', 
   director.totalElapsedMinutes = 1440;
   const day2 = director.step(0);
   assert.equal(day2.telemetry.cycleNumber, 6);
+  assert.equal(day2.telemetry.dayCycleNumber, 1);
   assert.equal(day2.telemetry.dayNumber, 2);
   assert.equal(day2.telemetry.formattedClock, '12:00 AM');
   assert.equal(day2.telemetry.phase, 'MORNING');
+  assert.equal(day2.telemetry.timeUntilNextBloodMoonMin, 144);
   assert.equal(day2.telemetry.encounterHistoryCount, 5);
 });
 
@@ -112,16 +117,20 @@ test('Strict nighttime invariant: sunIntensity is 0 for all 120 minutes of Blood
   const dawnMid = computeCelestialLighting('SUNRISE', 10, 'morning_mist');
   assert.ok(dawnMid.sunIntensity > 0.5);
 
-  // Climax intensity peaks above moon rise start
+  // Cataclysm peaks across 105..115m and fades during 115..120m (Blood Moon Sets)
   const riseStart = computeCelestialLighting('BLOOD_MOON', 5, 'regional_fog');
-  const climax = computeCelestialLighting('BLOOD_MOON', 112, 'crimson_storm');
+  const cataclysmStart = computeCelestialLighting('BLOOD_MOON', 105, 'crimson_storm');
+  const cataclysmMid = computeCelestialLighting('BLOOD_MOON', 110, 'crimson_storm');
+  const cataclysmEnd = computeCelestialLighting('BLOOD_MOON', 114.9, 'crimson_storm');
   const moonsetEnd = computeCelestialLighting('BLOOD_MOON', 119.9, 'regional_fog');
-  assert.ok(climax.crimsonFactor > riseStart.crimsonFactor);
-  assert.ok(climax.moonIntensity > riseStart.moonIntensity);
-  assert.ok(moonsetEnd.moonIntensity < climax.moonIntensity);
+  assert.ok(cataclysmStart.crimsonFactor > riseStart.crimsonFactor);
+  assert.ok(cataclysmMid.moonIntensity > riseStart.moonIntensity);
+  assert.ok(cataclysmEnd.moonIntensity > riseStart.moonIntensity);
+  assert.ok(moonsetEnd.moonIntensity < cataclysmMid.moonIntensity);
+  assert.ok(Math.abs(cataclysmStart.moonIntensity - cataclysmMid.moonIntensity) < 0.05);
 });
 
-test('All 6 sunset, 11 Blood Moon, and 8 morning/sunrise sub-phases resolve cleanly', () => {
+test('All 6 sunset, 10 exact Blood Moon windows/durations/labels, and 8 morning/sunrise sub-phases resolve cleanly', () => {
   const expectedSunset: SunsetSubPhase[] = [
     'early_sunset',
     'golden_horizon',
@@ -130,18 +139,17 @@ test('All 6 sunset, 11 Blood Moon, and 8 morning/sunrise sub-phases resolve clea
     'final_sunset',
     'night_transition',
   ];
-  const expectedBloodMoon: BloodMoonSubPhase[] = [
-    'first_warning',
-    'blood_moon_rise',
-    'ecosystem_transformation',
-    'environmental_disturbance',
-    'chernobog_awakening',
-    'voraxis_detection',
-    'first_confrontation',
-    'opening_fight',
-    'fight_escalation',
-    'blood_moon_climax',
-    'moonset',
+  const expectedBloodMoonWindows: Array<[BloodMoonSubPhase, number, string]> = [
+    ['crimson_warning', 10, 'Crimson Warning'],
+    ['blood_moon_rising', 10, 'Blood Moon Rising'],
+    ['three_ecosystem_transformation', 15, 'Three Ecosystem Transformation'],
+    ['global_environmental_disturbance', 10, 'Global Environmental Disturbance'],
+    ['environmental_escalation', 15, 'Environmental Escalation'],
+    ['atmospheric_intensification', 15, 'Atmospheric Intensification'],
+    ['world_instability', 15, 'World Instability'],
+    ['major_environmental_disturbance', 15, 'Major Environmental Disturbance'],
+    ['blood_moon_cataclysm', 10, 'Blood Moon Cataclysm'],
+    ['blood_moon_sets', 5, 'Blood Moon Sets'],
   ];
   const expectedMorningAndSunrise: MorningSubPhase[] = [
     'dawn',
@@ -155,19 +163,57 @@ test('All 6 sunset, 11 Blood Moon, and 8 morning/sunrise sub-phases resolve clea
   ];
 
   const seenSunset = new Set<string>();
-  const seenBM = new Set<string>();
+  const bmDurations = new Map<string, number>();
   const seenDay = new Set<string>();
 
   for (let cm = 0; cm < CYCLE_TOTAL_MINUTES; cm += 1) {
     const res = resolvePhaseFromCycleMinute(cm);
     if (res.phase === 'SUNSET') seenSunset.add(res.subPhase);
-    else if (res.phase === 'BLOOD_MOON') seenBM.add(res.subPhase);
-    else seenDay.add(res.subPhase);
+    else if (res.phase === 'BLOOD_MOON') {
+      bmDurations.set(res.subPhase, (bmDurations.get(res.subPhase) ?? 0) + 1);
+    } else {
+      seenDay.add(res.subPhase);
+    }
   }
 
   for (const s of expectedSunset) assert.ok(seenSunset.has(s), `Missing sunset sub-phase: ${s}`);
-  for (const s of expectedBloodMoon) assert.ok(seenBM.has(s), `Missing Blood Moon sub-phase: ${s}`);
+  for (const [sub, dur, label] of expectedBloodMoonWindows) {
+    assert.equal(bmDurations.get(sub), dur, `Unexpected duration for ${sub}`);
+    assert.equal(BLOOD_MOON_PHASE_LABELS[sub], label, `Unexpected label for ${sub}`);
+  }
+  assert.equal(
+    expectedBloodMoonWindows.reduce((acc, [, d]) => acc + d, 0),
+    BLOOD_MOON_DURATION_MIN
+  );
   for (const s of expectedMorningAndSunrise) assert.ok(seenDay.has(s), `Missing morning/sunrise sub-phase: ${s}`);
+});
+
+test('getTimeUntilNextBloodMoonMin reports exact countdown across all 4 phases', () => {
+  assert.equal(getTimeUntilNextBloodMoonMin(0), 144); // Start of MORNING
+  assert.equal(getTimeUntilNextBloodMoonMin(120), 24); // Start of SUNSET
+  assert.equal(getTimeUntilNextBloodMoonMin(143), 1); // Final minute of SUNSET
+  assert.equal(getTimeUntilNextBloodMoonMin(144), 0); // Start of BLOOD_MOON
+  assert.equal(getTimeUntilNextBloodMoonMin(263.5), 0); // End of BLOOD_MOON
+  assert.equal(getTimeUntilNextBloodMoonMin(264), 168); // Start of SUNRISE (24m + 120m + 24m)
+  assert.equal(getTimeUntilNextBloodMoonMin(287), 145); // Final minute of SUNRISE
+});
+
+test('Regional weather is deterministic and diverges across terrestrial, aquatic, and aerial ecosystems', () => {
+  const w1 = evaluateRegionalWeather('BLOOD_MOON', 55, 1, 17);
+  const w2 = evaluateRegionalWeather('BLOOD_MOON', 55, 1, 17);
+  assert.deepEqual(w1, w2);
+
+  let foundDivergence = false;
+  for (let seed = 1; seed <= 12; seed++) {
+    for (let m = 0; m < BLOOD_MOON_DURATION_MIN; m += 10) {
+      const rw = evaluateRegionalWeather('BLOOD_MOON', m, 1, seed);
+      assert.ok(rw.terrestrial && rw.aquatic && rw.aerial);
+      if (rw.terrestrial !== rw.aquatic || rw.aquatic !== rw.aerial) {
+        foundDivergence = true;
+      }
+    }
+  }
+  assert.ok(foundDivergence, 'Expected regional weather to differ across ecosystems');
 });
 
 test('All 11 weather kinds are reachable and modulate lighting/fog/lightning', () => {
@@ -228,11 +274,21 @@ test('Director serialize/deserialize, idempotent server sync, and single-fire mo
   assert.equal(dir.encounterHistoryCount, 1);
 
   const saved = dir.serialize();
+  assert.ok(saved.regionalWeather?.terrestrial);
+  assert.ok(saved.regionalWeather?.aquatic);
+  assert.ok(saved.regionalWeather?.aerial);
+  assert.equal(saved.moonsetSavedForCycle, 1);
   const restored = new BloodMoonWorldDirector({ autoLoad: false });
   assert.equal(restored.deserialize(saved), true);
   assert.equal(restored.encounterHistoryCount, 1);
   assert.equal(restored.timeScale, 0.75);
+  assert.deepEqual(restored.getLastOutput().regionalWeather, saved.regionalWeather);
   assert.ok(Math.abs(restored.totalElapsedMinutes - dir.totalElapsedMinutes) < 1e-6);
+
+  // Confirm moonset does NOT double-increment after reload
+  const afterReloadStep = restored.step(0);
+  assert.equal(afterReloadStep.ecosystem.shouldSaveTitanSnapshot, false);
+  assert.equal(restored.encounterHistoryCount, 1);
 
   const beforeSync = restored.totalElapsedMinutes;
   restored.applyServerSync({ totalElapsedMinutes: beforeSync + 0.12, cycleNumber: 1, timeScale: 0.5 });
