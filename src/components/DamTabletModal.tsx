@@ -1,22 +1,44 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BloodMoonMonitorPanel } from './BloodMoonMonitorPanel';
 import { VoraxisEcosystemDossier } from './VoraxisEcosystemDossier';
+import { RoleDashboard } from './RoleDashboards';
+import { TabletSubPanels, type TabletUtilityTab } from './TabletSubPanels';
+import {
+  ROLE_TABLET_PROFILES,
+  getRoleTabletProfile,
+  isActionAuthorized,
+  isScreenAuthorized,
+  type TabletScreenId,
+} from '../game/tabletPermissions';
+import { TabletManager, type TabletSnapshot } from '../game/tabletManager';
 import {
   Activity,
+  AlertOctagon,
   AlertTriangle,
+  Bell,
   Building2,
   Camera,
   Car,
+  ChevronDown,
+  ChevronUp,
+  Columns2,
   Compass,
+  Crown,
   Droplets,
   Eye,
   Film,
   Flame,
+  FlaskConical,
   Gauge,
   HardHat,
+  HelpCircle,
   History,
+  Home,
+  LayoutGrid,
   Lightbulb,
+  Lock,
   Map as MapIcon,
+  Mountain,
   Move,
   Navigation,
   Power,
@@ -25,12 +47,17 @@ import {
   RefreshCw,
   Rewind,
   RotateCw,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Sliders,
   Sun,
   Tablet,
+  Truck,
+  Users,
   Waves,
+  Wifi,
+  WifiOff,
   Wrench,
   X,
   Zap,
@@ -136,9 +163,14 @@ interface DamTabletModalProps {
   telemetry: DamTelemetry;
   onAction: (action: TabletAction, targetIdx?: number, extraValue?: number | string) => void;
   onClose: () => void;
+  tabletManager?: TabletManager;
+  mpConnected?: boolean;
+  mpReconnecting?: boolean;
+  onRequestSync?: () => void;
 }
 
 export type CommandScreenId =
+  | 'role_dashboard'
   | 'dam_map'
   | 'primary_dam'
   | 'main_dam'
@@ -166,6 +198,7 @@ export type CommandScreenId =
   | 'blood_moon_monitor';
 
 const SCREENS: Array<{ id: CommandScreenId; code: string; label: string }> = [
+  { id: 'role_dashboard', code: '00', label: 'ROLE DASHBOARD' },
   { id: 'dam_map', code: '01', label: 'DAM MAP' },
   { id: 'primary_dam', code: '02', label: 'PRIMARY DAM CONTROL' },
   { id: 'main_dam', code: '03', label: 'SECONDARY DAM CONTROL' },
@@ -227,8 +260,19 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
   telemetry,
   onAction,
   onClose,
+  tabletManager,
+  mpConnected = telemetry.multiplayer.connected,
+  mpReconnecting = telemetry.multiplayer.reconnecting,
+  onRequestSync,
 }) => {
-  const [screen, setScreen] = useState<CommandScreenId>('dam_map');
+  const fallbackManagerRef = useRef<TabletManager | null>(null);
+  if (!tabletManager && !fallbackManagerRef.current) {
+    fallbackManagerRef.current = new TabletManager(telemetry.role);
+  }
+  const manager = tabletManager ?? fallbackManagerRef.current!;
+
+  const [snapshot, setSnapshot] = useState<TabletSnapshot>(() => manager.getSnapshot());
+  const [activeUtility, setActiveUtility] = useState<TabletUtilityTab | null>(null);
   const [paDraft, setPaDraft] = useState('ATTENTION ALL PERSONNEL: REPORT TO ASSIGNED HYDRO STATIONS.');
   const [confirmManualDestruct, setConfirmManualDestruct] = useState(false);
   const [replayIdx, setReplayIdx] = useState(0);
@@ -241,6 +285,15 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
   const [relocateX, setRelocateX] = useState<string>('82');
   const [relocateZ, setRelocateZ] = useState<string>('-390');
   const [relocateScale, setRelocateScale] = useState<number>(1.0);
+  const [showAllScreens, setShowAllScreens] = useState<boolean>(false);
+  const [nowDateObj, setNowDateObj] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    if (!open) return;
+    setNowDateObj(new Date());
+    const id = window.setInterval(() => setNowDateObj(new Date()), 15000);
+    return () => window.clearInterval(id);
+  }, [open]);
 
   const selectedRelocatable = telemetry.relocatableBuildings.find((r) => r.id === selectedRelocateId) ?? telemetry.relocatableBuildings[0];
   const relocCurrX = selectedRelocatable?.x;
@@ -262,10 +315,164 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
     return () => window.clearInterval(id);
   }, [replayPlaying, telemetry.damageReplay.length]);
 
+  useEffect(() => {
+    const unsub = manager.subscribe(() => setSnapshot(manager.getSnapshot()));
+    setSnapshot(manager.getSnapshot());
+    return unsub;
+  }, [manager]);
+
+  useEffect(() => {
+    manager.setChernobogDiscovered(telemetry.aetherChernobog.discovered);
+  }, [manager, telemetry.aetherChernobog.discovered]);
+
+  // Keep fallback manager synced with role if no external manager is passed
+  useEffect(() => {
+    if (!tabletManager && manager.getRole() !== telemetry.role) {
+      manager.transitionRoleSession(telemetry.role, {
+        source: 'local',
+        chernobogDiscovered: telemetry.aetherChernobog.discovered,
+      });
+    }
+  }, [tabletManager, manager, telemetry.role, telemetry.aetherChernobog.discovered]);
+
+  // Sync live emergency telemetry when tablet is open (or active manager updates)
+  useEffect(() => {
+    if (!open) return;
+    manager.updateEmergencyTelemetry(telemetry);
+  }, [
+    open,
+    manager,
+    telemetry.breachActive,
+    telemetry.evacuationActive,
+    telemetry.damIntegrity,
+    telemetry.activeFires,
+    telemetry.manualDestruction.active,
+    telemetry.scadaHack.active,
+    telemetry.grid.blackoutActive,
+  ]);
+
+  // Detect active input device & universal keyboard / gamepad navigation while open
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (typing) return;
+      manager.setInputDevice('keyboard_mouse');
+      const shortcuts = manager.getSnapshot().preferences.shortcuts;
+      const k = e.key.toLowerCase();
+      const visibleTabs = manager.getActiveWorkspace().tabs.filter((t) =>
+        isScreenAuthorized(telemetry.role, t, { chernobogDiscovered: telemetry.aetherChernobog.discovered })
+      );
+      if (k === (shortcuts.tab1 ?? '1') && visibleTabs[0]) manager.setActiveScreen(visibleTabs[0]);
+      else if (k === (shortcuts.tab2 ?? '2') && visibleTabs[1]) manager.setActiveScreen(visibleTabs[1]);
+      else if (k === (shortcuts.tab3 ?? '3') && visibleTabs[2]) manager.setActiveScreen(visibleTabs[2]);
+      else if (k === (shortcuts.emergency ?? 'e')) {
+        const emer = manager.getSnapshot().emergency;
+        if (emer.active) manager.setActiveScreen(emer.recommendedScreen);
+        else setActiveUtility((cur) => (cur === 'notifications' ? null : 'notifications'));
+      } else if (k === (shortcuts.help ?? 'h')) {
+        setActiveUtility((cur) => (cur === 'settings' ? null : 'settings'));
+      } else if (k === (shortcuts.refresh ?? 'r') && onRequestSync) {
+        onRequestSync();
+      }
+    };
+    const onTouch = () => manager.setInputDevice('touch');
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('touchstart', onTouch, { passive: true });
+
+    let lastLb = false;
+    let lastRb = false;
+    let lastB = false;
+    const gpTimer = window.setInterval(() => {
+      if (typeof navigator.getGamepads !== 'function') return;
+      const pads = navigator.getGamepads();
+      const pad = pads?.[0];
+      if (!pad) return;
+      const lb = Boolean(pad.buttons[4]?.pressed);
+      const rb = Boolean(pad.buttons[5]?.pressed);
+      const b = Boolean(pad.buttons[1]?.pressed);
+      if (lb || rb || b) manager.setInputDevice('gamepad');
+      const visible = manager.getActiveWorkspace().tabs.filter((t) =>
+        isScreenAuthorized(telemetry.role, t, { chernobogDiscovered: telemetry.aetherChernobog.discovered })
+      );
+      if (visible.length > 0 && ((lb && !lastLb) || (rb && !lastRb))) {
+        const curIdx = Math.max(0, visible.indexOf(manager.getActiveWorkspace().activeScreen));
+        const nextIdx = (curIdx + (rb ? 1 : -1) + visible.length) % visible.length;
+        manager.setActiveScreen(visible[nextIdx]);
+      }
+      if (b && !lastB) {
+        if (activeUtility) setActiveUtility(null);
+        else onClose();
+      }
+      lastLb = lb;
+      lastRb = rb;
+      lastB = b;
+    }, 110);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('touchstart', onTouch);
+      window.clearInterval(gpTimer);
+    };
+  }, [open, manager, telemetry.role, telemetry.aetherChernobog.discovered, onRequestSync, activeUtility, onClose]);
+
+  const screenLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of SCREENS) map[s.id] = s.label;
+    return map;
+  }, []);
+
   if (!open) return null;
 
-  const isDamAdmin = telemetry.role === 'admin_dam';
-  const isSecAdmin = telemetry.role === 'admin_security';
+  const role = telemetry.role;
+  const profile = getRoleTabletProfile(role);
+  const prefs = snapshot.preferences;
+  const activeThemeProfile = prefs.themeOverride
+    ? Object.values(ROLE_TABLET_PROFILES).find((p) => p.theme.id === prefs.themeOverride)?.theme ?? profile.theme
+    : profile.theme;
+
+  const authorizedScreens = SCREENS.filter((s) =>
+    isScreenAuthorized(role, s.id, { chernobogDiscovered: telemetry.aetherChernobog.discovered })
+  );
+  const panelMap = new Map(snapshot.workspace.panels.map((p) => [p.screenId, p]));
+  const visibleSidebarScreens = authorizedScreens.filter((s) => !panelMap.get(s.id)?.hidden);
+
+  const screen: CommandScreenId = isScreenAuthorized(role, snapshot.workspace.activeScreen, {
+    chernobogDiscovered: telemetry.aetherChernobog.discovered,
+  })
+    ? (snapshot.workspace.activeScreen as CommandScreenId)
+    : 'role_dashboard';
+
+  const setScreen = (next: CommandScreenId) => {
+    manager.setActiveScreen(next as TabletScreenId);
+  };
+
+  const dispatchAction = (action: TabletAction, targetIdx?: number, extraValue?: number | string) => {
+    if (!isActionAuthorized(role, action)) {
+      manager.recordAudit({
+        action,
+        category: 'security',
+        outcome: 'denied',
+        detail: `Blocked unauthorized UI action for ${profile.shortLabel}.`,
+        source: 'local',
+      });
+      manager.dispatchFeedback('deny');
+      return;
+    }
+    onAction(action, targetIdx, extraValue);
+  };
+
+  const isDamAdmin = role === 'admin_dam';
+  const isSecAdmin = role === 'admin_security';
+  const splitActive = Boolean(
+    snapshot.workspace.splitScreen &&
+      snapshot.workspace.splitScreen !== screen &&
+      isScreenAuthorized(role, snapshot.workspace.splitScreen, {
+        chernobogDiscovered: telemetry.aetherChernobog.discovered,
+      })
+  );
 
   const currentReplay =
     telemetry.damageReplay.length > 0
@@ -275,102 +482,516 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
   const integrityColor = (val: number) =>
     val >= 75 ? 'text-emerald-400' : val >= 45 ? 'text-amber-300' : 'text-red-400';
 
+  const transitionClass =
+    prefs.reducedMotion || !prefs.animationsEnabled || prefs.perfMode === 'low'
+      ? ''
+      : 'transition-all duration-150 ease-out';
+
+  const utilityButtons: Array<{ id: TabletUtilityTab; label: string; icon: React.ReactNode; badge?: number }> = [
+    { id: 'workspaces', label: 'Desks', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+    { id: 'abilities', label: 'Gear', icon: <Zap className="w-3.5 h-3.5" /> },
+    { id: 'notifications', label: 'Alerts', icon: <Bell className="w-3.5 h-3.5" />, badge: snapshot.unreadCount },
+    { id: 'queue', label: 'Sync', icon: <RefreshCw className="w-3.5 h-3.5" /> },
+    { id: 'audit', label: 'Audit', icon: <History className="w-3.5 h-3.5" /> },
+    { id: 'settings', label: 'Settings', icon: <Settings className="w-3.5 h-3.5" /> },
+  ];
+
+  const playerLevel = Math.max(1, Math.floor(Math.max(0, telemetry.points) / 500) + 1);
+  const levelProgressPct = Math.min(100, Math.round(((Math.max(0, telemetry.points) % 500) / 500) * 100));
+  const displayPlayerName = telemetry.multiplayer.playerName?.trim() || 'Operator';
+  const clockHHMM = `${String(nowDateObj.getHours()).padStart(2, '0')}:${String(nowDateObj.getMinutes()).padStart(2, '0')}`;
+  const dateLabel = nowDateObj.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const canAuthScreen = (sid: TabletScreenId) =>
+    isScreenAuthorized(role, sid, { chernobogDiscovered: telemetry.aetherChernobog.discovered });
+
+  const infraNavScreen: CommandScreenId = canAuthScreen('structural_health')
+    ? 'structural_health'
+    : canAuthScreen('primary_dam')
+      ? 'primary_dam'
+      : canAuthScreen('main_dam')
+        ? 'main_dam'
+        : 'dam_map';
+
+  const dossierNavScreen: CommandScreenId = canAuthScreen('voraxis_dossier')
+    ? 'voraxis_dossier'
+    : canAuthScreen('blood_moon_monitor')
+      ? 'blood_moon_monitor'
+      : 'tiamat_dossier';
+
+  const alertBadgeCount = snapshot.unreadCount + telemetry.activeDisasters.length;
+  const researchBadgeCount =
+    (telemetry.bloodMoon?.phase === 'BLOOD_MOON' ? 1 : 0) + (telemetry.voraxis.awakened ? 1 : 0);
+
+  const primarySidebarItems: Array<{
+    id: string;
+    label: string;
+    icon: React.ReactNode;
+    active: boolean;
+    badge?: number;
+    onClick: () => void;
+    visible: boolean;
+  }> = [
+    {
+      id: 'nav-dashboard',
+      label: 'Dashboard',
+      icon: <Home className="w-4 h-4 shrink-0" />,
+      active: screen === 'role_dashboard' && !activeUtility,
+      onClick: () => {
+        setActiveUtility(null);
+        setScreen('role_dashboard');
+      },
+      visible: true,
+    },
+    {
+      id: 'nav-map',
+      label: 'Map',
+      icon: <MapIcon className="w-4 h-4 shrink-0" />,
+      active: screen === 'dam_map' && !activeUtility,
+      onClick: () => {
+        setActiveUtility(null);
+        setScreen('dam_map');
+      },
+      visible: canAuthScreen('dam_map'),
+    },
+    {
+      id: 'nav-infra',
+      label: 'Infrastructure',
+      icon: <Building2 className="w-4 h-4 shrink-0" />,
+      active:
+        !activeUtility &&
+        (screen === 'structural_health' || screen === 'primary_dam' || screen === 'main_dam'),
+      onClick: () => {
+        setActiveUtility(null);
+        setScreen(infraNavScreen);
+      },
+      visible: canAuthScreen(infraNavScreen),
+    },
+    {
+      id: 'nav-vehicles',
+      label: 'Vehicles',
+      icon: <Truck className="w-4 h-4 shrink-0" />,
+      active: !activeUtility && screen === 'facilities',
+      onClick: () => {
+        setActiveUtility(null);
+        setScreen('facilities');
+      },
+      visible: canAuthScreen('facilities'),
+    },
+    {
+      id: 'nav-research',
+      label: 'Dossiers',
+      icon: <FlaskConical className="w-4 h-4 shrink-0" />,
+      active:
+        !activeUtility &&
+        (screen === 'voraxis_dossier' ||
+          screen === 'tiamat_dossier' ||
+          screen === 'chernobog_dossier' ||
+          screen === 'blood_moon_monitor'),
+      badge: researchBadgeCount > 0 ? researchBadgeCount : undefined,
+      onClick: () => {
+        setActiveUtility(null);
+        setScreen(dossierNavScreen);
+      },
+      visible: canAuthScreen(dossierNavScreen),
+    },
+    {
+      id: 'nav-multiplayer',
+      label: 'Multiplayer',
+      icon: <Users className="w-4 h-4 shrink-0" />,
+      active: activeUtility === 'queue',
+      onClick: () => setActiveUtility((cur) => (cur === 'queue' ? null : 'queue')),
+      visible: true,
+    },
+    {
+      id: 'nav-notifications',
+      label: 'Notifications',
+      icon: <Bell className="w-4 h-4 shrink-0" />,
+      active: activeUtility === 'notifications',
+      badge: alertBadgeCount > 0 ? alertBadgeCount : undefined,
+      onClick: () => setActiveUtility((cur) => (cur === 'notifications' ? null : 'notifications')),
+      visible: true,
+    },
+    {
+      id: 'nav-settings',
+      label: 'Settings',
+      icon: <Settings className="w-4 h-4 shrink-0" />,
+      active: activeUtility === 'settings',
+      onClick: () => setActiveUtility((cur) => (cur === 'settings' ? null : 'settings')),
+      visible: true,
+    },
+    {
+      id: 'nav-help',
+      label: 'Workspaces',
+      icon: <HelpCircle className="w-4 h-4 shrink-0" />,
+      active: activeUtility === 'workspaces',
+      onClick: () => setActiveUtility((cur) => (cur === 'workspaces' ? null : 'workspaces')),
+      visible: true,
+    },
+  ];
+
+  const handleEmergencyButton = () => {
+    setActiveUtility(null);
+    if (canAuthScreen('emergency_response')) {
+      setScreen('emergency_response');
+    } else if (snapshot.emergency.recommendedScreen && canAuthScreen(snapshot.emergency.recommendedScreen)) {
+      setScreen(snapshot.emergency.recommendedScreen as CommandScreenId);
+    } else {
+      setActiveUtility('notifications');
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/84 p-1.5 sm:p-3"
+      style={{
+        fontSize: `${Math.round(prefs.textScale * 100)}%`,
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-6xl h-[92vh] flex flex-col bg-[#040914] border-2 border-cyan-400/55 rounded-xl shadow-[0_0_40px_rgba(0,240,255,0.18)] overflow-hidden">
-        {/* Top SCADA Command Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-[#02060f] border-b border-cyan-500/25">
-          <div className="flex items-center gap-3">
-            <div
-              className={`w-9 h-9 rounded-lg flex items-center justify-center border ${
-                isDamAdmin
-                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                  : isSecAdmin
-                  ? 'bg-purple-500/20 border-purple-400 text-purple-300'
-                  : 'bg-sky-500/20 border-sky-400 text-sky-300'
-              }`}
-            >
-              <Tablet className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="font-display text-sm sm:text-base font-bold tracking-wide text-cyan-50">
-                  {isDamAdmin
-                    ? 'AEGIS MK.IX · GOD MODE TWIN-DAM QUANTUM COMMAND'
-                    : isSecAdmin
-                    ? 'AEGIS MK.IX · CYBER SECURITY & LASER SCADA'
-                    : 'AEGIS HYDRO-CORE MK.IX · 22-SCREEN QUANTUM SCADA'}
-                </h2>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono-num font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-400/40">
-                  {telemetry.gameMode.replace(/_/g, ' ').toUpperCase()}
-                </span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono-num font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40">
-                  VIZ: {telemetry.visualizationMode.replace(/_/g, ' ').toUpperCase()}
-                </span>
+      {/* Outer Chamfered Metallic Bezel Frame */}
+      <div
+        className={`dd-tablet-shell w-full max-w-[1420px] h-[95vh] p-[2px] ${transitionClass}`}
+        style={
+          {
+            '--tablet-accent': prefs.highContrast ? '#ffffff' : activeThemeProfile.accentHex,
+            transform: prefs.uiScale !== 1 ? `scale(${Math.min(1.05, prefs.uiScale)})` : undefined,
+          } as React.CSSProperties
+        }
+      >
+        <div
+          className={`dd-tablet-inner w-full h-full flex flex-col overflow-hidden ${
+            prefs.highContrast ? '!bg-black text-white' : 'text-slate-100'
+          }`}
+        >
+          {/* TOP BEZEL HEADER (Matches reference tablet layout) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-[#040c1c]/90 border-b border-white/12 shrink-0">
+            {/* Left Logo Lockup */}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border"
+                style={{
+                  background: `linear-gradient(135deg, color-mix(in srgb, ${activeThemeProfile.accentHex} 32%, #07162e), #050f22)`,
+                  borderColor: `color-mix(in srgb, ${activeThemeProfile.accentHex} 68%, #fff)`,
+                }}
+              >
+                <Mountain className="w-5 h-5 text-white" />
               </div>
-              <p className="text-[11px] font-mono-num text-cyan-200/70">
-                Primary Core {Math.round(telemetry.primaryDam.upperReservoirLevel)}m (5 Gates · 5 Turbines) → Gorge ({telemetry.connectingRiverFlowM3s.toFixed(1)} m³/s) → Secondary Core {Math.round(telemetry.waterLevel)}/{telemetry.criticalLevel} (5 Gates · 5 Turbines) → {telemetry.grid.totalGenerationMw} MW
-              </p>
+              <div className="leading-none">
+                <div className="font-display italic font-black tracking-tight text-sm sm:text-base text-white whitespace-nowrap">
+                  DAM <span className="text-slate-200">DISASTER</span>{' '}
+                  <span className="text-rose-500 text-base sm:text-lg">2</span>
+                </div>
+                <div className="text-[10px] text-slate-400 tracking-wide truncate max-w-[160px]">
+                  {profile.title}
+                </div>
+              </div>
+            </div>
+
+            {/* Center Player / Role / Level Cluster */}
+            <div className="hidden md:flex items-center gap-2.5">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/12 text-xs font-semibold text-slate-100 whitespace-nowrap">
+                <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Player: {displayPlayerName}</span>
+              </div>
+
+              <div
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold text-white whitespace-nowrap"
+                style={{
+                  background: `linear-gradient(135deg, color-mix(in srgb, ${activeThemeProfile.accentHex} 36%, #07152a), rgba(7, 19, 39, 0.92))`,
+                  borderColor: `color-mix(in srgb, ${activeThemeProfile.accentHex} 82%, #ffffff)`,
+                  boxShadow: `0 0 14px color-mix(in srgb, ${activeThemeProfile.accentHex} 34%, transparent)`,
+                }}
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" style={{ color: activeThemeProfile.accentHex }} />
+                <span>Role: {profile.shortLabel}</span>
+              </div>
+
+              <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10">
+                <span className="text-xs font-bold font-mono-num text-white whitespace-nowrap">
+                  Lv. {playerLevel}
+                </span>
+                <div className="w-20 h-2.5 rounded-full bg-slate-900 border border-white/15 overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(8, levelProgressPct)}%`,
+                      background: `linear-gradient(90deg, ${activeThemeProfile.accentHex}, #7dd3fc)`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Right Status / Clock / Close */}
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
+                {mpConnected ? (
+                  <>
+                    <Wifi className="w-4 h-4 text-emerald-400" />
+                    <span className="text-emerald-400 hidden sm:inline">Online</span>
+                  </>
+                ) : mpReconnecting ? (
+                  <>
+                    <Wifi className="w-4 h-4 text-amber-400 animate-pulse" />
+                    <span className="text-amber-300 hidden sm:inline">Syncing</span>
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="w-4 h-4 text-sky-400" />
+                    <span className="text-sky-300 hidden sm:inline">Local</span>
+                  </>
+                )}
+              </div>
+
+              <div className="hidden sm:flex flex-col items-end leading-tight font-mono-num">
+                <span className="text-sm font-bold text-white">{clockHHMM}</span>
+                <span className="text-[10px] text-slate-400">{dateLabel}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-9 h-9 rounded-lg bg-white/[0.04] hover:bg-rose-600/80 border border-white/15 text-slate-100 flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="Close tablet"
+                title="Close Tablet [ESC]"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => onAction('toggle_vision_mode')}
-              className={`px-3 py-1.5 rounded-md border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                telemetry.visionMode.enabled
-                  ? 'bg-violet-700 border-cyan-300 text-white'
-                  : 'bg-zinc-900 hover:bg-zinc-800 border-cyan-500/35 text-cyan-200'
+          {/* Emergency Tablet Mode Banner (never grants extra permissions) */}
+          {snapshot.emergency.active && (
+            <div
+              className={`px-4 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+                snapshot.emergency.severity === 'critical'
+                  ? 'bg-rose-950/80 border-rose-500/50 text-rose-100'
+                  : 'bg-amber-950/75 border-amber-500/45 text-amber-100'
               }`}
-              title="Toggle Underwater Bio-Sonar Vision [N]"
             >
-              <Radar className="w-4 h-4" />
-              <span>{telemetry.visionMode.enabled ? 'BIO-VISION ON [N]' : 'BIO-VISION [N]'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-md bg-zinc-900 hover:bg-red-700/80 border border-white/15 text-zinc-200 hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-              aria-label="Close command center"
-            >
-              <X className="w-4 h-4" />
-              <span>EXIT</span>
-            </button>
-          </div>
-        </div>
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertOctagon className="w-4 h-4 shrink-0" />
+                <span className="font-semibold">Emergency Mode</span>
+                <span className="text-[11px] opacity-90 truncate">{snapshot.emergency.summary}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScreen(snapshot.emergency.recommendedScreen as CommandScreenId)}
+                className="min-h-[28px] px-2.5 rounded-md bg-white/15 hover:bg-white/25 border border-white/25 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+              >
+                Open {screenLabels[snapshot.emergency.recommendedScreen] ?? 'Response View'}
+              </button>
+            </div>
+          )}
 
-        {/* Main 2-Column Body: 19-Screen Selector Sidebar + Active Screen View */}
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-          {/* 19-Screen Navigation Sidebar */}
-          <div className="md:w-56 shrink-0 bg-zinc-950 border-b md:border-b-0 md:border-r border-white/10 p-2 overflow-x-auto md:overflow-y-auto flex md:flex-col gap-1">
-            {SCREENS.filter(
-              (s) => s.id !== 'chernobog_dossier' || telemetry.aetherChernobog.discovered
-            ).map((s) => {
-              const active = screen === s.id;
-              return (
+          {/* Slim Secondary Quick-Tabs + Utility Controls Bar */}
+          <div className="px-3 sm:px-5 py-1 bg-[#030b1a]/85 border-b border-white/8 flex items-center gap-1.5 overflow-x-auto shrink-0">
+            {snapshot.workspace.tabs
+              .filter((t) =>
+                isScreenAuthorized(role, t, { chernobogDiscovered: telemetry.aetherChernobog.discovered })
+              )
+              .map((tabId) => {
+                const active = screen === tabId && !activeUtility;
+                return (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => {
+                      setActiveUtility(null);
+                      setScreen(tabId as CommandScreenId);
+                    }}
+                    className={`min-h-[28px] px-2.5 rounded-md border text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
+                      active
+                        ? `${activeThemeProfile.accentSoftBgClass} ${activeThemeProfile.accentBorderClass} ${activeThemeProfile.accentTextClass}`
+                        : 'bg-transparent border-transparent text-slate-400 hover:text-slate-100 hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    {tabId === 'role_dashboard' ? `${profile.shortLabel} Home` : screenLabels[tabId] ?? tabId}
+                  </button>
+                );
+              })}
+
+            <div className="ml-auto flex items-center gap-1 shrink-0">
+              {utilityButtons.map((btn) => {
+                const active = activeUtility === btn.id;
+                return (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    onClick={() => setActiveUtility((cur) => (cur === btn.id ? null : btn.id))}
+                    className={`min-h-[26px] px-2 rounded border text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                      active
+                        ? `${activeThemeProfile.accentSoftBgClass} ${activeThemeProfile.accentBorderClass} ${activeThemeProfile.accentTextClass}`
+                        : 'bg-white/[0.02] hover:bg-white/[0.08] border-white/8 text-slate-300'
+                    }`}
+                    title={btn.label}
+                  >
+                    {btn.icon}
+                    <span className="hidden lg:inline">{btn.label}</span>
+                    {btn.badge !== undefined && btn.badge > 0 && (
+                      <span className="font-mono-num text-[9px] text-rose-400 font-bold">
+                        {btn.badge > 99 ? '99+' : btn.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => dispatchAction('toggle_vision_mode')}
+                className={`min-h-[26px] px-2 rounded border text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                  telemetry.visionMode.enabled
+                    ? 'bg-sky-600/30 border-sky-400/60 text-sky-100'
+                    : 'bg-white/[0.02] hover:bg-white/[0.08] border-white/8 text-slate-300'
+                }`}
+                title="Toggle Bio-Sonar Vision [N]"
+              >
+                <Radar className="w-3 h-3" />
+                <span className="hidden xl:inline">{telemetry.visionMode.enabled ? 'Vision On' : 'Vision'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (splitActive) manager.setSplitView(null);
+                  else {
+                    const next = visibleSidebarScreens.find((s) => s.id !== screen);
+                    if (next) manager.setSplitView(next.id as TabletScreenId);
+                  }
+                }}
+                title="Toggle Split Pane"
+                className="min-h-[26px] px-2 rounded border border-white/8 text-[10px] text-slate-300 hover:bg-white/[0.08] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <Columns2 className="w-3 h-3" />
+                <span className="hidden xl:inline">{splitActive ? 'Single' : 'Split'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Main Workspace Body */}
+          <div
+            className={`flex-1 min-h-0 flex flex-col md:flex-row ${
+              snapshot.workspace.dockSide === 'right' ? 'md:flex-row-reverse' : ''
+            }`}
+          >
+            {/* LEFT NAVIGATION SIDEBAR (Matches reference tablet layout) */}
+            <div className="md:w-[205px] shrink-0 bg-[#040c1d]/88 border-b md:border-b-0 md:border-r border-white/10 p-2.5 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-y-auto">
+              <div className="flex md:flex-col gap-1 flex-1 md:flex-initial">
+                {primarySidebarItems
+                  .filter((it) => it.visible)
+                  .map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      className={`shrink-0 min-h-[38px] flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-xs font-semibold transition-all cursor-pointer ${
+                        item.active
+                          ? 'dd-tablet-nav-active text-white'
+                          : 'bg-transparent text-slate-200 hover:bg-white/[0.07] border border-transparent hover:border-white/10'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span className={item.active ? 'text-white' : 'text-slate-300'}>{item.icon}</span>
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold font-mono-num flex items-center justify-center shrink-0">
+                          {item.badge > 99 ? '99+' : item.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+              </div>
+
+              {/* Expandable Full Authorized Screen Directory (preserves all 26 screens!) */}
+              <div className="hidden md:block pt-1.5 mt-1 border-t border-white/10">
                 <button
-                  key={s.id}
-                  onClick={() => setScreen(s.id)}
-                  className={`shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded text-left text-[11px] font-bold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-zinc-900/75 text-zinc-300 hover:bg-zinc-800 border border-white/5'
-                  }`}
+                  type="button"
+                  onClick={() => setShowAllScreens((v) => !v)}
+                  className="w-full min-h-[30px] px-2.5 py-1 rounded-md text-[10px] font-semibold uppercase tracking-wider text-slate-400 hover:text-white hover:bg-white/[0.05] flex items-center justify-between cursor-pointer"
                 >
-                  <span className="font-mono-num text-[10px] opacity-75">{s.code}</span>
-                  <span className="truncate">{s.label}</span>
+                  <span>All Systems ({visibleSidebarScreens.length})</span>
+                  {showAllScreens ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
-              );
-            })}
-          </div>
+                {showAllScreens && (
+                  <div className="mt-1 space-y-0.5 max-h-[180px] overflow-y-auto pr-0.5">
+                    {visibleSidebarScreens.map((s) => {
+                      const active = screen === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveUtility(null);
+                            setScreen(s.id);
+                          }}
+                          className={`w-full min-h-[28px] flex items-center gap-1.5 px-2 py-1 rounded text-left text-[10px] font-semibold cursor-pointer ${
+                            active
+                              ? `${activeThemeProfile.accentSoftBgClass} ${activeThemeProfile.accentTextClass}`
+                              : 'text-slate-300 hover:bg-white/[0.07]'
+                          }`}
+                        >
+                          <span className="font-mono-num opacity-60">{s.code}</span>
+                          <span className="truncate">
+                            {s.id === 'role_dashboard' ? `${profile.shortLabel} HOME` : s.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
-          {/* Active Screen Viewport */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-zinc-950">
+              {/* Pinned Bottom Glowing Red Emergency Alert Button */}
+              <button
+                type="button"
+                onClick={handleEmergencyButton}
+                className="shrink-0 md:mt-auto min-h-[48px] px-3 py-2 rounded-xl flex items-center justify-center md:justify-start gap-2.5 text-left font-display font-bold text-xs sm:text-sm text-white cursor-pointer transition-all hover:brightness-110 border border-rose-300/65"
+                style={{
+                  background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 55%, #991b1b 100%)',
+                  boxShadow: '0 0 22px rgba(239, 68, 68, 0.45), inset 0 1px 0 rgba(255,255,255,0.28)',
+                }}
+              >
+                <AlertTriangle className="w-5 h-5 shrink-0 fill-white/15" />
+                <span className="leading-tight">
+                  Emergency
+                  <br className="hidden md:block" /> Alert
+                </span>
+              </button>
+            </div>
+
+            {/* Active Screen Viewport (+ optional Split Pane) */}
+            <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
+              <div
+                className="min-h-0 overflow-y-auto p-3 sm:p-3.5 space-y-3 bg-transparent"
+                style={{ width: splitActive ? `${Math.round(snapshot.workspace.splitRatio * 100)}%` : '100%' }}
+              >
+                {/* SCREEN 00: ROLE-SPECIFIC INTELLIGENT DASHBOARD */}
+                {screen === 'role_dashboard' && (
+                  <RoleDashboard
+                    role={role}
+                    telemetry={telemetry}
+                    accentTextClass={activeThemeProfile.accentTextClass}
+                    accentBorderClass={activeThemeProfile.accentBorderClass}
+                    accentSoftBgClass={activeThemeProfile.accentSoftBgClass}
+                    accentBgClass={activeThemeProfile.accentBgClass}
+                    accentHex={activeThemeProfile.accentHex}
+                    simplifiedLayout={prefs.simplifiedLayout}
+                    notifications={snapshot.notifications}
+                    onAction={(action, targetIdx, extraValue) =>
+                      dispatchAction(action as TabletAction, targetIdx, extraValue as number | string | undefined)
+                    }
+                    onNavigate={(screenId) => setScreen(screenId as CommandScreenId)}
+                    onOpenUtility={(tab) => setActiveUtility(tab)}
+                    auditPreview={snapshot.auditLog.slice(0, 5)}
+                  />
+                )}
             {/* SCREEN 01: DAM MAP */}
             {screen === 'dam_map' && (
               <div className="space-y-4">
@@ -3551,9 +4172,174 @@ export const DamTabletModal: React.FC<DamTabletModalProps> = ({
             {screen === 'blood_moon_monitor' && (
               <BloodMoonMonitorPanel telemetry={telemetry} />
             )}
+            </div>
+
+            {splitActive && snapshot.workspace.splitScreen && (
+              <div
+                className="min-h-0 overflow-y-auto border-l border-white/10 bg-[#0b0e14] p-4 space-y-3"
+                style={{ width: `${Math.round((1 - snapshot.workspace.splitRatio) * 100)}%` }}
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                  <div className="text-xs font-semibold text-slate-200 truncate">
+                    Split · {screenLabels[snapshot.workspace.splitScreen] ?? snapshot.workspace.splitScreen}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => manager.setSplitView(snapshot.workspace.splitScreen, Math.max(0.35, snapshot.workspace.splitRatio - 0.08))}
+                      className="px-2 py-0.5 rounded border border-white/10 text-[10px] text-slate-300 cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => manager.setSplitView(snapshot.workspace.splitScreen, Math.min(0.7, snapshot.workspace.splitRatio + 0.08))}
+                      className="px-2 py-0.5 rounded border border-white/10 text-[10px] text-slate-300 cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScreen(snapshot.workspace.splitScreen as CommandScreenId)}
+                      className="px-2 py-0.5 rounded border border-white/10 text-[10px] text-sky-300 cursor-pointer"
+                    >
+                      Focus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => manager.setSplitView(null)}
+                      className="p-1 rounded hover:bg-white/10 text-slate-400 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                {snapshot.workspace.splitScreen === 'blood_moon_monitor' ? (
+                  <BloodMoonMonitorPanel telemetry={telemetry} />
+                ) : snapshot.workspace.splitScreen === 'role_dashboard' ? (
+                  <RoleDashboard
+                    role={role}
+                    telemetry={telemetry}
+                    accentTextClass={activeThemeProfile.accentTextClass}
+                    accentBorderClass={activeThemeProfile.accentBorderClass}
+                    accentSoftBgClass={activeThemeProfile.accentSoftBgClass}
+                    accentBgClass={activeThemeProfile.accentBgClass}
+                    accentHex={activeThemeProfile.accentHex}
+                    notifications={snapshot.notifications}
+                    simplifiedLayout
+                    onAction={(action, targetIdx, extraValue) =>
+                      dispatchAction(action as TabletAction, targetIdx, extraValue as number | string | undefined)
+                    }
+                    onNavigate={(screenId) => setScreen(screenId as CommandScreenId)}
+                    onOpenUtility={(tab) => setActiveUtility(tab)}
+                  />
+                ) : (
+                  <div className="space-y-3 text-xs text-slate-300">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="bg-white/[0.03] border border-white/10 rounded-lg p-2.5">
+                        <div className="text-[10px] text-slate-400">Primary Dam</div>
+                        <div className="font-mono-num text-sm font-bold text-slate-100">{Math.round(telemetry.primaryDam.integrity)}%</div>
+                      </div>
+                      <div className="bg-white/[0.03] border border-white/10 rounded-lg p-2.5">
+                        <div className="text-[10px] text-slate-400">Secondary Dam</div>
+                        <div className="font-mono-num text-sm font-bold text-slate-100">{Math.round(telemetry.damIntegrity)}%</div>
+                      </div>
+                      <div className="bg-white/[0.03] border border-white/10 rounded-lg p-2.5">
+                        <div className="text-[10px] text-slate-400">Water Level</div>
+                        <div className="font-mono-num text-sm font-bold text-slate-100">{telemetry.waterLevel.toFixed(1)}/{telemetry.criticalLevel}</div>
+                      </div>
+                      <div className="bg-white/[0.03] border border-white/10 rounded-lg p-2.5">
+                        <div className="text-[10px] text-slate-400">Grid Output</div>
+                        <div className="font-mono-num text-sm font-bold text-slate-100">{Math.round(telemetry.grid.totalGenerationMw)} MW</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setScreen(snapshot.workspace.splitScreen as CommandScreenId)}
+                      className="w-full min-h-[38px] rounded-lg border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-xs font-semibold text-sky-100 cursor-pointer"
+                    >
+                      Open Full {screenLabels[snapshot.workspace.splitScreen] ?? snapshot.workspace.splitScreen}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
+
+          {/* Right Utility Drawer (Workspaces, Abilities, Alerts, Queue, Audit, Settings & Help) */}
+          {activeUtility && (
+            <div className="w-full md:w-[340px] shrink-0 max-h-[45vh] md:max-h-none border-t md:border-t-0">
+              <TabletSubPanels
+                activeUtility={activeUtility}
+                manager={manager}
+                snapshot={snapshot}
+                telemetry={telemetry}
+                screenLabels={screenLabels}
+                mpConnected={mpConnected}
+                mpReconnecting={mpReconnecting}
+                onAction={(action, targetIdx, extraValue) =>
+                  dispatchAction(action as TabletAction, targetIdx, extraValue as number | string | undefined)
+                }
+                onNavigate={(screenId) => setScreen(screenId as CommandScreenId)}
+                onRequestSync={onRequestSync}
+                onClose={() => setActiveUtility(null)}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* BOTTOM BEZEL STATUS STRIP (Matches reference tablet frame) */}
+        <div className="hidden sm:flex items-center justify-between gap-4 px-6 py-2 bg-[#030916]/95 border-t border-white/12 shrink-0 text-[11px]">
+          <div className="flex items-center gap-5 min-w-0 overflow-x-auto">
+            <div className="flex items-center gap-2 shrink-0">
+              <Tablet className="w-4 h-4 shrink-0" style={{ color: activeThemeProfile.accentHex }} />
+              <div className="leading-tight">
+                <div className="font-semibold text-white">Adaptive UI</div>
+                <div className="text-[10px] text-slate-400">Role-Based ({profile.shortLabel})</div>
+              </div>
+            </div>
+
+            <div className="h-5 w-px bg-white/15 shrink-0" />
+
+            <div className="flex items-center gap-2 shrink-0">
+              <RefreshCw
+                className={`w-4 h-4 shrink-0 ${mpConnected ? 'text-emerald-400' : 'text-sky-400'}`}
+              />
+              <div className="leading-tight">
+                <div className="font-semibold text-white">Real-Time Sync</div>
+                <div className="text-[10px] text-slate-400">
+                  {mpConnected ? 'Multiplayer' : mpReconnecting ? 'Reconnecting' : 'Local'}
+                </div>
+              </div>
+            </div>
+
+            <div className="h-5 w-px bg-white/15 shrink-0" />
+
+            <div className="flex items-center gap-2 shrink-0">
+              <Lock className="w-4 h-4 shrink-0" style={{ color: activeThemeProfile.accentHex }} />
+              <div className="leading-tight">
+                <div className="font-semibold text-white">Secure Access</div>
+                <div className="text-[10px] text-slate-400">Clearance L{profile.clearanceLevel}</div>
+              </div>
+            </div>
+
+            <div className="h-5 w-px bg-white/15 shrink-0" />
+
+            <div className="flex items-center gap-2 shrink-0">
+              <Gauge className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="leading-tight">
+                <div className="font-semibold text-white">Performance Mode</div>
+                <div className="text-[10px] text-emerald-400 font-semibold capitalize">
+                  {prefs.perfMode === 'low' ? 'Low Spec' : prefs.perfMode === 'balanced' ? 'Balanced' : 'Optimized'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="dd-tablet-stripes w-28 h-4 rounded-sm opacity-90 shrink-0" />
         </div>
       </div>
+    </div>
     </div>
   );
 };

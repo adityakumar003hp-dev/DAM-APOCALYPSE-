@@ -18,10 +18,32 @@ import {
   type VerifyJoinResponse,
 } from './multiplayerTypes.ts';
 import type { DamSpawnTarget, GameModeId, TeamRole } from './types.ts';
+import {
+  TABLET_SYSTEM_VERSION,
+  getRoleTabletProfile,
+  hasPermission,
+  validateTabletCommand,
+  type CommandValidationResult,
+} from './tabletPermissions.ts';
+
+export interface ServerTabletAuditEntry {
+  id: string;
+  timestamp: number;
+  role: TeamRole;
+  sessionId: string;
+  actorId: string;
+  action: string;
+  category: 'command' | 'session' | 'workspace' | 'emergency' | 'security' | 'system';
+  outcome: 'allowed' | 'denied' | 'queued' | 'info';
+  detail: string;
+  source: 'server';
+}
 
 export interface PlayerNetState {
   id: string;
   sessionToken: string;
+  roleSessionId: string;
+  roleAssignedAt: number;
   name: string;
   role: TeamRole;
   spawnDam: DamSpawnTarget;
@@ -90,6 +112,8 @@ export interface GameServerInstance {
   players: Map<string, PlayerNetState>;
   clients: Map<string, WebSocket>;
   shared: RoomSharedDamState;
+  auditLog: ServerTabletAuditEntry[];
+  revokedRoleSessions: Set<string>;
 }
 
 interface AccessTicketRecord {
@@ -314,6 +338,8 @@ export class AuthoritativeServerRegistry {
         players: new Map(),
         clients: new Map(),
         shared: createInitialSharedState(),
+        auditLog: [],
+        revokedRoleSessions: new Set(),
       });
     }
   }
@@ -502,6 +528,8 @@ export class AuthoritativeServerRegistry {
       players: new Map(),
       clients: new Map(),
       shared: createInitialSharedState(),
+      auditLog: [],
+      revokedRoleSessions: new Set(),
     };
 
     this.servers.set(id, srv);
@@ -717,9 +745,12 @@ export class AuthoritativeServerRegistry {
     const spawnDam: DamSpawnTarget = input.spawnDam === 'dam1' ? 'dam1' : 'dam2';
     const now = Date.now();
 
+    const roleSessionId = `rs_${crypto.randomBytes(10).toString('hex')}`;
     const player: PlayerNetState = {
       id: pid,
       sessionToken,
+      roleSessionId,
+      roleAssignedAt: now,
       name: sanitizePlayerName(input.name, pid),
       role,
       spawnDam,
@@ -754,6 +785,16 @@ export class AuthoritativeServerRegistry {
       srv.hostPlayerId = pid;
       srv.hostName = player.name;
     }
+
+    this.recordAuditEvent(srv.id, {
+      actorId: pid,
+      role: player.role,
+      sessionId: player.roleSessionId,
+      action: 'session_join',
+      category: 'session',
+      outcome: 'info',
+      detail: `${player.name} joined as ${player.role} (tablet v${TABLET_SYSTEM_VERSION}).`,
+    });
 
     return { ok: true, server: srv, player, reconnected: false };
   }
@@ -804,14 +845,37 @@ export class AuthoritativeServerRegistry {
     role: string,
     spawnDam: string,
     name?: string
-  ): GameServerInstance | undefined {
+  ): {
+    server?: GameServerInstance;
+    player?: PlayerNetState;
+    previousSessionId?: string;
+    roleChanged: boolean;
+  } {
     const srv = this.getServer(serverId);
-    if (!srv) return undefined;
+    if (!srv) return { roleChanged: false };
     const p = srv.players.get(playerId);
-    if (!p) return undefined;
+    if (!p) return { server: srv, roleChanged: false };
+
+    let roleChanged = false;
+    let previousSessionId: string | undefined;
     if (srv.matchSettings.roleSwapAllowed || srv.matchPhase === 'waiting') {
-      if (VALID_ROLES.has(role as TeamRole)) {
+      if (VALID_ROLES.has(role as TeamRole) && role !== p.role) {
+        previousSessionId = p.roleSessionId;
+        srv.revokedRoleSessions.add(previousSessionId);
+        const prevRole = p.role;
         p.role = role as TeamRole;
+        p.roleSessionId = `rs_${crypto.randomBytes(10).toString('hex')}`;
+        p.roleAssignedAt = Date.now();
+        roleChanged = true;
+        this.recordAuditEvent(srv.id, {
+          actorId: p.id,
+          role: p.role,
+          sessionId: p.roleSessionId,
+          action: 'role_transition',
+          category: 'session',
+          outcome: 'info',
+          detail: `${prevRole} -> ${p.role} (previous session revoked).`,
+        });
       }
       p.spawnDam = spawnDam === 'dam1' ? 'dam1' : 'dam2';
     }
@@ -820,7 +884,104 @@ export class AuthoritativeServerRegistry {
       if (srv.hostPlayerId === p.id) srv.hostName = p.name;
     }
     p.lastSeen = Date.now();
-    return srv;
+    return { server: srv, player: p, previousSessionId, roleChanged };
+  }
+
+  public recordAuditEvent(
+    serverId: string,
+    entry: Omit<ServerTabletAuditEntry, 'id' | 'timestamp' | 'source'>
+  ): ServerTabletAuditEntry | null {
+    const srv = this.getServer(serverId);
+    if (!srv) return null;
+    const record: ServerTabletAuditEntry = {
+      id: `saud_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: Date.now(),
+      role: entry.role,
+      sessionId: entry.sessionId.slice(0, 64),
+      actorId: entry.actorId.slice(0, 32),
+      action: entry.action.slice(0, 64),
+      category: entry.category,
+      outcome: entry.outcome,
+      detail: entry.detail.replace(/token=[^&\s]+/gi, 'token=[redacted]').slice(0, 200),
+      source: 'server',
+    };
+    srv.auditLog.unshift(record);
+    if (srv.auditLog.length > 200) {
+      srv.auditLog.length = 200;
+    }
+    return record;
+  }
+
+  public getScopedAuditLog(serverId: string, requesterId: string): ServerTabletAuditEntry[] {
+    const srv = this.getServer(serverId);
+    if (!srv) return [];
+    const player = srv.players.get(requesterId);
+    if (!player) return [];
+    if (hasPermission(player.role, 'audit.all')) {
+      return srv.auditLog.slice(0, 120);
+    }
+    return srv.auditLog
+      .filter((e) => e.actorId === player.id || e.role === player.role)
+      .slice(0, 80);
+  }
+
+  public validateAndAuthorizeCommand(
+    serverId: string,
+    playerId: string,
+    action: string,
+    targetIdx?: number,
+    extraValue?: unknown,
+    clientRoleSessionId?: string
+  ): CommandValidationResult & { role?: TeamRole; roleSessionId?: string } {
+    const srv = this.getServer(serverId);
+    if (!srv) {
+      return { allowed: false, code: 'INVALID_SESSION', reason: 'Server room not found.' };
+    }
+    const player = srv.players.get(playerId);
+    if (!player) {
+      return { allowed: false, code: 'INVALID_SESSION', reason: 'Player session not found.' };
+    }
+    const sessionValid =
+      !srv.revokedRoleSessions.has(player.roleSessionId) &&
+      (!clientRoleSessionId ||
+        (clientRoleSessionId === player.roleSessionId &&
+          !srv.revokedRoleSessions.has(clientRoleSessionId)));
+    const scadaJammed = Date.now() < srv.shared.scadaHack.gatesJammedUntil;
+
+    const result = validateTabletCommand({
+      role: player.role,
+      sessionValid,
+      action,
+      scadaJammed,
+      targetIdx,
+      extraValue,
+    });
+
+    this.recordAuditEvent(srv.id, {
+      actorId: player.id,
+      role: player.role,
+      sessionId: player.roleSessionId,
+      action: String(action || 'unknown'),
+      category: result.allowed ? 'command' : 'security',
+      outcome: result.allowed ? 'allowed' : 'denied',
+      detail: result.allowed
+        ? `Authorized ${action} for ${getRoleTabletProfile(player.role).shortLabel}.`
+        : result.reason,
+    });
+
+    return { ...result, role: player.role, roleSessionId: player.roleSessionId };
+  }
+
+  public buildRoleSessionPayload(player: PlayerNetState) {
+    const profile = getRoleTabletProfile(player.role);
+    return {
+      role: player.role,
+      roleSessionId: player.roleSessionId,
+      roleAssignedAt: player.roleAssignedAt,
+      tabletVersion: TABLET_SYSTEM_VERSION,
+      permissions: profile.permissions,
+      allowedScreens: profile.allowedScreens,
+    };
   }
 
   public startMatchCountdown(

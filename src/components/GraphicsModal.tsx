@@ -1,7 +1,18 @@
 import React from 'react';
-import { Monitor, Smartphone, Sparkles, X } from 'lucide-react';
+import { Monitor, RotateCcw, Smartphone, Sparkles, Trash2, X } from 'lucide-react';
 import { FpsTarget, GraphicsPreset, GraphicsSettings, PerfStatsTelemetry, TimeOfDay } from '../game/types';
 import type { SmartOptimizerMode, SmartOptimizerSnapshot } from '../game/smartOptimizer';
+import { MASTER_PROFILE_LABELS, type MasterPerformanceProfile } from '../game/performanceCoordinator';
+
+const MASTER_PROFILE_OPTIONS: ReadonlyArray<{
+  value: MasterPerformanceProfile;
+  hint: string;
+}> = [
+  { value: 'smart_adaptive', hint: 'Auto-tuned (Default)' },
+  { value: 'ultra_realism', hint: 'Max visual fidelity' },
+  { value: 'balanced', hint: 'Quality & smoothness' },
+  { value: 'high_performance', hint: 'High FPS priority' },
+];
 
 const FPS_TARGET_OPTIONS: ReadonlyArray<{ value: FpsTarget; label: string }> = [
   { value: 60, label: '60' },
@@ -24,6 +35,9 @@ interface GraphicsModalProps {
   showOptimizerOverlay?: boolean;
   onToggleOptimizerOverlay?: (show: boolean) => void;
   onSetOptimizerMode?: (mode: SmartOptimizerMode) => void;
+  onSetPerformanceProfile?: (profile: MasterPerformanceProfile) => void;
+  onResetPerformanceDefaults?: () => void;
+  onCleanupMemory?: () => void;
   onOpenPrivacyPolicy?: () => void;
   onChange: (next: GraphicsSettings) => void;
   onClose: () => void;
@@ -40,6 +54,9 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
   showOptimizerOverlay = false,
   onToggleOptimizerOverlay,
   onSetOptimizerMode,
+  onSetPerformanceProfile,
+  onResetPerformanceDefaults,
+  onCleanupMemory,
   onOpenPrivacyPolicy,
   onChange,
   onClose,
@@ -118,16 +135,21 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
         </div>
 
         <div className="space-y-4">
-          {/* DAM SMART OPTIMIZER (Default: FULL AUTO) */}
+          {/* CENTRAL PERFORMANCE COORDINATOR (Default: Smart Adaptive) */}
           {smartOptimizer && (
-            <div className="rounded-lg bg-slate-900/90 border border-sky-400/30 p-3.5 space-y-2.5">
+            <div className="rounded-lg bg-slate-900/90 border border-sky-400/30 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-display text-xs font-bold tracking-wide text-sky-300">
-                    DAM SMART OPTIMIZER ({smartOptimizer.mode === 'full_auto' ? 'FULL AUTO' : 'MANUAL'})
+                    PERFORMANCE COORDINATOR (
+                    {perfStats?.coordinator?.masterProfileLabel ??
+                      (smartOptimizer.mode === 'full_auto' ? 'Smart Adaptive' : 'Manual')}
+                    )
                   </div>
                   <div className="text-[11px] font-mono-num text-slate-300 mt-0.5">
-                    Profile: {smartOptimizer.profileLabel} · Status: {smartOptimizer.status} · Avg {smartOptimizer.averageFps} FPS
+                    Avg {perfStats?.coordinator?.averageFps ?? smartOptimizer.averageFps} FPS · 1% Low{' '}
+                    {perfStats?.coordinator?.onePctLowFps ?? smartOptimizer.onePctLowFps ?? '—'} ·{' '}
+                    {(perfStats?.coordinator?.frameTimeMs ?? smartOptimizer.frameTimeMs).toFixed(1)} ms
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -155,6 +177,78 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* 4 Master Performance Profiles */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {MASTER_PROFILE_OPTIONS.map((opt) => {
+                  const active =
+                    (perfStats?.coordinator?.masterProfile ?? 'smart_adaptive') === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onSetPerformanceProfile?.(opt.value)}
+                      className={`px-2 py-2 rounded border text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-sky-500/20 border-sky-400 text-white'
+                          : 'bg-slate-950/70 border-white/10 text-slate-300 hover:border-white/30'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold leading-tight">
+                        {MASTER_PROFILE_LABELS[opt.value]}
+                      </div>
+                      <div className="text-[9.5px] text-slate-400 mt-0.5 leading-tight">
+                        {opt.hint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Honest Hardware & Bottleneck Readout */}
+              {perfStats?.coordinator && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 text-[10.5px] font-mono-num text-slate-300 bg-slate-950/60 border border-white/10 rounded p-2">
+                  <div>
+                    <span className="text-slate-500">Device: </span>
+                    <span className="uppercase text-slate-100">
+                      {perfStats.coordinator.capabilities.deviceClass.replace('_', ' ')}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Cores: </span>
+                    <span className="text-slate-100">
+                      {perfStats.coordinator.capabilities.hardwareConcurrency ?? 'N/A'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">RAM: </span>
+                    <span className="text-slate-100">
+                      {perfStats.coordinator.capabilities.deviceMemoryGb !== null
+                        ? `${perfStats.coordinator.capabilities.deviceMemoryGb} GB`
+                        : 'N/A'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Bottleneck: </span>
+                    <span className="text-emerald-300 capitalize">
+                      {perfStats.coordinator.bottleneck.replace('_', ' ')}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Load: </span>
+                    <span className="text-sky-300 capitalize">
+                      {perfStats.coordinator.predictive.level} ({perfStats.coordinator.predictive.score})
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Stability: </span>
+                    <span className="text-emerald-300 capitalize">
+                      {perfStats.coordinator.stability.health}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs">
                 <label className="flex items-center gap-2 cursor-pointer text-slate-200">
                   <input
@@ -163,20 +257,42 @@ export const GraphicsModal: React.FC<GraphicsModalProps> = ({
                     onChange={(e) => onToggleOptimizerOverlay?.(e.target.checked)}
                     className="accent-sky-400"
                   />
-                  <span>Show Optional Performance Overlay</span>
+                  <span>Show Performance Monitor</span>
                 </label>
-                {onOpenPrivacyPolicy && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenPrivacyPolicy();
-                    }}
-                    className="text-sky-300 hover:underline cursor-pointer"
-                  >
-                    Privacy Policy
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {onCleanupMemory && (
+                    <button
+                      type="button"
+                      onClick={onCleanupMemory}
+                      className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Cleanup Cache</span>
+                    </button>
+                  )}
+                  {onResetPerformanceDefaults && (
+                    <button
+                      type="button"
+                      onClick={onResetPerformanceDefaults}
+                      className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset Defaults</span>
+                    </button>
+                  )}
+                  {onOpenPrivacyPolicy && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenPrivacyPolicy();
+                      }}
+                      className="text-sky-300 hover:underline cursor-pointer text-[11px]"
+                    >
+                      Privacy Policy
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

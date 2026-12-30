@@ -606,6 +606,18 @@ export default function App() {
   const [shopModalOpen, setShopModalOpen] = useState<boolean>(false);
   const [graphicsModalOpen, setGraphicsModalOpen] = useState<boolean>(false);
   const [tabletModalOpen, setTabletModalOpen] = useState<boolean>(false);
+  const [unreadTabletAlerts, setUnreadTabletAlerts] = useState<number>(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const tm = engineRef.current?.getTabletManager();
+      if (tm) {
+        const next = tm.getUnreadCriticalCount();
+        setUnreadTabletAlerts((prev) => (prev === next ? prev : next));
+      }
+    }, 600);
+    return () => window.clearInterval(id);
+  }, []);
   const [muted, setMuted] = useState<boolean>(false);
   const [webglLost, setWebglLost] = useState<boolean>(false);
 
@@ -1128,6 +1140,7 @@ export default function App() {
       <SmartOptimizerOverlay
         visible={showOptimizerOverlay}
         snapshot={telemetry.smartOptimizer}
+        perfStats={telemetry.perfStats}
         onHide={() => {
           setShowOptimizerOverlay(false);
           if (authAccount) {
@@ -1164,6 +1177,7 @@ export default function App() {
             document.exitPointerLock?.();
             setTabletModalOpen(true);
           }}
+          unreadTabletCriticalCount={tabletModalOpen ? 0 : unreadTabletAlerts}
           onToggleMute={handleToggleMute}
           onClaimGift={() => engineRef.current?.claimGiftPoints()}
           onEquipTool={(t) => engineRef.current?.equipTool(t)}
@@ -1279,6 +1293,15 @@ export default function App() {
             });
           }
         }}
+        onSetPerformanceProfile={(profile) => {
+          engineRef.current?.setPerformanceProfile(profile);
+        }}
+        onResetPerformanceDefaults={() => {
+          engineRef.current?.resetPerformanceDefaults();
+        }}
+        onCleanupMemory={() => {
+          engineRef.current?.triggerMemoryCleanup();
+        }}
         onOpenPrivacyPolicy={() => setPrivacyReadonlyOpen(true)}
         onChange={handleGraphicsChange}
         onClose={() => setGraphicsModalOpen(false)}
@@ -1287,6 +1310,10 @@ export default function App() {
       <DamTabletModal
         open={tabletModalOpen}
         telemetry={telemetry}
+        tabletManager={engineRef.current?.getTabletManager()}
+        mpConnected={telemetry.multiplayer.connected}
+        mpReconnecting={telemetry.multiplayer.reconnecting}
+        onRequestSync={() => engineRef.current?.getMultiplayerClient().requestTabletSync()}
         onAction={(action, targetIdx, extraValue) =>
           engineRef.current?.useTabletAction(action, targetIdx, extraValue)
         }

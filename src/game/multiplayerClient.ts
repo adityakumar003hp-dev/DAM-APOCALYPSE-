@@ -9,6 +9,37 @@ import type {
   VerifyJoinResponse,
 } from './multiplayerTypes';
 import type { DamSpawnTarget, TeamRole } from './types';
+import { NetworkTelemetryOptimizer, type NetworkStatsSnapshot } from './gameplaySmoothnessManagers';
+
+export interface RoleSessionPacket {
+  role: TeamRole;
+  roleSessionId: string;
+  roleAssignedAt: number;
+  tabletVersion?: string;
+  permissions?: readonly string[];
+  allowedScreens?: readonly string[];
+}
+
+export interface TabletAuditPacket {
+  id: string;
+  timestamp: number;
+  role: TeamRole;
+  sessionId: string;
+  actorId: string;
+  action: string;
+  category: 'command' | 'session' | 'workspace' | 'emergency' | 'security' | 'system';
+  outcome: 'allowed' | 'denied' | 'queued' | 'info';
+  detail: string;
+  source: 'server';
+}
+
+export interface TabletCommandResultPacket {
+  commandId: string;
+  ok: boolean;
+  code: string;
+  reason: string;
+  action: string;
+}
 
 export interface RemotePlayerPacket {
   id: string;
@@ -90,6 +121,18 @@ export interface MultiplayerCallbacks {
   onEcosystemSync?: (sync: EcosystemSyncPayload) => void;
   onJoinRejected?: (code: string, message: string) => void;
   onMatchError?: (message: string) => void;
+  onRoleSession?: (
+    session: RoleSessionPacket,
+    meta?: { previousSessionId?: string; roleChanged?: boolean; auditLog?: TabletAuditPacket[] }
+  ) => void;
+  onTabletCommandResult?: (result: TabletCommandResultPacket) => void;
+  onTabletBatchResult?: (results: TabletCommandResultPacket[]) => void;
+  onTabletSync?: (payload: {
+    roleSession?: RoleSessionPacket;
+    auditLog?: TabletAuditPacket[];
+    tabletVersion?: string;
+    serverTime: number;
+  }) => void;
 }
 
 export class MultiplayerClient {
@@ -101,6 +144,7 @@ export class MultiplayerClient {
   private sessionToken: string;
   private playerName: string;
   private accessTicket: string | undefined;
+  private roleSessionId = '';
   private pingMs = 18;
   private pingIntervalTimer: number | null = null;
   private callbacks: MultiplayerCallbacks;
@@ -112,6 +156,7 @@ export class MultiplayerClient {
   private peers = new Map<string, RemotePlayerPacket>();
   private lastJoinPayload: Record<string, unknown> = {};
   private currentServerInfo: PublicServerInfo | null = null;
+  private readonly netOpt = new NetworkTelemetryOptimizer();
 
   constructor(callbacks: MultiplayerCallbacks) {
     this.callbacks = callbacks;
@@ -150,6 +195,14 @@ export class MultiplayerClient {
     return this.pingMs;
   }
 
+  public getNetworkStats(): NetworkStatsSnapshot {
+    return this.netOpt.getStats();
+  }
+
+  public getRoleSessionId(): string {
+    return this.roleSessionId;
+  }
+
   public getCurrentServerInfo(): PublicServerInfo | null {
     return this.currentServerInfo;
   }
@@ -173,6 +226,7 @@ export class MultiplayerClient {
       const res = await fetch('/api/ping', { cache: 'no-store' });
       if (res.ok) {
         this.pingMs = Math.max(1, Math.round(performance.now() - t0));
+        this.netOpt.recordRttSample(this.pingMs);
       }
     } catch {
       // keep previous ping
@@ -391,6 +445,15 @@ export class MultiplayerClient {
               if (p.id !== this.playerId) this.peers.set(p.id, p);
             }
             this.currentServerInfo = (msg.server as PublicServerInfo) || null;
+            if (msg.roleSession && typeof msg.roleSession === 'object') {
+              const rs = msg.roleSession as RoleSessionPacket;
+              if (rs.roleSessionId) this.roleSessionId = rs.roleSessionId;
+              this.callbacks.onRoleSession?.(rs, {
+                auditLog: Array.isArray(msg.auditLog)
+                  ? (msg.auditLog as TabletAuditPacket[])
+                  : undefined,
+              });
+            }
             this.callbacks.onRoomSync(
               Array.from(this.peers.values()),
               msg.shared as RoomSharedSync,
@@ -398,6 +461,44 @@ export class MultiplayerClient {
               this.currentServerInfo
             );
             this.emitStatus(false);
+          } else if (type === 'tablet:role_session') {
+            const rs = msg.roleSession as RoleSessionPacket | undefined;
+            if (rs && rs.roleSessionId) {
+              this.roleSessionId = rs.roleSessionId;
+              this.callbacks.onRoleSession?.(rs, {
+                previousSessionId:
+                  typeof msg.previousSessionId === 'string' ? msg.previousSessionId : undefined,
+                roleChanged: Boolean(msg.roleChanged),
+                auditLog: Array.isArray(msg.auditLog)
+                  ? (msg.auditLog as TabletAuditPacket[])
+                  : undefined,
+              });
+            }
+          } else if (type === 'tablet:command_result') {
+            this.callbacks.onTabletCommandResult?.({
+              commandId: String(msg.commandId || ''),
+              ok: Boolean(msg.ok),
+              code: String(msg.code || ''),
+              reason: String(msg.reason || ''),
+              action: String(msg.action || ''),
+            });
+          } else if (type === 'tablet:batch_result') {
+            const results = Array.isArray(msg.results)
+              ? (msg.results as TabletCommandResultPacket[])
+              : [];
+            this.callbacks.onTabletBatchResult?.(results);
+          } else if (type === 'tablet:sync') {
+            const rs = msg.roleSession as RoleSessionPacket | undefined;
+            if (rs && rs.roleSessionId) this.roleSessionId = rs.roleSessionId;
+            this.callbacks.onTabletSync?.({
+              roleSession: rs,
+              auditLog: Array.isArray(msg.auditLog)
+                ? (msg.auditLog as TabletAuditPacket[])
+                : undefined,
+              tabletVersion:
+                typeof msg.tabletVersion === 'string' ? msg.tabletVersion : undefined,
+              serverTime: Number(msg.serverTime) || Date.now(),
+            });
           } else if (type === 'lobby:room_state') {
             const srv = msg.server as PublicServerInfo;
             if (srv) {
@@ -479,9 +580,11 @@ export class MultiplayerClient {
             const sentAt = Number(msg.clientTime);
             if (Number.isFinite(sentAt) && sentAt > 0) {
               this.pingMs = Math.max(1, Math.min(999, Math.round(Date.now() - sentAt)));
+              this.netOpt.recordRttSample(this.pingMs);
               this.emitStatus(false);
             }
           }
+          this.netOpt.recordReceivedPacket();
         } catch {
           // Ignore malformed frame
         }
@@ -587,6 +690,7 @@ export class MultiplayerClient {
     this.roomId = '';
     this.currentServerInfo = null;
     this.accessTicket = undefined;
+    this.netOpt.reset();
     this.emitStatus(false);
   }
 
@@ -601,13 +705,72 @@ export class MultiplayerClient {
       ...state,
     };
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'move', ...state }));
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!this.netOpt.shouldSendMove(state, now)) return;
+      this.ws.send(
+        JSON.stringify({
+          type: 'move',
+          ...state,
+          x: Number(state.x.toFixed(2)),
+          y: Number(state.y.toFixed(2)),
+          z: Number(state.z.toFixed(2)),
+          yaw: Number(state.yaw.toFixed(3)),
+        })
+      );
     }
   }
 
   public sendDamAction(action: string, targetIdx: number, extraValue?: unknown): void {
+    this.sendTabletCommand({ action, targetIdx, extraValue });
+  }
+
+  public sendTabletCommand(params: {
+    commandId?: string;
+    action: string;
+    targetIdx?: number;
+    extraValue?: unknown;
+    roleSessionId?: string;
+  }): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'dam_action', action, targetIdx, extraValue }));
+      this.ws.send(
+        JSON.stringify({
+          type: 'dam_action',
+          commandId: params.commandId,
+          action: params.action,
+          targetIdx: params.targetIdx ?? 0,
+          extraValue: params.extraValue,
+          roleSessionId: params.roleSessionId || this.roleSessionId || undefined,
+        })
+      );
+    }
+  }
+
+  public sendTabletCommandBatch(
+    commands: Array<{
+      commandId: string;
+      action: string;
+      targetIdx?: number;
+      extraValue?: unknown;
+      roleSessionId?: string;
+    }>
+  ): void {
+    if (commands.length === 0) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: 'tablet:command_batch',
+          commands: commands.map((c) => ({
+            ...c,
+            roleSessionId: c.roleSessionId || this.roleSessionId || undefined,
+          })),
+        })
+      );
+    }
+  }
+
+  public requestTabletSync(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'tablet:sync_request' }));
     }
   }
 

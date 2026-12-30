@@ -4,6 +4,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { TabletManager } from './tabletManager';
+import { validateTabletCommand } from './tabletPermissions';
 
 import {
   CameraMode,
@@ -137,7 +139,18 @@ import {
   BiomeVisibilityState,
   evaluateBiomeVisibility,
 } from './visibilityDirector';
-import { DamSmartOptimizer, toEngineFpsTarget, type SmartGraphicsProfileId, type SmartOptimizerMode } from './smartOptimizer';
+import { toEngineFpsTarget, type SmartGraphicsProfileId, type SmartOptimizerMode } from './smartOptimizer';
+import {
+  CentralPerformanceCoordinator,
+  type MasterPerformanceProfile,
+} from './performanceCoordinator';
+import {
+  CreatureAIScheduler,
+  EcosystemBudgetOptimizer,
+  InputResponseManager,
+  PhysicsStabilityManager,
+  WorldStreamingManager,
+} from './gameplaySmoothnessManagers';
 import {
   BloodMoonWorldDirector,
   type BloodMoonStepOutput,
@@ -242,6 +255,7 @@ const RayTraceGradingShader = {
     uSunScreenPos: { value: new THREE.Vector2(0.5, 0.72) },
     uSunRayStrength: { value: 0.0 },
     uSunRayColor: { value: new THREE.Color('#fde68a') },
+    uCrimsonGrade: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -265,7 +279,13 @@ const RayTraceGradingShader = {
     uniform vec2 uSunScreenPos;
     uniform float uSunRayStrength;
     uniform vec3 uSunRayColor;
+    uniform float uCrimsonGrade;
     varying vec2 vUv;
+
+    float ignHash(vec2 p) {
+      return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+    }
+
     void main() {
       vec2 uv = vUv;
       if (uSubmerged > 0.01) {
@@ -287,36 +307,49 @@ const RayTraceGradingShader = {
         c.r = mix(c.r, rDisp, 0.55);
         c.b = mix(c.b, bDisp, 0.55);
       } else if (uRealistic > 0.5) {
-        // Micro-optical peripheral lens chromatic subtlety on Ultra Realistic
-        float lensDisp = length(uv - vec2(0.5)) * 0.00085;
-        c.r = mix(c.r, texture2D(tDiffuse, clamp(uv + vec2(lensDisp, 0.0), vec2(0.002), vec2(0.998))).r, 0.25);
-        c.b = mix(c.b, texture2D(tDiffuse, clamp(uv - vec2(lensDisp, 0.0), vec2(0.002), vec2(0.998))).b, 0.25);
+        // Subtle peripheral optical chromatic aberration matching cinema prime lenses
+        float lensDisp = pow(length(uv - vec2(0.5)) * 1.4, 2.0) * 0.00072;
+        c.r = mix(c.r, texture2D(tDiffuse, clamp(uv + vec2(lensDisp, 0.0), vec2(0.002), vec2(0.998))).r, 0.30);
+        c.b = mix(c.b, texture2D(tDiffuse, clamp(uv - vec2(lensDisp, 0.0), vec2(0.002), vec2(0.998))).b, 0.30);
       }
-      // Clamp-limited Contrast-Adaptive Sharpening (CAS-lite) for crisp textures/text without halo ringing
+      // Neighborhood-clamped Contrast-Adaptive Sharpening (CAS): razor-sharp textures with zero ringing halos
       vec3 n = texture2D(tDiffuse, uv + vec2(0.0, uTexel.y)).rgb;
       vec3 s = texture2D(tDiffuse, uv - vec2(0.0, uTexel.y)).rgb;
       vec3 e = texture2D(tDiffuse, uv + vec2(uTexel.x, 0.0)).rgb;
       vec3 w = texture2D(tDiffuse, uv - vec2(uTexel.x, 0.0)).rgb;
+      vec3 minN = min(c, min(min(n, s), min(e, w)));
+      vec3 maxN = max(c, max(max(n, s), max(e, w)));
       vec3 blur = (n + s + e + w) * 0.25;
-      float sharpGain = mix(0.26, 0.46, uRealistic);
-      vec3 sharpDelta = clamp((c - blur) * sharpGain, vec3(-0.085), vec3(0.085));
-      c = max(vec3(0.0), c + sharpDelta);
+      float sharpGain = mix(0.28, 0.50, uRealistic);
+      vec3 sharpened = c + (c - blur) * sharpGain;
+      c = max(vec3(0.0), clamp(sharpened, minN * 0.96, maxN * 1.04));
 
-      // Screen-space radial volumetric crepuscular light-shaft scattering around sun / sky gaps (6-tap high-throughput path)
+      // Jittered 10-tap radial volumetric crepuscular light shafts (interleaved gradient noise removes banding)
       if (uSunRayStrength > 0.01 && uSubmerged < 0.65) {
-        vec2 deltaUv = (uv - uSunScreenPos) * 0.088;
-        vec2 sampleUv = uv;
+        float jitter = ignHash(gl_FragCoord.xy + fract(uTime * 0.13) * 17.0);
+        vec2 rayStep = (uv - uSunScreenPos) * 0.064;
+        vec2 sampleUv = uv - rayStep * jitter;
         float decay = 1.0;
         float godRayAccum = 0.0;
-        for (int i = 0; i < 6; i++) {
-          sampleUv -= deltaUv;
+        for (int i = 0; i < 10; i++) {
+          sampleUv -= rayStep;
           vec3 tap = texture2D(tDiffuse, clamp(sampleUv, vec2(0.004), vec2(0.996))).rgb;
           float tapLum = dot(tap, vec3(0.2126, 0.7152, 0.0722));
-          godRayAccum += smoothstep(0.68, 1.35, tapLum) * decay;
-          decay *= 0.78;
+          godRayAccum += smoothstep(0.66, 1.42, tapLum) * decay;
+          decay *= 0.84;
         }
-        float sunProxFade = 1.0 - smoothstep(0.25, 1.15, distance(uv, uSunScreenPos));
-        c += uSunRayColor * (godRayAccum * 0.052 * uSunRayStrength * (0.45 + 0.55 * sunProxFade));
+        float sunDist = distance(uv, uSunScreenPos);
+        float sunProxFade = 1.0 - smoothstep(0.18, 1.15, sunDist);
+        c += uSunRayColor * (godRayAccum * 0.036 * uSunRayStrength * (0.40 + 0.60 * sunProxFade));
+
+        // Subtle horizontal anamorphic solar streak lens glint on ultra-realistic exterior daylight/sunset shots
+        if (uRealistic > 0.5) {
+          float dySun = abs(uv.y - uSunScreenPos.y);
+          float dxSun = abs(uv.x - uSunScreenPos.x);
+          float streak = exp(-dySun * 92.0) * exp(-dxSun * 3.8);
+          vec3 glintCol = mix(uSunRayColor, vec3(0.68, 0.86, 1.0), 0.35);
+          c += glintCol * streak * 0.14 * uSunRayStrength;
+        }
       }
 
       if (uSubmerged > 0.01) {
@@ -335,13 +368,23 @@ const RayTraceGradingShader = {
         vec3 sonarTint = mix(vec3(0.04, 0.22, 0.32), vec3(0.12, 0.85, 0.96), smoothstep(0.08, 0.58, lum));
         c = mix(c, sonarTint * (0.88 + scan * 0.12) + c * 0.48, uVisionMode * 0.52);
       }
-      // Subtle HDR shadow-preserving micro-contrast + natural vibrance (OutputPass applies ACESFilmicToneMapping)
+      // Filmic HDR shadow-preserving micro-contrast + subtle split-tone grade (cool shadows, warm highlights)
       c = max(vec3(0.0), (c - 0.18) * uContrast + 0.18);
       float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = max(vec3(0.0), mix(vec3(luma), c, 1.06 + uRealistic * 0.12));
+      float shadowMask = 1.0 - smoothstep(0.02, 0.42, luma);
+      float hiMask = smoothstep(0.38, 1.15, luma);
+      vec3 shadowTone = mix(vec3(0.95, 0.985, 1.05), vec3(1.06, 0.92, 0.94), uCrimsonGrade * 0.65);
+      vec3 hiTone = mix(vec3(1.03, 1.01, 0.97), vec3(1.08, 0.94, 0.92), uCrimsonGrade * 0.55);
+      c *= mix(vec3(1.0), shadowTone, shadowMask * (0.45 + 0.35 * uRealistic));
+      c *= mix(vec3(1.0), hiTone, hiMask * (0.35 + 0.25 * uRealistic));
+      // Gentle HDR shoulder roll-off before OutputPass ACESFilmicToneMapping to retain cloud/emissive detail
+      c = c / (1.0 + max(vec3(0.0), c - 1.6) * 0.18);
+      c = max(vec3(0.0), mix(vec3(luma), c, 1.05 + uRealistic * 0.11));
       float d = distance(vUv, vec2(0.5));
-      c *= smoothstep(1.05, 1.0 - (uVignette + uSubmerged * 0.14), d);
-      gl_FragColor = vec4(c, 1.0);
+      c *= smoothstep(1.06, 1.0 - (uVignette + uSubmerged * 0.14), d);
+      // Anti-banding micro-dither (1 LSB) keeps night sky & underwater gradients velvety smooth
+      float dither = (ignHash(gl_FragCoord.xy) - 0.5) * (1.0 / 255.0);
+      gl_FragColor = vec4(max(vec3(0.0), c + dither), 1.0);
     }
   `,
 };
@@ -909,6 +952,7 @@ export class DamEngine {
 
   private botManager!: BotManager;
   private mpClient!: MultiplayerClient;
+  private readonly tabletManager = new TabletManager('engineer');
   private mpConnected = false;
   private mpReconnecting = false;
   private mpRoomId = '';
@@ -1037,7 +1081,14 @@ export class DamEngine {
     | 'server_browser'
     | 'waiting_room'
     | 'playing' = 'intro';
-  public readonly smartOptimizer = new DamSmartOptimizer();
+  public readonly performanceCoordinator = new CentralPerformanceCoordinator();
+  public readonly smartOptimizer = this.performanceCoordinator.smartOptimizer;
+  private readonly inputManager = new InputResponseManager();
+  private readonly ecosystemOptimizer = new EcosystemBudgetOptimizer();
+  private readonly worldStreaming = new WorldStreamingManager(2);
+  private readonly physicsStability = new PhysicsStabilityManager(60, 4);
+  private readonly creatureAiScheduler = new CreatureAIScheduler(115, 340);
+  private lastManagedBloomEnabled = true;
   private overviewTarget: OverviewCameraTarget | null = null;
   private overviewYaw = -0.56;
   private overviewPitch = 0.28;
@@ -1144,6 +1195,10 @@ export class DamEngine {
   private gpuGuardActive = false;
   private lastUiEmit = 0;
   private lastMonitorUpdate = -1;
+  private lastEnvBakeElapsed = -99;
+  private lastEnvBakeCrimson = -1;
+  private lastEnvBakeSunY = -99;
+  private lastEnvBakeCloud = -1;
   private latestTelemetry: DamTelemetry | null = null;
   private facilityLightById = new Map<string, DamWorld['facilitiesBundle']['lights'][number]>();
   private facilityGarageById = new Map<string, DamWorld['facilitiesBundle']['garageDoors'][number]>();
@@ -1197,7 +1252,7 @@ export class DamEngine {
         : THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.applyPixelRatio();
-    this.smartOptimizer.attachWebGLContext(this.renderer.getContext());
+    this.performanceCoordinator.attachWebGLContext(this.renderer.getContext());
 
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -1265,7 +1320,9 @@ export class DamEngine {
     this.sunLight.position.set(55, 88, 62);
     this.sunLight.castShadow = !this.isSoftwareGl && this.graphics.shadowsEnabled;
     const initShadowRes =
-      !this.isMobileDevice && (this.graphics.preset === 'pc_ultra_rt' || this.graphics.realisticMode)
+      !this.isMobileDevice && this.graphics.preset === 'pc_ultra_rt' && this.graphics.realisticMode && maxTex >= 4096
+        ? 4096
+        : !this.isMobileDevice && (this.graphics.preset === 'pc_ultra_rt' || this.graphics.realisticMode)
         ? Math.min(2048, maxTex)
         : Math.min(1024, maxTex);
     this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
@@ -1276,9 +1333,9 @@ export class DamEngine {
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 265;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.022;
-    this.sunLight.shadow.radius = 2.4;
+    this.sunLight.shadow.bias = initShadowRes >= 4096 ? -0.00022 : -0.00035;
+    this.sunLight.shadow.normalBias = initShadowRes >= 4096 ? 0.015 : 0.022;
+    this.sunLight.shadow.radius = initShadowRes >= 4096 ? 2.1 : 2.4;
     this.sunLight.target.position.copy(this.sunFocus);
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -1488,8 +1545,17 @@ export class DamEngine {
   }
 
   private initMultiplayerClient(): void {
+    this.tabletManager.setFeedbackHooks({
+      onAudio: (kind) => {
+        if (kind === 'emergency') this.sound.playSirenWail();
+        else if (kind === 'alert') this.sound.playSonarPing();
+        else if (kind === 'confirm') this.sound.playPointChime();
+        else this.sound.playRadioBleep();
+      },
+    });
     this.mpClient = new MultiplayerClient({
       onStatusChange: (connected, roomId, playerId, peerCount, meta) => {
+        const wasConnected = this.mpConnected;
         this.mpConnected = connected;
         this.mpReconnecting = Boolean(meta?.reconnecting);
         this.mpRoomId = roomId;
@@ -1497,6 +1563,21 @@ export class DamEngine {
         this.mpPeerCount = peerCount;
         if (typeof meta?.pingMs === 'number') this.mpPingMs = meta.pingMs;
         if (meta?.serverInfo !== undefined) this.mpServerInfo = meta.serverInfo;
+        if (connected && !wasConnected) {
+          const queued = this.tabletManager.drainOfflineQueueForReconnect();
+          if (queued.length > 0) {
+            this.mpClient.sendTabletCommandBatch(
+              queued.map((c) => ({
+                commandId: c.commandId,
+                action: c.action,
+                targetIdx: c.targetIdx,
+                extraValue: c.extraValue,
+                roleSessionId: c.sessionId,
+              }))
+            );
+          }
+          this.mpClient.requestTabletSync();
+        }
         this.emitTelemetry();
       },
       onRoomSync: (players, shared, _serverTime, serverInfo) => {
@@ -1610,12 +1691,55 @@ export class DamEngine {
         if (this.respawnManager.isPlayerDowned('local_player')) return;
         this.applyLocalIncomingDamage(damage, 'Eliminated in multiplayer combat!');
       },
+      onRoleSession: (rs, meta) => {
+        this.tabletManager.transitionRoleSession(rs.role, {
+          serverSessionId: rs.roleSessionId,
+          source: 'server',
+          chernobogDiscovered: this.aetherChernobog?.state.discovered,
+        });
+        if (meta?.auditLog) {
+          this.tabletManager.mergeServerAuditLog(meta.auditLog);
+        }
+        this.tabletManager.checkVersionCompatibility(rs.tabletVersion);
+        this.tabletManager.markSynced();
+      },
+      onTabletCommandResult: (res) => {
+        if (res.commandId) {
+          this.tabletManager.markCommandResult(res.commandId, res.ok, res.reason);
+        }
+        if (!res.ok && res.reason) {
+          this.showAlert(res.reason);
+        }
+      },
+      onTabletBatchResult: (results) => {
+        for (const r of results) {
+          if (r.commandId) this.tabletManager.markCommandResult(r.commandId, r.ok, r.reason);
+        }
+      },
+      onTabletSync: (payload) => {
+        if (payload.roleSession) {
+          this.tabletManager.transitionRoleSession(payload.roleSession.role, {
+            serverSessionId: payload.roleSession.roleSessionId,
+            source: 'server',
+            chernobogDiscovered: this.aetherChernobog?.state.discovered,
+          });
+        }
+        if (payload.auditLog) {
+          this.tabletManager.mergeServerAuditLog(payload.auditLog);
+        }
+        this.tabletManager.checkVersionCompatibility(payload.tabletVersion);
+        this.tabletManager.markSynced();
+      },
     });
     this.mpPlayerId = this.mpClient.getPlayerId();
   }
 
   public getMultiplayerClient(): MultiplayerClient {
     return this.mpClient;
+  }
+
+  public getTabletManager(): TabletManager {
+    return this.tabletManager;
   }
 
   public setMultiplayerCallbacks(cbs: {
@@ -2657,7 +2781,9 @@ export class DamEngine {
       this.graphics.preset !== 'mobile_60fps' &&
       canHalfFloatFbo &&
       maxSamples >= 2
-        ? 2
+        ? this.graphics.preset === 'pc_ultra_rt' && this.graphics.realisticMode && maxSamples >= 4
+          ? 4
+          : 2
         : 0;
     const composerTarget = new THREE.WebGLRenderTarget(
       Math.max(1, Math.round(w * dpr)),
@@ -2677,7 +2803,7 @@ export class DamEngine {
       const strength = this.graphics.realisticMode ? 0.34 : 0.24;
       const halfW = Math.max(256, Math.round(w * 0.5));
       const halfH = Math.max(144, Math.round(h * 0.5));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(halfW, halfH), strength, 0.48, 0.85);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(halfW, halfH), strength, 0.50, 0.88);
       this.composer.addPass(this.bloomPass);
     }
 
@@ -2725,6 +2851,12 @@ export class DamEngine {
     if (this.composer) {
       this.composer.setPixelRatio(dpr);
     }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(
+        Math.max(256, Math.round(vw * 0.5 * Math.min(1, dpr))),
+        Math.max(144, Math.round(vh * 0.5 * Math.min(1, dpr)))
+      );
+    }
     if (this.rtPass) {
       this.rtPass.uniforms.uTexel.value.set(1 / (vw * dpr), 1 / (vh * dpr));
     }
@@ -2733,31 +2865,50 @@ export class DamEngine {
   private applyRealisticPbrMode(enabled: boolean): void {
     const mats = this.world.damMaterials;
     const isWet = enabled || this.graphics.rainEnabled;
+    this.scene.environmentIntensity = enabled ? 1.18 : 0.92;
     if (enabled) {
-      mats.damConcrete.roughness = isWet ? 0.46 : 0.56;
-      mats.damConcrete.envMapIntensity = isWet ? 1.62 : 1.44;
-      mats.cleanConcrete.roughness = isWet ? 0.36 : 0.46;
-      mats.cleanConcrete.envMapIntensity = isWet ? 1.56 : 1.38;
-      mats.road.roughness = isWet ? 0.22 : 0.34;
-      mats.road.envMapIntensity = isWet ? 1.88 : 1.55;
-      mats.steel.roughness = isWet ? 0.16 : 0.22;
-      mats.steel.envMapIntensity = 1.82;
-      mats.floorTile.roughness = 0.28;
-      mats.floorTile.envMapIntensity = 1.44;
-      mats.terrain.roughness = isWet ? 0.58 : 0.72;
-      this.baseRimIntensity = 0.82;
+      mats.damConcrete.roughness = isWet ? 0.44 : 0.54;
+      mats.damConcrete.envMapIntensity = isWet ? 1.68 : 1.48;
+      mats.damConcrete.normalScale.set(1.25, 1.25);
+      mats.damConcrete.aoMapIntensity = 0.92;
+      mats.cleanConcrete.roughness = isWet ? 0.34 : 0.44;
+      mats.cleanConcrete.envMapIntensity = isWet ? 1.62 : 1.42;
+      mats.cleanConcrete.normalScale.set(1.15, 1.15);
+      mats.cleanConcrete.aoMapIntensity = 0.88;
+      mats.road.roughness = isWet ? 0.20 : 0.32;
+      mats.road.envMapIntensity = isWet ? 1.92 : 1.60;
+      mats.road.normalScale.set(1.22, 1.22);
+      mats.steel.roughness = isWet ? 0.15 : 0.21;
+      mats.steel.envMapIntensity = 1.90;
+      mats.steel.normalScale.set(1.18, 1.18);
+      mats.floorTile.roughness = 0.26;
+      mats.floorTile.envMapIntensity = 1.48;
+      mats.floorTile.normalScale.set(1.15, 1.15);
+      mats.terrain.roughness = isWet ? 0.56 : 0.70;
+      mats.terrain.normalScale.set(1.28, 1.28);
+      mats.terrain.aoMapIntensity = 0.92;
+      this.baseRimIntensity = 0.84;
     } else {
       mats.damConcrete.roughness = this.graphics.rainEnabled ? 0.68 : 0.88;
       mats.damConcrete.envMapIntensity = this.graphics.rainEnabled ? 1.12 : 0.88;
+      mats.damConcrete.normalScale.set(1.0, 1.0);
+      mats.damConcrete.aoMapIntensity = 0.75;
       mats.cleanConcrete.roughness = this.graphics.rainEnabled ? 0.58 : 0.76;
       mats.cleanConcrete.envMapIntensity = this.graphics.rainEnabled ? 1.15 : 0.92;
+      mats.cleanConcrete.normalScale.set(1.0, 1.0);
+      mats.cleanConcrete.aoMapIntensity = 0.72;
       mats.road.roughness = this.graphics.rainEnabled ? 0.44 : 0.72;
       mats.road.envMapIntensity = this.graphics.rainEnabled ? 1.24 : 0.95;
+      mats.road.normalScale.set(1.0, 1.0);
       mats.steel.roughness = 0.3;
       mats.steel.envMapIntensity = 1.4;
+      mats.steel.normalScale.set(1.0, 1.0);
       mats.floorTile.roughness = 0.48;
       mats.floorTile.envMapIntensity = 1.05;
+      mats.floorTile.normalScale.set(1.0, 1.0);
       mats.terrain.roughness = 0.92;
+      mats.terrain.normalScale.set(1.0, 1.0);
+      mats.terrain.aoMapIntensity = 0.75;
       this.baseRimIntensity = 0.62;
     }
     this.rimLight.intensity = this.baseRimIntensity;
@@ -2802,11 +2953,16 @@ export class DamEngine {
       this.flashlightOn && !this.isSoftwareGl && !this.isMobileDevice && next.shadowsEnabled;
     const maxTex = this.renderer.capabilities.maxTextureSize || 2048;
     const targetShadowSize =
-      !this.isMobileDevice && (next.preset === 'pc_ultra_rt' || next.realisticMode)
+      !this.isMobileDevice && next.preset === 'pc_ultra_rt' && next.realisticMode && maxTex >= 4096
+        ? 4096
+        : !this.isMobileDevice && (next.preset === 'pc_ultra_rt' || next.realisticMode)
         ? Math.min(2048, maxTex)
         : 1024;
     if (this.sunLight.shadow.mapSize.x !== targetShadowSize) {
       this.sunLight.shadow.mapSize.set(targetShadowSize, targetShadowSize);
+      this.sunLight.shadow.bias = targetShadowSize >= 4096 ? -0.00022 : -0.00035;
+      this.sunLight.shadow.normalBias = targetShadowSize >= 4096 ? 0.015 : 0.022;
+      this.sunLight.shadow.radius = targetShadowSize >= 4096 ? 2.1 : 2.4;
       this.sunLight.shadow.map?.dispose();
       this.sunLight.shadow.map = null;
     }
@@ -3123,7 +3279,45 @@ export class DamEngine {
   }
 
   public setSmartOptimizerMode(mode: SmartOptimizerMode): void {
-    this.smartOptimizer.setMode(mode);
+    this.performanceCoordinator.setSmartMode(mode, this.clock.getElapsedTime());
+  }
+
+  public setPerformanceProfile(profile: MasterPerformanceProfile): void {
+    const budget = this.performanceCoordinator.setMasterProfile(profile, this.clock.getElapsedTime());
+    this.qualityTier = budget.engineTier;
+    this.renderScale = budget.targetRenderScale;
+    this.sound.setVoiceBudget(budget.audioVoiceLimit);
+    if (this.bloomPass) {
+      this.bloomPass.enabled = !this.gpuGuardActive && budget.bloomEnabled;
+      if (!this.bloomPass.enabled) this.bloomPass.strength = 0;
+    }
+    this.applyPixelRatio();
+    this.emitTelemetry();
+  }
+
+  public resetPerformanceDefaults(): void {
+    const budget = this.performanceCoordinator.resetDefaults(this.clock.getElapsedTime());
+    this.qualityTier = budget.engineTier;
+    this.renderScale = budget.targetRenderScale;
+    this.gpuGuardActive = false;
+    this.sound.setVoiceBudget(budget.audioVoiceLimit);
+    this.applyPixelRatio();
+    this.emitTelemetry();
+  }
+
+  public triggerMemoryCleanup(): number {
+    let freed = 0;
+    if (this.sunLight.shadow.map && this.camera.position.y < -100) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+      freed++;
+    }
+    this.worldStreaming.clear();
+    this.renderer.renderLists.dispose();
+    freed++;
+    this.performanceCoordinator.recordMemoryCleanup(this.clock.getElapsedTime(), freed);
+    this.emitTelemetry();
+    return freed;
   }
 
   public getBloodMoonDirector(): BloodMoonWorldDirector {
@@ -3164,10 +3358,10 @@ export class DamEngine {
   }
 
   public setSmartOptimizerProfile(profileId: SmartGraphicsProfileId): void {
-    this.smartOptimizer.setManualProfile(profileId);
-    const budget = this.smartOptimizer.getBudget();
+    const budget = this.performanceCoordinator.setManualSmartProfile(profileId, this.clock.getElapsedTime());
     this.qualityTier = budget.engineTier;
     this.renderScale = budget.targetRenderScale;
+    this.sound.setVoiceBudget(budget.audioVoiceLimit);
     this.applyPixelRatio();
   }
 
@@ -3269,6 +3463,10 @@ export class DamEngine {
     this.roleMissionText = `${cfg.missionBanner} [${damLabel}]`;
     this.missionTimer = 6.5;
     this.persistCareer();
+    this.tabletManager.transitionRoleSession(role, {
+      source: 'local',
+      chernobogDiscovered: this.aetherChernobog?.state.discovered,
+    });
     if (this.mpConnected) {
       this.mpClient.updateWaitingRole(role, spawnDam);
     }
@@ -3511,6 +3709,14 @@ export class DamEngine {
       text,
     });
     if (this.radioFeed.length > 24) this.radioFeed.length = 24;
+    const category =
+      channel === 'SEC' ? 'intrusion' : channel === 'FIRE' || channel === 'RESCUE' ? 'emergency' : 'system';
+    this.tabletManager.pushNotification({
+      category,
+      severity: channel === 'PA' ? 'warning' : 'info',
+      title: `${channel} · ${sender}`,
+      message: text,
+    });
   }
 
   private applyLockdownGatePhysics(closed: boolean): void {
@@ -4865,6 +5071,52 @@ export class DamEngine {
     const isDamAdmin = this.role === 'admin_dam';
     const isSecAdmin = this.role === 'admin_security';
 
+    let queuedCommandId: string | undefined;
+    // Authoritative local RBAC guard (server independently re-validates every networked action)
+    if (!this.isRemoteUpdate) {
+      const check = validateTabletCommand({
+        role: this.role,
+        sessionValid: !this.tabletManager.isSessionRevoked(this.tabletManager.getSession().sessionId),
+        action,
+        scadaJammed: this.scadaGatesJammedRemaining > 0,
+        targetIdx,
+        extraValue,
+      });
+      if (!check.allowed) {
+        this.tabletManager.recordAudit({
+          action,
+          category: 'security',
+          outcome: 'denied',
+          detail: check.reason,
+          source: 'local',
+        });
+        this.tabletManager.dispatchFeedback('deny');
+        this.showAlert(check.reason);
+        return;
+      }
+      const queued = this.tabletManager.enqueueCommand({
+        action,
+        targetIdx,
+        extraValue,
+        online: this.mpConnected,
+        scadaJammed: this.scadaGatesJammedRemaining > 0,
+      });
+      if (!queued.accepted) {
+        if (queued.command.reason) this.showAlert(queued.command.reason);
+        return;
+      }
+      queuedCommandId = queued.command.commandId;
+      if (this.mpConnected && (action === 'emv_set' || action === 'primary_gate_set')) {
+        this.mpClient.sendTabletCommand({
+          commandId: queuedCommandId,
+          action,
+          targetIdx,
+          extraValue,
+          roleSessionId: this.tabletManager.getSession().sessionId,
+        });
+      }
+    }
+
     if (
       this.scadaGatesJammedRemaining > 0 &&
       !isDamAdmin &&
@@ -4886,7 +5138,13 @@ export class DamEngine {
         ? (pt.rpmRatio ?? 0) >= 0.995 ? 'RUNNING' : 'RESTARTING'
         : (pt.rpmRatio ?? 1) > 0.005 ? 'SHUTTING_DOWN' : 'STOPPED';
       if (!this.isRemoteUpdate) {
-        this.mpClient.sendDamAction('primary_turbine_toggle', targetIdx, pt.active);
+        this.mpClient.sendTabletCommand({
+          commandId: queuedCommandId,
+          action: 'primary_turbine_toggle',
+          targetIdx,
+          extraValue: pt.active,
+          roleSessionId: this.tabletManager.getSession().sessionId,
+        });
       }
       this.sound.playWrenchClang();
       this.showAlert(`Primary Dam Turbine PT-${pt.id} switched ${pt.active ? 'ON' : 'OFF'}!`);
@@ -4906,7 +5164,15 @@ export class DamEngine {
         ? (tb.rpmRatio ?? 0) >= 0.995 ? 'RUNNING' : 'RESTARTING'
         : (tb.rpmRatio ?? 1) > 0.005 ? 'SHUTTING_DOWN' : 'STOPPED';
       if (!isDamAdmin && !this.isRemoteUpdate) this.tabletTurbineCooldown = 12;
-      if (!this.isRemoteUpdate) this.mpClient.sendDamAction('toggle_turbine', targetIdx, tb.active);
+      if (!this.isRemoteUpdate) {
+        this.mpClient.sendTabletCommand({
+          commandId: queuedCommandId,
+          action: 'toggle_turbine',
+          targetIdx,
+          extraValue: tb.active,
+          roleSessionId: this.tabletManager.getSession().sessionId,
+        });
+      }
       this.sound.playWrenchClang();
       this.showAlert(`Turbine ${tb.id} switched ${tb.active ? 'ON' : 'OFF'}!`);
     } else if (action === 'pulse_turbine') {
@@ -5857,6 +6123,21 @@ export class DamEngine {
   private showAlert(msg: string): void {
     this.activeAlert = msg;
     this.alertTimer = 4.2;
+    const upper = msg.toUpperCase();
+    const isCritical =
+      upper.includes('BREACH') ||
+      upper.includes('RUPTURE') ||
+      upper.includes('BLACKOUT') ||
+      upper.includes('LOCKED') ||
+      upper.includes('CRITICAL');
+    const isTitan = upper.includes('VORAXIS') || upper.includes('CHERNOBOG') || upper.includes('TITAN');
+    const isIntrusion = upper.includes('SCADA') || upper.includes('RAIDER') || upper.includes('HACK');
+    this.tabletManager.pushNotification({
+      category: isCritical ? 'emergency' : isTitan ? 'titan' : isIntrusion ? 'intrusion' : 'system',
+      severity: isCritical ? 'critical' : 'info',
+      title: isCritical ? 'Critical Alert' : 'Facility Notice',
+      message: msg,
+    });
   }
 
   // =========================================================
@@ -5864,6 +6145,7 @@ export class DamEngine {
   // =========================================================
   private onKeyDown = (e: KeyboardEvent) => {
     this.keys[e.code] = true;
+    this.inputManager.recordKeyDown(e.code, e.timeStamp || performance.now());
     if (this.inVehicle && this.activeVehicle) {
       if (!e.repeat) {
         const fb = this.vehicleSim.handleVehicleKeyDown(this.activeVehicle, e.code);
@@ -5920,10 +6202,12 @@ export class DamEngine {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keys[e.code] = false;
+    this.inputManager.recordKeyUp(e.code, e.timeStamp || performance.now());
   };
 
   private onMouseMove = (e: MouseEvent) => {
     if (this.pointerLocked || e.buttons === 2) {
+      this.inputManager.recordPointerOrTouch(e.timeStamp || performance.now());
       // Clamp browser pointer-lock acquisition jumps so camera look remains silky smooth
       const mx = THREE.MathUtils.clamp(e.movementX, -150, 150);
       const my = THREE.MathUtils.clamp(e.movementY, -150, 150);
@@ -5978,6 +6262,7 @@ export class DamEngine {
   private onContextLost = (e: Event) => {
     e.preventDefault();
     this.contextLost = true;
+    this.performanceCoordinator.recordContextLost(this.clock.getElapsedTime());
   };
 
   private onContextRestored = () => {
@@ -5985,6 +6270,8 @@ export class DamEngine {
     this.postProcessFailed = false;
     this.lastAppliedDpr = 0;
     this.clock.getDelta();
+    this.physicsStability.reset();
+    this.performanceCoordinator.recordContextRestored(this.clock.getElapsedTime());
     if (!this.isSoftwareGl) {
       try {
         this.bakeOutdoorEnvironment();
@@ -6002,11 +6289,13 @@ export class DamEngine {
   };
 
   private onVisibilityChange = () => {
+    this.inputManager.clearAllKeys();
     this.verticalControlUp = false;
     this.verticalControlDown = false;
     if (!document.hidden) {
       // Discard accumulated tab-background delta so physics never spikes or tunnels
       this.clock.getDelta();
+      this.physicsStability.reset();
     }
   };
 
@@ -6467,107 +6756,117 @@ export class DamEngine {
         this.onePctLowFps = Math.max(1, Math.round(1000 / Math.max(0.5, pctMs)));
       }
 
-      // Reversible thermal / GPU guard on both desktop and mobile (prevents stalling & crashes)
-      if (this.frameTimeEma > 28.0) {
-        this.gpuGuardActive = true;
-      } else if (this.frameTimeEma < 18.0 && this.gpuGuardActive) {
-        this.gpuGuardActive = false;
-      }
-
-      const smartDecision = this.smartOptimizer.recordFrame({
+      // Unified Central Performance Coordinator (replaces conflicting dual optimizer loops!)
+      const inputLatencyMs = this.inputManager.consumeFrameLatency(nowMs);
+      const netStats = this.mpClient.getNetworkStats();
+      const streamStats = this.worldStreaming.getStats();
+      const activeSpeciesCount = this.primordialEcosystem.speciesStates
+        ? Object.keys(this.primordialEcosystem.speciesStates).length || 210
+        : 210;
+      const coordDecision = this.performanceCoordinator.stepFrame({
         elapsedSec: elapsed,
-        frameTimeMs: this.frameTimeEma,
+        rawFrameMs: clampedMs,
         cpuFrameMs: this.lastCpuFrameMs,
-        drawCalls: this.renderer.info.render.calls,
+        drawCalls: this.lastMainDrawCalls || this.renderer.info.render.calls,
+        triangles: this.lastMainTriangles || this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
         currentRenderScale: this.renderScale,
+        preset: this.graphics.preset,
+        realisticMode: this.graphics.realisticMode,
+        adaptiveResolutionEnabled: this.graphics.adaptiveResolution,
         isMobileDevice: this.isMobileDevice,
+        isSoftwareGl: this.isSoftwareGl,
+        predictive: {
+          bloodMoonActive: this.lastBloodMoonOutput?.telemetry.phase === 'BLOOD_MOON',
+          titanDuelActive:
+            this.voraxis.state.duelPhase === 'inbound' ||
+            this.voraxis.state.duelPhase === 'clashing' ||
+            this.voraxis.state.duelPhase === 'finisher',
+          activeDisasters: this.disasterDirector.activeDisasters.length,
+          stormActive: this.weatherState.telemetry.stormActive,
+          inVehicle: this.inVehicle,
+          inHelicopter: this.isHelicopterVehicle(this.activeVehicle),
+          underwater: this.isSwimming || this.camera.position.y < -1,
+          peerCount: this.mpClient.getPeers().length,
+          activeCreatures: activeSpeciesCount,
+          heavyParticlesActive:
+            this.weatherState.condition === 'rain' || this.weatherState.telemetry.stormActive,
+        },
+        networkRttMs: netStats.rttMs,
+        networkJitterMs: netStats.jitterMs,
+        activeZones: this.visibilityScratch.activeZones,
+        culledZones: this.visibilityScratch.culledZones,
+        streamingPending: streamStats.pending + streamStats.inFlight,
+        streamingCompleted: streamStats.completed,
+        streamingFailed: streamStats.failed,
+        inputLatencyMs,
       });
 
-      if (this.smartOptimizer.mode === 'full_auto' && smartDecision.profileChanged) {
-        this.qualityTier = smartDecision.budget.engineTier;
-        const targetFps = toEngineFpsTarget(this.smartOptimizer.fpsTarget);
+      this.gpuGuardActive = coordDecision.gpuGuardActive;
+
+      if (coordDecision.budget.engineTier !== this.qualityTier) {
+        this.qualityTier = coordDecision.budget.engineTier;
+      }
+
+      if (this.smartOptimizer.mode === 'full_auto') {
+        const targetFps = toEngineFpsTarget(coordDecision.fpsTarget);
         if (this.graphics.fpsTarget !== targetFps) {
           this.graphics.fpsTarget = targetFps;
         }
-        if (
-          this.graphics.adaptiveResolution &&
-          !this.isSoftwareGl &&
-          Math.abs(smartDecision.suggestedRenderScale - this.renderScale) >= 0.04
-        ) {
-          this.renderScale = smartDecision.suggestedRenderScale;
-          this.applyPixelRatio();
+      }
+
+      if (
+        this.graphics.adaptiveResolution &&
+        !this.isSoftwareGl &&
+        Math.abs(coordDecision.renderScale - this.renderScale) >= 0.03
+      ) {
+        this.renderScale = coordDecision.renderScale;
+        this.applyPixelRatio();
+      }
+
+      if (this.bloomPass) {
+        const wantBloom = coordDecision.budget.bloomEnabled;
+        if (wantBloom !== this.lastManagedBloomEnabled) {
+          this.lastManagedBloomEnabled = wantBloom;
+          this.bloomPass.enabled = wantBloom;
+          if (!wantBloom) this.bloomPass.strength = 0;
         }
       }
 
-      const adaptiveTargetMs = resolveAdaptiveTargetMs(this.graphics.fpsTarget, this.isMobileDevice);
-      if (
-        !this.isSoftwareGl &&
-        this.frameCount % 30 === 0 &&
-        shouldStepAdaptiveResolution({
-          elapsedSec: elapsed,
-          lastStepElapsedSec: this.lastTierStepElapsed,
-        })
-      ) {
-        this.lastTierStepElapsed = elapsed;
-        const nextTier = stepQualityTier({
-          currentTier: this.qualityTier,
-          frameTimeMs: this.frameTimeEma,
-          preset: this.graphics.preset,
-          realisticMode: this.graphics.realisticMode,
-          isMobileDevice: this.isMobileDevice,
-          targetFrameMs: adaptiveTargetMs,
-        });
-        if (nextTier !== this.qualityTier) {
-          this.qualityTier = nextTier;
-        }
-        const budget = getQualityTierBudget(this.qualityTier, this.graphics.preset, this.isMobileDevice);
-        if (this.bloomPass) {
-          this.bloomPass.strength =
-            this.gpuGuardActive || !budget.bloomPassesEnabled
-              ? 0
-              : this.frameTimeEma > 21.5
-              ? 0.16
-              : this.graphics.realisticMode
-              ? 0.34
-              : 0.24;
-        }
+      if (this.frameCount % 60 === 0) {
+        this.sound.setVoiceBudget(coordDecision.budget.audioVoiceLimit);
+      }
 
-        if (
-          this.graphics.adaptiveResolution &&
-          shouldStepAdaptiveResolution({
-            elapsedSec: elapsed,
-            lastStepElapsedSec: this.lastAdaptiveStepElapsed,
-          })
-        ) {
-          const nextScale = stepAdaptiveScale({
-            currentScale: this.renderScale,
-            frameTimeMs: this.frameTimeEma,
-            preset: this.graphics.preset,
-            realisticMode: this.graphics.realisticMode,
-            isMobileDevice: this.isMobileDevice,
-            targetFrameMs: adaptiveTargetMs,
-          });
-          if (nextScale !== this.renderScale) {
-            this.renderScale = nextScale;
-            this.lastAdaptiveStepElapsed = elapsed;
-            this.applyPixelRatio();
-          }
-          if (
-            this.composer &&
-            this.frameTimeEma > 32.0 &&
-            (this.isMobileDevice || this.graphics.preset === 'mobile_60fps')
-          ) {
-            this.composer.dispose();
-            this.composer = null;
-            this.bloomPass = null;
-            this.rtPass = null;
-          }
-        }
+      if (coordDecision.shouldCleanupMemory) {
+        this.triggerMemoryCleanup();
+      }
+
+      if (
+        this.composer &&
+        this.frameTimeEma > 34.0 &&
+        (this.isMobileDevice || this.graphics.preset === 'mobile_60fps')
+      ) {
+        this.composer.dispose();
+        this.composer = null;
+        this.bloomPass = null;
+        this.rtPass = null;
+        this.performanceCoordinator.recordPostProcessFallback(elapsed);
       }
     }
 
     try {
-      const activeBudget = getQualityTierBudget(this.qualityTier, this.graphics.preset, this.isMobileDevice);
+      const activeBudget = this.performanceCoordinator.getBudget();
+      const ecoBudget = this.ecosystemOptimizer.compute({
+        waterDetailScale: activeBudget.waterDetailScale,
+        foliageDistanceScale: activeBudget.foliageDistanceScale,
+        cloudStepScale: activeBudget.cloudStepScale,
+        shadowUpdateIntervalFrames: activeBudget.shadowUpdateIntervalFrames,
+        farCreatureLodInterval: activeBudget.farCreatureLodInterval,
+        particleDensityScale: activeBudget.particleDensityScale,
+        underwater: this.isSwimming || this.camera.position.y < -1,
+        inHelicopter: this.isHelicopterVehicle(this.activeVehicle),
+      });
       if (this.renderer.shadowMap.enabled) {
         const deepUnderground = this.camera.position.y < -100;
         if (deepUnderground) {
@@ -6578,9 +6877,9 @@ export class DamEngine {
           if (this.frameCount % 4 === 0) {
             this.renderer.shadowMap.needsUpdate = true;
           }
-        } else if (activeBudget.shadowUpdateIntervalFrames > 1) {
+        } else if (ecoBudget.terrestrialShadowInterval > 1) {
           this.renderer.shadowMap.autoUpdate = false;
-          if (this.frameCount % activeBudget.shadowUpdateIntervalFrames === 0) {
+          if (this.frameCount % ecoBudget.terrestrialShadowInterval === 0) {
             this.renderer.shadowMap.needsUpdate = true;
           }
         } else {
@@ -6652,6 +6951,7 @@ export class DamEngine {
           this.composer = null;
           this.bloomPass = null;
           this.rtPass = null;
+          this.performanceCoordinator.recordPostProcessFallback(elapsed);
           this.renderer.render(this.scene, this.camera);
         }
       } else {
@@ -6695,6 +6995,7 @@ export class DamEngine {
       this.consecutiveTickErrors++;
       if (this.consecutiveTickErrors === 1) {
         console.warn('[DamEngine] Frame recovered after transient error:', err);
+        this.performanceCoordinator.recordFrameError(elapsed);
       }
       // Degrade heavy optional passes immediately to recover stability
       this.gpuGuardActive = true;
@@ -10349,6 +10650,9 @@ export class DamEngine {
         this.lastTiamatResult.shaderDistortion,
         ecoMods.skyDistortion * 0.32 + ecoMods.groundVibration * 0.24
       );
+      if (this.rtPass.uniforms.uCrimsonGrade) {
+        this.rtPass.uniforms.uCrimsonGrade.value = Math.min(1, bmLight.crimsonFactor);
+      }
 
       // Project celestial light direction (Sun by day/sunset, Blood Moon by night) onto screen space for volumetric light shafts
       this.camera.getWorldDirection(_camFwdScratch);
@@ -10367,7 +10671,7 @@ export class DamEngine {
           : this.weatherState.effectiveTimeOfDay === 'storm'
           ? 0.22
           : 1.0;
-        const rayBoost = this.graphics.realisticMode ? 1.15 : 0.72;
+        const rayBoost = this.graphics.realisticMode ? 1.18 : 0.72;
         this.rtPass.uniforms.uSunRayStrength.value =
           THREE.MathUtils.smoothstep(sunFacing, 0.12, 0.65) * rayScale * rayBoost * (1.0 - this.cameraSubmergeBlend * 0.7);
         this.rtPass.uniforms.uSunRayColor.value.copy(
@@ -10375,6 +10679,50 @@ export class DamEngine {
         );
       } else {
         this.rtPass.uniforms.uSunRayStrength.value = 0.0;
+      }
+    }
+
+    // Dynamic HDR bloom calibration: crisp threshold in bright daylight (zero concrete washout),
+    // deeper cinematic glow at night / Blood Moon / lightning storms without blinding flashes.
+    if (this.bloomPass && this.bloomPass.enabled && !this.gpuGuardActive) {
+      const nightOrBlood = THREE.MathUtils.clamp(
+        1.0 - bmLight.sunIntensity * 0.85 + bmLight.crimsonFactor * 0.45 + (inHadalCavern ? 0.55 : 0),
+        0,
+        1
+      );
+      const targetThresh = THREE.MathUtils.lerp(0.94, 0.72, nightOrBlood);
+      const targetRadius = THREE.MathUtils.lerp(0.46, 0.58, nightOrBlood);
+      this.bloomPass.threshold = THREE.MathUtils.damp(this.bloomPass.threshold, targetThresh, 3.2, dt);
+      this.bloomPass.radius = THREE.MathUtils.damp(this.bloomPass.radius, targetRadius, 3.2, dt);
+      const baseBloomStr = this.frameTimeEma > 21.5
+        ? 0.16
+        : this.graphics.realisticMode
+        ? THREE.MathUtils.lerp(0.30, 0.44, nightOrBlood)
+        : THREE.MathUtils.lerp(0.20, 0.30, nightOrBlood);
+      this.bloomPass.strength = Math.min(0.56, baseBloomStr + this.lightningFlash * 0.14);
+    }
+
+    // Throttled live PMREM IBL sync so PBR concrete, steel & glass reflections track continuous Blood Moon shifts
+    if (
+      !this.isSoftwareGl &&
+      !this.gpuGuardActive &&
+      !this.contextLost &&
+      !isSubterraneanView &&
+      elapsed - this.lastEnvBakeElapsed >= 12.0
+    ) {
+      const curCrimson = this.skyUniforms.uCrimsonFactor.value;
+      const curSunY = this.skyUniforms.uSunDir.value.y;
+      const curCloud = this.skyUniforms.uCloudCover.value;
+      if (
+        Math.abs(curCrimson - this.lastEnvBakeCrimson) > 0.14 ||
+        Math.abs(curSunY - this.lastEnvBakeSunY) > 0.18 ||
+        Math.abs(curCloud - this.lastEnvBakeCloud) > 0.22
+      ) {
+        this.lastEnvBakeElapsed = elapsed;
+        this.lastEnvBakeCrimson = curCrimson;
+        this.lastEnvBakeSunY = curSunY;
+        this.lastEnvBakeCloud = curCloud;
+        this.bakeOutdoorEnvironment();
       }
     }
 
@@ -13264,6 +13612,7 @@ export class DamEngine {
           culledShadowCasters: opt.culledShadowCasters,
           planarReflectionMs: this.lastPlanarReflMs,
           memoryMb: memInfo?.usedJSHeapSize ? Math.round(memInfo.usedJSHeapSize / (1024 * 1024)) : null,
+          coordinator: this.performanceCoordinator.getSnapshot(),
         };
       })(),
     };

@@ -53,6 +53,7 @@ interface GameHUDProps {
   onOpenShop: () => void;
   onOpenGraphics: () => void;
   onOpenTablet: () => void;
+  unreadTabletCriticalCount?: number;
   onToggleMute: () => void;
   onClaimGift: () => void;
   onEquipTool: (tool: ToolId) => void;
@@ -161,6 +162,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onOpenShop,
   onOpenGraphics,
   onOpenTablet,
+  unreadTabletCriticalCount = 0,
   onToggleMute,
   onClaimGift,
   onEquipTool,
@@ -1624,6 +1626,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <span className="absolute top-0.5 left-1 text-[9px] sm:text-[10px] font-mono-num text-zinc-400">
                     {index + 1}
                   </span>
+                  {tool === 'tablet' && unreadTabletCriticalCount > 0 && (
+                    <span
+                      aria-label={`${unreadTabletCriticalCount} critical tablet alerts`}
+                      className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-mono-num font-bold flex items-center justify-center border border-black"
+                    >
+                      {unreadTabletCriticalCount > 9 ? '9+' : unreadTabletCriticalCount}
+                    </span>
+                  )}
                   <ToolIcon tool={tool} />
                   <span className="text-[8px] sm:text-[10px] font-medium text-zinc-200 mt-0.5 truncate max-w-[40px] sm:max-w-[54px]">
                     {TOOL_LABELS[tool]}

@@ -62,7 +62,9 @@ function createHeightToNormalMap(
   size: number,
   strength: number
 ): THREE.DataTexture {
+  // 3x3 Sobel gradient kernel produces smoother, alias-free tangent-space normals across every PBR surface
   const data = new Uint8Array(size * size * 4);
+  const scale = strength * 0.25;
   for (let y = 0; y < size; y++) {
     const ym = ((y - 1 + size) % size) * size;
     const yp = ((y + 1) % size) * size;
@@ -71,11 +73,20 @@ function createHeightToNormalMap(
       const xm = (x - 1 + size) % size;
       const xp = (x + 1) % size;
 
-      const dx = (heightData[yRow + xp] - heightData[yRow + xm]) * strength;
-      const dy = (heightData[yp + x] - heightData[ym + x]) * strength;
+      const tl = heightData[ym + xm];
+      const t = heightData[ym + x];
+      const tr = heightData[ym + xp];
+      const l = heightData[yRow + xm];
+      const r = heightData[yRow + xp];
+      const bl = heightData[yp + xm];
+      const b = heightData[yp + x];
+      const br = heightData[yp + xp];
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * scale;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * scale;
       const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
-      const nx = (-dx * invLen) * 0.5 + 0.5;
-      const ny = (-dy * invLen) * 0.5 + 0.5;
+      const nx = -dx * invLen * 0.5 + 0.5;
+      const ny = -dy * invLen * 0.5 + 0.5;
       const nz = invLen * 0.5 + 0.5;
 
       const idx = (yRow + x) * 4;
@@ -362,46 +373,57 @@ export class TextureLibrary {
         const macro = seamlessFbm2D(u, v, 8, 3);
         const micro = hash2D(x * 0.87, y * 0.87);
         const aggregate = seamlessNoise2D(u * 64, v * 64, 64);
-        const pore = aggregate < 0.14 ? -12 : aggregate > 0.88 ? 9 : 0;
-        const grain = (macro - 0.5) * (weathered ? 26 : 16) + (micro - 0.5) * 8 + pore * (weathered ? 0.85 : 0.45);
+        const pore = aggregate < 0.14 ? -15 : aggregate > 0.87 ? 11 : 0;
+        const fineSpeck = seamlessNoise2D(u * 128, v * 128, 128);
+        const hairline = weathered
+          ? Math.abs(Math.sin((u * 3 + v * 2 + macro * 1.45) * Math.PI * 2))
+          : 1.0;
+        const microCrack = weathered && hairline < 0.022 ? (0.022 - hairline) * 950 : 0;
+        const grain =
+          (macro - 0.5) * (weathered ? 28 : 18) +
+          (micro - 0.5) * 9 +
+          (fineSpeck - 0.5) * 10 +
+          pore * (weathered ? 0.92 : 0.48);
 
         // Subtle horizontal steel/timber formwork shuttering bands + vertical rainwater runoff & calcite efflorescence
-        const shutterBand = Math.sin(v * Math.PI * 24) * (weathered ? 3.2 : 1.8);
+        const shutterBand = Math.sin(v * Math.PI * 24) * (weathered ? 3.6 : 2.0);
         const streakNoise = seamlessNoise2D(u * 24, v * 3, 24);
-        const streakMask = Math.max(0, streakNoise - 0.60);
+        const streakMask = Math.max(0, streakNoise - 0.58);
         const calciteNoise = seamlessNoise2D(u * 18 + 0.35, v * 4, 18);
-        const calciteMask = weathered ? Math.max(0, calciteNoise - 0.74) * 28 : 0;
+        const calciteMask = weathered ? Math.max(0, calciteNoise - 0.72) * 32 : 0;
         const streak = weathered
-          ? Math.sin(u * Math.PI * 16 + macro * 3.8) * 3.8 - streakMask * 28 - verticalDamp + shutterBand + calciteMask
+          ? Math.sin(u * Math.PI * 16 + macro * 3.8) * 4.2 - streakMask * 30 - verticalDamp + shutterBand + calciteMask
           : -verticalDamp + shutterBand;
 
         const idx = (y * size + x) * 4;
-        px[idx] = THREE.MathUtils.clamp(px[idx] + grain + streak, 52, 236);
-        px[idx + 1] = THREE.MathUtils.clamp(px[idx + 1] + grain + streak + 2 + calciteMask * 0.15, 56, 240);
-        px[idx + 2] = THREE.MathUtils.clamp(px[idx + 2] + grain + streak * 0.92 + 5 + calciteMask * 0.2, 62, 244);
+        px[idx] = THREE.MathUtils.clamp(px[idx] + grain + streak - microCrack, 46, 238);
+        px[idx + 1] = THREE.MathUtils.clamp(px[idx + 1] + grain + streak + 2 + calciteMask * 0.16 - microCrack * 0.96, 50, 242);
+        px[idx + 2] = THREE.MathUtils.clamp(px[idx + 2] + grain + streak * 0.92 + 5 + calciteMask * 0.22 - microCrack * 0.92, 56, 246);
 
         const rVal = THREE.MathUtils.clamp(
-          (weathered ? 186 : 150) - streak * 0.9 + grain * 0.62 - verticalDamp * 1.15,
-          68,
-          238
+          (weathered ? 184 : 148) - streak * 0.95 + grain * 0.65 - verticalDamp * 1.2 + microCrack * 0.9,
+          60,
+          242
         );
         rPx[idx] = rVal;
         rPx[idx + 1] = rVal;
         rPx[idx + 2] = rVal;
 
         height[y * size + x] =
-          (macro * 0.58 + aggregate * 0.24 + micro * 0.12 + shutterBand * 0.015) * (weathered ? 1.15 : 0.72);
+          (macro * 0.54 + aggregate * 0.24 + fineSpeck * 0.10 + micro * 0.12 + shutterBand * 0.018) *
+            (weathered ? 1.2 : 0.78) -
+          microCrack * 0.012;
       }
     }
     ctx.putImageData(img, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
 
-    // Authentic slip-formed concrete pour lift joints, highlight bevels & form-tie anchor dimples
+    // Authentic slip-formed concrete pour lift joints, highlight bevels, calcite drips & rusted form-tie pockets
     const step = size / 4;
-    const seamLineW = Math.max(1.5, size / 210);
+    const seamLineW = Math.max(1.5, size / 205);
     for (let i = 0; i < 4; i++) {
       const p = i * step;
-      ctx.strokeStyle = weathered ? 'rgba(34, 42, 52, 0.44)' : 'rgba(46, 56, 68, 0.30)';
+      ctx.strokeStyle = weathered ? 'rgba(28, 36, 46, 0.48)' : 'rgba(44, 54, 66, 0.32)';
       ctx.lineWidth = seamLineW;
       ctx.beginPath();
       ctx.moveTo(0, p);
@@ -411,8 +433,8 @@ export class TextureLibrary {
       ctx.stroke();
 
       // Subtle sunlit chamfer lip just below each horizontal pour lift seam
-      ctx.strokeStyle = 'rgba(241, 245, 249, 0.26)';
-      ctx.lineWidth = Math.max(1, size / 310);
+      ctx.strokeStyle = 'rgba(241, 245, 249, 0.28)';
+      ctx.lineWidth = Math.max(1, size / 300);
       ctx.beginPath();
       ctx.moveTo(0, p + seamLineW + 1);
       ctx.lineTo(size, p + seamLineW + 1);
@@ -422,25 +444,33 @@ export class TextureLibrary {
       if (weathered) {
         for (let d = 0; d < 6; d++) {
           const dx = (i * 0.25 + (d + 0.5) / 24) * size;
-          const dripH = (0.08 + hash2D(i * 13 + d, 91) * 0.16) * step;
+          const dripH = (0.09 + hash2D(i * 13 + d, 91) * 0.18) * step;
           const dripGrad = ctx.createLinearGradient(dx, p, dx, p + dripH);
-          dripGrad.addColorStop(0, 'rgba(226, 232, 240, 0.22)');
+          dripGrad.addColorStop(0, 'rgba(226, 232, 240, 0.24)');
           dripGrad.addColorStop(1, 'rgba(226, 232, 240, 0)');
           ctx.fillStyle = dripGrad;
           ctx.fillRect(dx - 2, p + 1, 4, dripH);
         }
       }
 
-      // Formwork tie-rod cone pockets
-      const tieR = Math.max(1.5, size / 140);
+      // Formwork tie-rod cone pockets + subtle iron-oxide weep trail on weathered concrete
+      const tieR = Math.max(1.5, size / 138);
       for (let j = 0; j < 4; j++) {
         const cy = j * step + step * 0.22;
         for (const cx of [p + step * 0.2, p + step * 0.8]) {
-          ctx.fillStyle = 'rgba(38, 46, 58, 0.48)';
+          if (weathered) {
+            const rustH = tieR * (5.0 + hash2D(cx * 0.1, cy * 0.1) * 5.0);
+            const rustGrad = ctx.createLinearGradient(cx, cy + tieR * 0.4, cx, cy + rustH);
+            rustGrad.addColorStop(0, 'rgba(116, 66, 38, 0.30)');
+            rustGrad.addColorStop(1, 'rgba(116, 66, 38, 0)');
+            ctx.fillStyle = rustGrad;
+            ctx.fillRect(cx - tieR * 0.65, cy + tieR * 0.4, tieR * 1.3, rustH);
+          }
+          ctx.fillStyle = 'rgba(34, 42, 54, 0.52)';
           ctx.beginPath();
           ctx.arc(cx, cy, tieR, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = 'rgba(226, 232, 240, 0.30)';
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';
           ctx.beginPath();
           ctx.arc(cx, cy + tieR * 0.5, tieR * 0.55, 0, Math.PI * 2);
           ctx.fill();
@@ -450,8 +480,8 @@ export class TextureLibrary {
 
     const map = this.register(new THREE.CanvasTexture(canvas), true);
     const roughnessMap = this.register(new THREE.CanvasTexture(roughCanvas), false);
-    const normalMap = this.register(createHeightToNormalMap(height, size, weathered ? 3.4 : 2.1), false);
-    const aoMap = this.register(createHeightToAOMap(height, size, weathered ? 3.0 : 2.0), false);
+    const normalMap = this.register(createHeightToNormalMap(height, size, weathered ? 3.8 : 2.35), false);
+    const aoMap = this.register(createHeightToAOMap(height, size, weathered ? 3.2 : 2.1), false);
     aoMap.channel = 0;
     return { map, normalMap, roughnessMap, aoMap };
   }
@@ -473,16 +503,22 @@ export class TextureLibrary {
     const rPx = rImg.data;
 
     for (let y = 0; y < size; y++) {
-      const row = (hash2D(y, 17) - 0.5) * 22 + (seamlessNoise2D(0, (y / size) * 48, 48) - 0.5) * 14;
+      const v = y / size;
+      const row = (hash2D(y, 17) - 0.5) * 24 + (seamlessNoise2D(0, v * 56, 56) - 0.5) * 16;
+      const edgeY = Math.min(v, 1 - v);
       for (let x = 0; x < size; x++) {
-        const fineBrush = (hash2D(x * 0.14, y) - 0.5) * 12;
-        const grainWave = Math.sin((x / size) * Math.PI * 6 + (y / size) * Math.PI * 2) * 3.5;
-        const v = THREE.MathUtils.clamp(86 + row + fineBrush + grainWave, 38, 160);
-        const rv = THREE.MathUtils.clamp(88 - (row + fineBrush) * 0.7, 38, 165);
+        const u = x / size;
+        const edgeDist = Math.min(edgeY, Math.min(u, 1 - u));
+        const patina = edgeDist < 0.08 ? (0.08 - edgeDist) * 12.5 : 0;
+        const oilSmudge = seamlessFbm2D(u, v, 4, 2);
+        const fineBrush = (hash2D(x * 0.14, y) - 0.5) * 14 + (hash2D(x * 0.04, y * 1.1) - 0.5) * 6;
+        const grainWave = Math.sin(u * Math.PI * 6 + v * Math.PI * 2) * 3.8;
+        const vCol = THREE.MathUtils.clamp(88 + row + fineBrush + grainWave - patina * 18, 34, 168);
+        const rv = THREE.MathUtils.clamp(82 - (row + fineBrush) * 0.72 + (oilSmudge - 0.5) * 44 + patina * 36, 30, 178);
         const idx = (y * size + x) * 4;
-        px[idx] = v;
-        px[idx + 1] = THREE.MathUtils.clamp(v + 8, 42, 168);
-        px[idx + 2] = THREE.MathUtils.clamp(v + 18, 50, 184);
+        px[idx] = THREE.MathUtils.clamp(vCol + patina * 8, 34, 172);
+        px[idx + 1] = THREE.MathUtils.clamp(vCol + 8 - patina * 2, 38, 178);
+        px[idx + 2] = THREE.MathUtils.clamp(vCol + 19 - patina * 10, 44, 194);
         px[idx + 3] = 255;
 
         rPx[idx] = rv;
@@ -490,33 +526,44 @@ export class TextureLibrary {
         rPx[idx + 2] = rv;
         rPx[idx + 3] = 255;
 
-        height[y * size + x] = (v / 255) * 0.58 + hash2D(x * 0.14, y) * 0.18;
+        height[y * size + x] = (vCol / 255) * 0.6 + hash2D(x * 0.14, y) * 0.22 - patina * 0.08;
       }
     }
     ctx.putImageData(img, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
 
-    // Heavy structural steel gate weld seam & painted bevel trim + rivet heads
-    ctx.strokeStyle = 'rgba(15, 23, 36, 0.72)';
-    ctx.lineWidth = Math.max(2, size / 120);
+    // Heavy structural steel gate weld seam, beveled trim & embossed rivet heads in both albedo + normal height
+    ctx.strokeStyle = 'rgba(15, 23, 36, 0.76)';
+    ctx.lineWidth = Math.max(2, size / 118);
     ctx.strokeRect(2, 2, size - 4, size - 4);
-    ctx.strokeStyle = 'rgba(186, 198, 212, 0.30)';
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.34)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(6, 6, size - 12, size - 12);
     const rivetStep = size / 8;
-    ctx.fillStyle = 'rgba(203, 213, 225, 0.48)';
+    const rivetR = Math.max(2.3, size / 190);
+    ctx.fillStyle = 'rgba(215, 224, 235, 0.54)';
     for (let r = rivetStep * 0.5; r < size; r += rivetStep) {
-      ctx.beginPath();
-      ctx.arc(10, r, 2.3, 0, Math.PI * 2);
-      ctx.arc(size - 10, r, 2.3, 0, Math.PI * 2);
-      ctx.fill();
+      for (const rx of [11, size - 11]) {
+        ctx.beginPath();
+        ctx.arc(rx, r, rivetR, 0, Math.PI * 2);
+        ctx.fill();
+        const iy = Math.min(size - 1, Math.max(0, Math.round(r)));
+        for (let oy = -2; oy <= 2; oy++) {
+          for (let ox = -2; ox <= 2; ox++) {
+            const pxX = Math.min(size - 1, Math.max(0, Math.round(rx) + ox));
+            const pxY = Math.min(size - 1, Math.max(0, iy + oy));
+            const dist = Math.sqrt(ox * ox + oy * oy);
+            if (dist <= 2.4) height[pxY * size + pxX] += (1 - dist / 2.5) * 0.48;
+          }
+        }
+      }
     }
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 2.7), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 3.1), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
-      aoMap: this.register(createHeightToAOMap(height, size, 2.2), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 2.4), false),
     };
   }
 
@@ -541,22 +588,45 @@ export class TextureLibrary {
       for (let x = 0; x < size; x++) {
         const u = x / size;
         const grit = hash2D(x * 0.72, y * 0.72);
+        const aggregate = seamlessNoise2D(u * 96, v * 96, 96);
+        const quartzGlint = aggregate > 0.90 ? (aggregate - 0.90) * 140 : 0;
         const macro = seamlessFbm2D(u, v, 6, 3);
         const puddle = macro > 0.63 ? 1 : 0;
-        const delta = (grit - 0.5) * 18 + (macro - 0.5) * 12 - puddle * 8;
+        // Polished tire wear tracks along both lanes
+        const tireWear =
+          Math.exp(-Math.pow((u - 0.27) * 12, 2)) + Math.exp(-Math.pow((u - 0.73) * 12, 2));
+        // Subtle serpentine tar-sealed thermal crack
+        const crackWave = Math.abs(Math.sin((u * 2.0 + v * 0.65 + macro * 0.9) * Math.PI * 2));
+        const tarCrack = crackWave < 0.015 ? (0.015 - crackWave) * 42 : 0;
+        const delta =
+          (grit - 0.5) * 19 +
+          (macro - 0.5) * 14 +
+          (aggregate - 0.5) * 12 +
+          quartzGlint * 0.45 -
+          puddle * 9 -
+          tarCrack * 10 -
+          tireWear * 5;
         const idx = (y * size + x) * 4;
-        img.data[idx] = THREE.MathUtils.clamp(22 + delta, 10, 56);
-        img.data[idx + 1] = THREE.MathUtils.clamp(28 + delta, 14, 64);
-        img.data[idx + 2] = THREE.MathUtils.clamp(38 + delta, 20, 80);
+        img.data[idx] = THREE.MathUtils.clamp(22 + delta, 8, 68);
+        img.data[idx + 1] = THREE.MathUtils.clamp(27 + delta, 12, 74);
+        img.data[idx + 2] = THREE.MathUtils.clamp(37 + delta, 18, 88);
 
-        // Slick graphene-tarmac reflections
-        const rough = puddle ? 34 : THREE.MathUtils.clamp(146 + (grit - 0.5) * 38, 92, 210);
+        // Slick graphene-tarmac + wheel-polish tracks + tar cracks + mineral sparkle roughness variation
+        const rough = puddle
+          ? 28
+          : tarCrack > 0.08
+          ? 44
+          : THREE.MathUtils.clamp(
+              148 + (grit - 0.5) * 42 - tireWear * 36 - quartzGlint * 0.55,
+              72,
+              216
+            );
         rImg.data[idx] = rough;
         rImg.data[idx + 1] = rough;
         rImg.data[idx + 2] = rough;
         rImg.data[idx + 3] = 255;
 
-        height[y * size + x] = grit * 0.6 + macro * 0.3;
+        height[y * size + x] = grit * 0.48 + aggregate * 0.28 + macro * 0.24 - tarCrack * 0.45;
       }
     }
     ctx.putImageData(img, 0, 0);
@@ -572,9 +642,9 @@ export class TextureLibrary {
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 2.4), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 2.9), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
-      aoMap: this.register(createHeightToAOMap(height, size, 1.9), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 2.2), false),
     };
   }
 
@@ -597,9 +667,12 @@ export class TextureLibrary {
     const step = size / gridCount;
     for (let gy = 0; gy < gridCount; gy++) {
       for (let gx = 0; gx < gridCount; gx++) {
-        const tint = (hash2D(gx, gy) - 0.5) * 14;
+        const tint = (hash2D(gx, gy) - 0.5) * 16;
         ctx.fillStyle = `rgba(${tint > 0 ? 255 : 0},${tint > 0 ? 255 : 0},${tint > 0 ? 255 : 0},${Math.abs(tint) / 255})`;
         ctx.fillRect(gx * step, gy * step, step, step);
+        const rShade = Math.round(120 + (hash2D(gx + 11, gy + 7) - 0.5) * 38);
+        rCtx.fillStyle = `rgb(${rShade},${rShade},${rShade})`;
+        rCtx.fillRect(gx * step, gy * step, step, step);
       }
     }
 
@@ -624,19 +697,23 @@ export class TextureLibrary {
       rCtx.stroke();
     }
 
+    const bevelW = Math.max(2, step * 0.06);
     for (let y = 0; y < size; y++) {
-      const my = y % step < 3 ? 0 : 1;
+      const ly = y % step;
+      const dEdgeY = Math.min(ly, step - ly);
       for (let x = 0; x < size; x++) {
-        const mx = x % step < 3 ? 0 : 1;
-        height[y * size + x] = my * mx * 0.7 + hash2D(x, y) * 0.08;
+        const lx = x % step;
+        const dEdge = Math.min(dEdgeY, Math.min(lx, step - lx));
+        const chamfer = dEdge < 2.2 ? 0 : Math.min(1, (dEdge - 2.2) / bevelW);
+        height[y * size + x] = chamfer * 0.78 + hash2D(x, y) * 0.09;
       }
     }
 
     return {
       map: this.register(new THREE.CanvasTexture(canvas), true),
-      normalMap: this.register(createHeightToNormalMap(height, size, 2.4), false),
+      normalMap: this.register(createHeightToNormalMap(height, size, 2.9), false),
       roughnessMap: this.register(new THREE.CanvasTexture(rCanvas), false),
-      aoMap: this.register(createHeightToAOMap(height, size, 2.4), false),
+      aoMap: this.register(createHeightToAOMap(height, size, 2.6), false),
     };
   }
 
@@ -918,23 +995,31 @@ export class TextureLibrary {
       const v = y / size;
       for (let x = 0; x < size; x++) {
         const u = x / size;
-        const warp = seamlessFbm2D(u, v, 4, 2) * 0.14;
+        const warp = seamlessFbm2D(u, v, 4, 2) * 0.16;
         const strata = Math.sin((v + warp) * Math.PI * 10) * 0.5 + 0.5;
         const fbm = seamlessFbm2D(u, v, 10, 4);
+        const ridge = 1.0 - Math.abs(fbm * 2.0 - 1.0);
         const micro = hash2D(x * 0.73, y * 0.73);
+        const mica = seamlessNoise2D(u * 120, v * 120, 120);
+        const micaGlint = mica > 0.91 ? (mica - 0.91) * 580 : 0;
         const fissure = Math.abs(Math.sin((u * 4 + v * 1.6 + warp * 3.5) * Math.PI));
-        const crack = fissure < 0.06 ? (0.06 - fissure) * 8.0 : 0;
-        const crag = THREE.MathUtils.clamp(strata * 0.4 + fbm * 0.46 + micro * 0.14 - crack * 0.28, 0, 1);
-        const mossSpot = fbm > 0.68 ? (fbm - 0.68) * 2.1 : 0;
+        const crack = fissure < 0.065 ? (0.065 - fissure) * 8.6 : 0;
+        const ironBand = Math.max(0, Math.sin((v * 2.0 + warp * 0.9) * Math.PI * 3.0) - 0.55) * 28;
+        const crag = THREE.MathUtils.clamp(
+          strata * 0.34 + fbm * 0.36 + ridge * 0.16 + micro * 0.14 - crack * 0.32,
+          0,
+          1
+        );
+        const mossSpot = fbm > 0.67 ? (fbm - 0.67) * 2.2 : 0;
 
-        const base = 152 + (crag - 0.5) * 98;
+        const base = 150 + (crag - 0.5) * 104;
         const idx = (y * size + x) * 4;
-        px[idx] = THREE.MathUtils.clamp(base - mossSpot * 24 - crack * 28, 34, 236);
-        px[idx + 1] = THREE.MathUtils.clamp(base + mossSpot * 22 - crack * 24, 38, 240);
-        px[idx + 2] = THREE.MathUtils.clamp(base + 6 - mossSpot * 28 - crack * 22, 42, 242);
+        px[idx] = THREE.MathUtils.clamp(base + ironBand * 0.72 - mossSpot * 24 - crack * 30 + micaGlint * 0.25, 30, 240);
+        px[idx + 1] = THREE.MathUtils.clamp(base + ironBand * 0.24 + mossSpot * 24 - crack * 26 + micaGlint * 0.25, 34, 242);
+        px[idx + 2] = THREE.MathUtils.clamp(base + 6 - ironBand * 0.20 - mossSpot * 28 - crack * 22 + micaGlint * 0.28, 38, 245);
         px[idx + 3] = 255;
 
-        const rVal = THREE.MathUtils.clamp(216 - crag * 48 + mossSpot * 22, 112, 248);
+        const rVal = THREE.MathUtils.clamp(216 - crag * 50 + mossSpot * 24 - micaGlint * 0.95, 92, 248);
         rPx[idx] = rVal;
         rPx[idx + 1] = rVal;
         rPx[idx + 2] = rVal;
@@ -948,8 +1033,8 @@ export class TextureLibrary {
 
     const map = this.register(new THREE.CanvasTexture(canvas), true, 12, 12);
     const roughnessMap = this.register(new THREE.CanvasTexture(rCanvas), false, 12, 12);
-    const normalMap = this.register(createHeightToNormalMap(height, size, 4.3), false, 12, 12);
-    const aoMap = this.register(createHeightToAOMap(height, size, 3.2), false, 12, 12);
+    const normalMap = this.register(createHeightToNormalMap(height, size, 4.7), false, 12, 12);
+    const aoMap = this.register(createHeightToAOMap(height, size, 3.4), false, 12, 12);
     return { map, normalMap, roughnessMap, aoMap };
   }
 

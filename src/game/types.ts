@@ -1,6 +1,7 @@
 import type { EcosystemTelemetrySnapshot } from './primordialEcosystemSim';
 import type { VehicleTelemetrySnapshot } from './vehicleTypes';
 import type { SmartOptimizerSnapshot } from './smartOptimizer';
+import type { PerformanceCoordinatorSnapshot } from './performanceCoordinator';
 import type { BloodMoonTelemetry } from './bloodMoonDirector';
 import type { EcosystemTelemetry } from './ecosystemDirector';
 import type { TitanEncounterTelemetry } from './titanEncounterDirector';
@@ -1174,6 +1175,7 @@ export interface PerfStatsTelemetry {
   culledShadowCasters: number;
   planarReflectionMs: number;
   memoryMb: number | null;
+  coordinator?: PerformanceCoordinatorSnapshot;
 }
 
 export interface AquaticZoneSummary {

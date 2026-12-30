@@ -28,6 +28,15 @@ export class SoundEngine {
   private lastChernobogSoundAt = 0;
   private lastVoraxisSpatialAt = 0;
   private lastMusicBeatAt = 0;
+  private voiceLimit = 24;
+
+  public setVoiceBudget(maxVoices: number): void {
+    this.voiceLimit = Math.max(6, Math.min(48, Math.round(maxVoices)));
+  }
+
+  public getVoiceBudget(): number {
+    return this.voiceLimit;
+  }
 
   public init(): void {
     if (this.initialized || typeof window === 'undefined') return;

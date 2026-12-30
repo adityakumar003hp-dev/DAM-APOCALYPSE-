@@ -8,6 +8,11 @@ import {
   sanitizeServerId,
   type GameServerInstance,
 } from './src/game/serverRegistry.ts';
+import {
+  TABLET_SCHEMA_VERSION,
+  TABLET_SYSTEM_VERSION,
+  hasPermission,
+} from './src/game/tabletPermissions.ts';
 import { DamAuthStore } from './server/authStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -375,6 +380,40 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+  app.get('/api/tablet/manifest', (_req, res) => {
+    res.json({
+      ok: true,
+      tabletVersion: TABLET_SYSTEM_VERSION,
+      schemaVersion: TABLET_SCHEMA_VERSION,
+      compatibleMinMajor: 2,
+      serverTime: Date.now(),
+    });
+  });
+
+  app.get('/api/tablet/audit', (req, res) => {
+    const roomId = sanitizeServerId(String(req.query.room || ''));
+    const playerId = String(req.query.playerId || '').trim();
+    const sessionToken = String(req.headers['x-session-token'] || '').trim();
+    if (!roomId || !playerId || !sessionToken) {
+      res.status(401).json({ ok: false, error: 'Missing room, player identity, or session token.' });
+      return;
+    }
+    const srv = registry.getServer(roomId);
+    const player = srv?.players.get(playerId);
+    if (!srv || !player || player.sessionToken !== sessionToken) {
+      res.status(403).json({ ok: false, error: 'Unauthorized audit request.' });
+      return;
+    }
+    const entries = registry.getScopedAuditLog(roomId, playerId);
+    res.json({
+      ok: true,
+      role: player.role,
+      scope: hasPermission(player.role, 'audit.all') ? 'all' : 'role',
+      entries,
+      serverTime: Date.now(),
+    });
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
@@ -526,6 +565,8 @@ async function startServer(): Promise<void> {
               })),
               shared: srv.shared,
               server: publicInfo,
+              roleSession: registry.buildRoleSessionPayload(res.player),
+              auditLog: registry.getScopedAuditLog(srv.id, currentPlayerId),
               serverTime: now,
             })
           );
@@ -587,15 +628,43 @@ async function startServer(): Promise<void> {
       }
 
       if (type === 'player_role') {
-        registry.updatePlayerWaitingRole(
+        const res = registry.updatePlayerWaitingRole(
           srv.id,
           currentPlayerId,
           String(msg.role || existing.role),
           String(msg.spawnDam || existing.spawnDam),
           typeof msg.name === 'string' ? msg.name : undefined
         );
+        if (res.player && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'tablet:role_session',
+              roleSession: registry.buildRoleSessionPayload(res.player),
+              previousSessionId: res.previousSessionId,
+              roleChanged: res.roleChanged,
+              auditLog: registry.getScopedAuditLog(srv.id, currentPlayerId),
+              serverTime: now,
+            })
+          );
+        }
         broadcastRoomRoster(srv);
         broadcastLobbyServers();
+        return;
+      }
+
+      if (type === 'tablet:sync_request') {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'tablet:sync',
+              roleSession: registry.buildRoleSessionPayload(existing),
+              shared: srv.shared,
+              auditLog: registry.getScopedAuditLog(srv.id, currentPlayerId),
+              tabletVersion: TABLET_SYSTEM_VERSION,
+              serverTime: now,
+            })
+          );
+        }
         return;
       }
 
@@ -622,7 +691,7 @@ async function startServer(): Promise<void> {
         existing.y = Number.isFinite(Number(msg.y)) ? Number(msg.y) : existing.y;
         existing.z = Number.isFinite(Number(msg.z)) ? Number(msg.z) : existing.z;
         existing.yaw = Number.isFinite(Number(msg.yaw)) ? Number(msg.yaw) : existing.yaw;
-        existing.role = (typeof msg.role === 'string' ? msg.role : existing.role) as never;
+        // Security: Never trust client-supplied role on movement packets.
         existing.tool = String(msg.tool || existing.tool).slice(0, 24);
         existing.health = Number.isFinite(Number(msg.health)) ? Number(msg.health) : existing.health;
         existing.maxHealth = Number.isFinite(Number(msg.maxHealth))
@@ -654,9 +723,38 @@ async function startServer(): Promise<void> {
           currentPlayerId
         );
       } else if (type === 'dam_action') {
+        const commandId = typeof msg.commandId === 'string' ? msg.commandId.slice(0, 64) : '';
         const action = String(msg.action || '');
-        const idx = Number(msg.targetIdx) || 0;
+        const idx = msg.targetIdx !== undefined ? Number(msg.targetIdx) : 0;
         const val = msg.extraValue;
+        const clientRoleSessionId =
+          typeof msg.roleSessionId === 'string' ? msg.roleSessionId.slice(0, 64) : undefined;
+
+        const auth = registry.validateAndAuthorizeCommand(
+          srv.id,
+          currentPlayerId,
+          action,
+          idx,
+          val,
+          clientRoleSessionId
+        );
+
+        if (!auth.allowed) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'tablet:command_result',
+                commandId,
+                ok: false,
+                code: auth.code,
+                reason: auth.reason,
+                action,
+                serverTime: now,
+              })
+            );
+          }
+          return;
+        }
 
         if (action === 'toggle_turbine' && idx >= 0 && idx < 5) {
           srv.shared.turbinesActive[idx] = Boolean(val ?? !srv.shared.turbinesActive[idx]);
@@ -668,6 +766,20 @@ async function startServer(): Promise<void> {
           srv.shared.emvOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
         } else if (action === 'primary_gate_set' && idx >= 0 && idx < 5) {
           srv.shared.primaryGateOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
+        }
+
+        if (ws.readyState === WebSocket.OPEN && commandId) {
+          ws.send(
+            JSON.stringify({
+              type: 'tablet:command_result',
+              commandId,
+              ok: true,
+              code: 'OK',
+              reason: 'Authorized.',
+              action,
+              serverTime: now,
+            })
+          );
         }
 
         broadcastToRoom(
@@ -682,12 +794,115 @@ async function startServer(): Promise<void> {
           },
           currentPlayerId
         );
+      } else if (type === 'tablet:command_batch') {
+        const commands = Array.isArray(msg.commands) ? msg.commands.slice(0, 25) : [];
+        const results: Array<{
+          commandId: string;
+          ok: boolean;
+          code: string;
+          reason: string;
+          action: string;
+        }> = [];
+        for (const raw of commands) {
+          if (!raw || typeof raw !== 'object') continue;
+          const item = raw as Record<string, unknown>;
+          const commandId = typeof item.commandId === 'string' ? item.commandId.slice(0, 64) : '';
+          const action = String(item.action || '');
+          const idx = item.targetIdx !== undefined ? Number(item.targetIdx) : 0;
+          const val = item.extraValue;
+          const clientRoleSessionId =
+            typeof item.roleSessionId === 'string' ? item.roleSessionId.slice(0, 64) : undefined;
+          const auth = registry.validateAndAuthorizeCommand(
+            srv.id,
+            currentPlayerId,
+            action,
+            idx,
+            val,
+            clientRoleSessionId
+          );
+          if (auth.allowed) {
+            if (action === 'toggle_turbine' && idx >= 0 && idx < 5) {
+              srv.shared.turbinesActive[idx] = Boolean(val ?? !srv.shared.turbinesActive[idx]);
+            } else if (action === 'primary_turbine_toggle' && idx >= 0 && idx < 5) {
+              srv.shared.primaryTurbinesActive[idx] = Boolean(
+                val ?? !srv.shared.primaryTurbinesActive[idx]
+              );
+            } else if (action === 'emv_set' && idx >= 0 && idx < 4) {
+              srv.shared.emvOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
+            } else if (action === 'primary_gate_set' && idx >= 0 && idx < 5) {
+              srv.shared.primaryGateOpenings[idx] = Math.max(0, Math.min(100, Number(val) || 0));
+            }
+            broadcastToRoom(
+              srv,
+              {
+                type: 'dam:action',
+                actorId: currentPlayerId,
+                action,
+                targetIdx: idx,
+                extraValue: val,
+                shared: srv.shared,
+              },
+              currentPlayerId
+            );
+          }
+          results.push({
+            commandId,
+            ok: auth.allowed,
+            code: auth.code,
+            reason: auth.reason,
+            action,
+          });
+        }
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'tablet:batch_result',
+              results,
+              shared: srv.shared,
+              serverTime: now,
+            })
+          );
+        }
       } else if (type === 'scada_hack_start') {
+        if (!hasPermission(existing.role, 'raider.scada')) {
+          registry.recordAuditEvent(srv.id, {
+            actorId: currentPlayerId,
+            role: existing.role,
+            sessionId: existing.roleSessionId,
+            action: 'scada_hack_start',
+            category: 'security',
+            outcome: 'denied',
+            detail: `Non-raider role ${existing.role} blocked from starting SCADA breach.`,
+          });
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'tablet:command_result',
+                commandId: '',
+                ok: false,
+                code: 'UNAUTHORIZED_ROLE_ACTION',
+                reason: 'SCADA breach requires raider authorization.',
+                action: 'scada_hack_start',
+                serverTime: now,
+              })
+            );
+          }
+          return;
+        }
         if (!srv.shared.scadaHack.active && now >= srv.shared.scadaHack.cooldownUntil) {
           srv.shared.scadaHack.active = true;
           srv.shared.scadaHack.endsAt = now + 15000;
           srv.shared.scadaHack.location = String(msg.location || 'Main Control Room').slice(0, 60);
           srv.shared.scadaHack.attackerId = currentPlayerId;
+          registry.recordAuditEvent(srv.id, {
+            actorId: currentPlayerId,
+            role: existing.role,
+            sessionId: existing.roleSessionId,
+            action: 'scada_hack_start',
+            category: 'security',
+            outcome: 'allowed',
+            detail: `SCADA intrusion initiated at ${srv.shared.scadaHack.location}.`,
+          });
           broadcastToRoom(srv, {
             type: 'scada:update',
             scadaHack: srv.shared.scadaHack,
@@ -695,10 +910,31 @@ async function startServer(): Promise<void> {
           });
         }
       } else if (type === 'scada_hack_counter') {
+        if (hasPermission(existing.role, 'raider.scada')) {
+          registry.recordAuditEvent(srv.id, {
+            actorId: currentPlayerId,
+            role: existing.role,
+            sessionId: existing.roleSessionId,
+            action: 'scada_hack_counter',
+            category: 'security',
+            outcome: 'denied',
+            detail: 'Raider role cannot counter active SCADA intrusion.',
+          });
+          return;
+        }
         if (srv.shared.scadaHack.active) {
           srv.shared.scadaHack.active = false;
           srv.shared.scadaHack.attackerId = null;
           srv.shared.scadaHack.cooldownUntil = now + 20000;
+          registry.recordAuditEvent(srv.id, {
+            actorId: currentPlayerId,
+            role: existing.role,
+            sessionId: existing.roleSessionId,
+            action: 'scada_hack_counter',
+            category: 'security',
+            outcome: 'allowed',
+            detail: 'SCADA intrusion countered.',
+          });
           broadcastToRoom(srv, {
             type: 'scada:update',
             scadaHack: srv.shared.scadaHack,
